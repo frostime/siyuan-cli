@@ -5,10 +5,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { resolveWorkspaceDirToBaseUrl } from '../src/workspace/resolver.ts';
+import { resolveWorkspaceDirToBaseUrl, workspacePathsMatch } from '../src/workspace/resolver.ts';
 import { CliError } from '../src/shared/errors.ts';
 
-async function startServer(workspaceDir: string) {
+async function startServer(workspaceDir: string, reply?: { status?: number; body: unknown; hang?: boolean }) {
     const requests: Array<{ path: string; authorization?: string }> = [];
     const server = createServer((req, res) => {
         requests.push({
@@ -23,14 +23,15 @@ async function startServer(workspaceDir: string) {
             res.end();
             return;
         }
+        if (reply?.hang) return;
+        res.statusCode = reply?.status ?? 200;
         res.setHeader('Content-Type', 'application/json');
-        res.end(
-            JSON.stringify({
-                code: 0,
-                msg: '',
-                data: { workspaceDir, siyuanVer: '3.7.3' }
-            })
-        );
+        const body = reply ? reply.body : {
+            code: 0,
+            msg: '',
+            data: { workspaceDir, siyuanVer: '3.7.3' }
+        };
+        res.end(typeof body === 'string' ? body : JSON.stringify(body));
     });
     await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
@@ -91,13 +92,94 @@ test('workspaceDir resolver rejects a port whose runtime workspace does not matc
     try {
         await assert.rejects(
             () => resolveWorkspaceDirToBaseUrl(workspaceDir),
-            (error: unknown) =>
-                error instanceof CliError &&
-                error.errorType === 'WORKSPACE_VERIFY_FAILED'
+            (error: unknown) => {
+                assert.ok(error instanceof CliError);
+                assert.equal(error.errorType, 'WORKSPACE_VERIFY_FAILED');
+                assert.equal((error.details as { reason: string }).reason, 'workspace-mismatch');
+                return true;
+            }
         );
     } finally {
         await server.close();
         rmSync(workspaceDir, { recursive: true, force: true });
         rmSync(otherWorkspaceDir, { recursive: true, force: true });
     }
+});
+
+test('workspace verification keeps authentication, access, kernel and response failures distinct', async () => {
+    const cases = [
+        { status: 401, body: '', reason: 'authentication', detail: 'httpStatus', value: 401 },
+        { status: 403, body: '', reason: 'access-denied', detail: 'httpStatus', value: 403 },
+        { status: 200, body: { code: -1, msg: 'kernel is read-only', data: null }, reason: 'kernel-error', detail: 'kernelCode', value: -1 },
+        { status: 200, body: { code: 0, msg: '', data: {} }, reason: 'invalid-response' },
+        { status: 200, body: '<html>not a kernel response</html>', reason: 'invalid-response' }
+    ];
+    for (const scenario of cases) {
+        const workspaceDir = mkdtempSync(join(tmpdir(), 'siyuan-resolver-'));
+        const server = await startServer(workspaceDir, scenario);
+        writeWorkspaceConfig(workspaceDir, server.port);
+        try {
+            await assert.rejects(
+                () => resolveWorkspaceDirToBaseUrl(workspaceDir),
+                (error: unknown) => {
+                    assert.ok(error instanceof CliError);
+                    assert.equal(error.errorType, 'WORKSPACE_VERIFY_FAILED');
+                    const details = error.details as Record<string, unknown>;
+                    assert.equal(details.reason, scenario.reason);
+                    if (scenario.detail) assert.equal(details[scenario.detail], scenario.value);
+                    if (scenario.reason === 'kernel-error') assert.match(error.message, /kernel is read-only/);
+                    assert.doesNotMatch(error.message, /does not match workspace/);
+                    return true;
+                }
+            );
+        } finally {
+            await server.close();
+            rmSync(workspaceDir, { recursive: true, force: true });
+        }
+    }
+});
+
+test('workspace verification reports an unreachable kernel, not a path mismatch', async () => {
+    const workspaceDir = mkdtempSync(join(tmpdir(), 'siyuan-resolver-'));
+    const server = await startServer(workspaceDir);
+    writeWorkspaceConfig(workspaceDir, server.port);
+    await server.close();
+    try {
+        await assert.rejects(
+            () => resolveWorkspaceDirToBaseUrl(workspaceDir),
+            (error: unknown) => {
+                assert.ok(error instanceof CliError);
+                assert.equal((error.details as { reason: string }).reason, 'connection');
+                return true;
+            }
+        );
+    } finally {
+        rmSync(workspaceDir, { recursive: true, force: true });
+    }
+});
+
+test('workspace verification reports a timeout without guessing a path mismatch', async () => {
+    const workspaceDir = mkdtempSync(join(tmpdir(), 'siyuan-resolver-'));
+    const server = await startServer(workspaceDir, { body: null, hang: true });
+    writeWorkspaceConfig(workspaceDir, server.port);
+    try {
+        await assert.rejects(
+            () => resolveWorkspaceDirToBaseUrl(workspaceDir, { timeoutMs: 50 }),
+            (error: unknown) => {
+                assert.ok(error instanceof CliError);
+                assert.equal((error.details as { reason: string }).reason, 'timeout');
+                return true;
+            }
+        );
+    } finally {
+        await server.close();
+        rmSync(workspaceDir, { recursive: true, force: true });
+    }
+});
+
+test('workspace path comparison folds Windows paths only', () => {
+    assert.equal(workspacePathsMatch('C:/Notes/Dev/', 'c:\\notes\\dev'), true);
+    assert.equal(workspacePathsMatch('\\\\SERVER\\Share\\Notes', '//server/share/notes/'), true);
+    assert.equal(workspacePathsMatch('/home/user/Notes/', '/home/user/Notes'), true);
+    assert.equal(workspacePathsMatch('/home/user/Notes', '/home/user/notes'), false);
 });

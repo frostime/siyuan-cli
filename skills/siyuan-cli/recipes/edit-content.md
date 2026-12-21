@@ -52,7 +52,7 @@ siyuan-cli tool brute-edit <doc-id> --replacements @file:./replacements.json --d
 
 Review the preview. Only execute the same edit without `--dry-run` if it matches the intended change. Use `--yes` only when authorized.
 
-`replacements.json`: `[{"search":"old","replace":"new"}]`; each search must match exactly once (missing, multiple, or overlapping matches reject). Call `checkpoint-doc` explicitly once per high-risk group, not every edit; `brute-edit` never creates one. SiYuan ≥3.7.0 checkpoint includes kernel history + local recovery package; older kernels create only the local package and warn.
+`replacements.json`: `[{"search":"old","replace":"new"}]`; each search must match exactly once (missing, multiple, or overlapping matches reject). Call `checkpoint-doc` explicitly once per high-risk group, not every edit; `brute-edit` never creates one. On SiYuan ≥3.7.0, checkpoint requests kernel history and writes a separate local recovery package. Kernel history status `accepted` does not verify that it was saved to disk; check the local package status independently. Older kernels create only the local package and warn.
 
 For an overwrite, use the same safety gate. Export to a fresh path chosen for this task with `siyuan-cli tool get-block-content <doc-id> --range children --limit=-1 --bodyOnly true > ./doc.md`. Never overwrite from filtered, truncated or `--showId true` output. Edit locally and use `--overwrite @file:./doc.md` instead of `--replacements` for preview and execution. Remove the temporary file afterward. Avoid relying on `$TMPDIR`, which can be unset.
 

@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Workspace verification distinguishes connection, authentication, access, response and identity failures instead of reporting every failure as a mismatched workspace.
+- Workspace identity checks preserve case differences in POSIX paths while normalizing Windows drive and UNC paths.
+- **Breaking:** `tool checkpoint-doc` reports successful kernel history requests as `kernelHistory.status: "accepted"`, not `"created"`; local recovery status remains separate.
+- History commands clarify that a successful kernel response does not verify history was saved to disk.
 - Write tools now honor `--dry-run`; the flag previously failed to reach tool execution, allowing real writes instead of a preview.
 - `tool get-block-info` includes deeply nested headings in the document outline.
 - `tool list-doc-tree` preserves `/` in document titles and no longer inherits the kernel's default SQL row limit.

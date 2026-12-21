@@ -39,12 +39,12 @@
 
 - **推荐**：删除默认大小门槛并移除该参数；保留 dry-run 的修改前后字节数供判断，帮助和发布说明同步说明旧参数及大小拒绝原因的变化。不要默默接受旧旗标却不再执行它。如果确认有调用者把 `--maxSize` 当成硬约束，则考虑只移除默认上限，保留显式约束，并对替换、覆盖两条路径都执行；不要两套门槛并存。
 - **属性检查与字节数独立。** 若决定给 `brute-edit --check` 增加 `bookmark`、`alias`、`memo`、`style`，把条件加到查询 `attributes` 的现有调用。两端版本都把这些属性写进 `attributes`，并在 `root_id` 上建有索引，不需要给每个块发请求；未量过实际耗时。主要代价是更多带书签或格式的正文不能无提示整篇重写。明确 `SAFE` 只覆盖哪些条件；不要因此承诺在整篇重写时能够重建并恢复所有子块属性。`update-block` 继续明确其已有保证只覆盖指定 ID 的 `custom-*`，扩大到其他属性或后代是独立决策。
-- **I13 · `checkpoint-doc`**：先把“内核接受创建请求”和“已有可恢复的历史”区分开，独立报告本地包状态。内核没有给出可供 CLI 通用验证的持久化回执，不先加目录遍历或故障重试。恢复清单的 `sort` 只是类型权重；若清单消费方确实需要正文顺序，再复用 I7 的内核顺序源，不把它说成现有恢复能力已损坏。
+- **I13 · `checkpoint-doc`**：以 `kernelHistory.status: accepted` 报告内核成功回执，与本地包 `localRecovery.status: created` 区分；端点、工具文本与 recipe 也不说历史已确认落盘。内核没有给出可供 CLI 通用验证的持久化回执，不加目录遍历或故障重试。恢复清单的 `sort` 只是类型权重；若清单消费方确实需要正文顺序，再复用 I7 的内核顺序源，不把它说成现有恢复能力已损坏。
 
 ## 列表、附件、错误与版本提示
 
 - **I14 · `get-asset` / `insert-asset`。** 非全局资产优先用内核原生解析，保留资产引用中的 notebook 上下文，不自行拼 `data/assets/...`；验证 `asset.resolveAssetPath` 或思源实际的资产下载路由哪一种能安全复用现有 `file.getFile` guard 和下载输出。不依赖 CLI 的本地文件系统打开远端绝对路径；不以此放宽加密资产边界。音视频嵌入核对真实块类型，采用思源能生成该块的输入；如果决定只生成链接，先改承诺和帮助，不继续宣称嵌入成功。
 - **I15 · `listDocsByPath`。** 保留省略参数时的内核排序、数量和隐藏项设置；说明 `maxListCount: 0` 只取消数量限制，另暴露 `showHidden`、`ignoreMaxListHint`。默认不自动取全量，没有总数就不要报告已经完整或确定被截断。只有出现分页工作流需求再看新版区间接口，暂不引入第二条列表链路。
 - **I16 · 结构化错误。** 保留现有 CLI 错误类别及退出码，区分内核 `code`、消息和白名单内的详情（例如日记歧义原因、可见候选）。按错误形状、端点和 permission 范围挑选字段，不全量透传 `data`。JSON 模式仍给调用者单一可解析响应；不为带详情的失败改变成功 `data` 的形状。
-- **I17 · Workspace 验证。** 在 [`resolver.ts`](../../../src/workspace/resolver.ts) 区分连接失败、认证/权限、响应缺失和真正身份不匹配；依据实际状态码和内核错误，无法细分时保留可解释的错误，不猜成“端口不对”。仅在有足够依据的 Windows 比较下折叠大小写，保留区分大小写系统上不同路径的区别。不要为改诊断放宽实际 workspace 身份校验。行为约定见 [workspace resolution spec](../../../src/workspace/workspace-resolution.SPEC.md)。
+- **I17 · Workspace 验证。** [`resolver.ts`](../../../src/workspace/resolver.ts) 保留 `WORKSPACE_VERIFY_FAILED` / exit 2，添加 `details.reason`：连接/超时、HTTP 401 认证、403 访问、其他 HTTP、内核非零 code、无效响应和真实路径不符。HTTP 状态和内核 code 在对应分支保留；只有成功获取 runtimeDir 后才比较身份，不再 catch 所有错误返回 false。Windows 盘符和 UNC 路径折叠大小写，POSIX 保留大小写；没有增加网络探测或放宽身份验证。行为约定见 [workspace resolution spec](../../../src/workspace/workspace-resolution.SPEC.md)。
 - **I18 · 版本提示。** 能复用 `getWorkspaceInfo`、workspace verify 或已有的功能探测结果时，提示 `< 3.8.0` 未纳入验证并建议升级。对新字段只在确实使用时查所需版本，单次命令内可复用。不要为提示给普通命令加一次无条件的联网请求；尚未确定要在哪些用户入口显式提示、是否已有输出槽位，实施前检查现有 workspace/spec 和 JSON `extra`。

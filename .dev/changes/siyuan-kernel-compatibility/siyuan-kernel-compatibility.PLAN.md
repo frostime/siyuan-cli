@@ -15,12 +15,13 @@
 
 ## Current Phase
 
-**Now:** Checkpoint `0fbc3e5` 已提交第一批。之后的 fast-pass 改动未提交。53 项相关测试曾通过；dry-run 参数边界清理后又跑 34 项相关测试、typecheck 和 build，均通过。不再等待恢复授权，用户已明确无需恢复。
+**Now:** Checkpoint `0fbc3e5` 保存第一批接口修复，`8b9dccc` 保存读取工具、日期、批量上限和 dry-run 边界修复（提交前 53 项通过）。本轮提交保存 I13/I17 诊断修复；44 项直接相关测试、单独的 current verify 集成测试、typecheck、build 通过。dev 3.8.10 正常 materialize/版本查询通过，未做任何真实写入。不再调查或恢复 dev 内容。
 
 - **已验证**：在 `dev` 内核 `3.8.10` 用构建产物实测 `putFile` 的 dry-run 不落盘、纯表单建目录、上传后读回一致的二进制字节、毫秒 `modTime`，随后清理夹具；`getPathByID` 在 compact 和 JSON 都有 notebook / path。代理用真实 dev 配置检查默认与显式 payload 的 dry-run 和审批提示，自动化测试也检查没有审批时不能发送；本轮未获代理审批，未实发。原审计有原生请求的运行证据，但不是修复后从 CLI 通过审批的测试。
 - **模板验证**：三个回归测试先在旧实现失败；新实现覆盖缺必填 ID 拒绝、省略/false/true 原样转发、文档路径写拒绝在预览和普通模式均生效、dry-run 不渲染且提示写审批。构建产物在 `dev` 用独立纯文本模板实测三个模式均返回标记、上下文文档未变，随后清理夹具。未演练数据库模板的落盘副作用；该结论来自两个固定标签源码。帮助已检查，明确参数和默认。
 - **Fast-pass 证据**：旧实现先复现两个读取回归；大纲解析修复后 `dev` 返回与原生顺序一致的全部 36 个标题；文档树读取了样本 notebook 的 64 篇文档并逐项核对标题字段，`listDocsByPath` 新布尔参数被内核接受；80 ID 的查询暴露并修了权限引擎隐式截断。日历通过西时区和非法日期的隔离回归。批量更新验证有副作用，不能记作通过；详见 INCIDENT。
-- **下一步**：向用户解释 Proxy getter 因 spread 丢失的根因，以及显式 GlobalArgs 边界修复和隔离正反向测试。后续按 fast-pass 次序继续；复杂改动由主 Agent 自己执行。写操作验证先用隔离 HTTP 夹具，真实运行只用独立命名的数据夹具，不能把已有文档作为占位修改目标。I7 保持已约定的分组语义；不要抢做 I5/I12 的未决对外行为。
+- **本轮诊断证据**：Workspace 隔离 HTTP 测试覆盖正常 token、真实身份不符、HTTP 401/403、内核非零 code、无 workspaceDir、非 JSON、连接拒绝和超时；路径单测覆盖 Windows 盘符/UNC 忽略大小写和 POSIX 区分大小写。保留 `WORKSPACE_VERIFY_FAILED` / exit 2，以 `details.reason` 区分原因。checkpoint 复用现有测试验证 history `accepted` 与 localRecovery `created`，包括一层失败的分支；没有制造实际内核落盘故障。较宽测试调用中 current-command 子进程受 35 秒命令超时中断，未认作通过；直接相关测试与单独 current verify 已重跑通过。
+- **下一步**：按 fast-pass 次序继续；复杂改动由主 Agent 自己执行。I17 和 I13 的回执修复不需要再加探测、重试或自动恢复。写操作验证先用隔离 HTTP 夹具，真实运行只用独立命名的数据夹具，不能把已有文档作为占位修改目标。I7 保持已约定的分组语义；不要抢做 I5/I12 的未决对外行为。
 
 ## Issues
 
@@ -40,10 +41,10 @@
 | I10 · 日历日期 | implemented / western-zone regression passed | 西时区的显式日历日不偏移；默认按 CLI 本地“今天”。维持已确认、且已有代码注释的同一时区假设。 |
 | I11 · 日记查找/创建 | ready | 不传日期按内核默认；显式日期最小支持 3.8.7、`selection` 最小支持 3.8.10，过低则提示该参数不可用且不创建别的日记。 |
 | I12 · 重写保护 | needs-discussion | 决定删除 `--maxSize` 还是保留显式限制，以及书签/别名/备注/样式是阻断还是提示。修改时 `--check` 的承诺、dry-run 信息和发布说明一致。 |
-| I13 · 历史回执 | ready for wording; recovery order backlog | 不把内核成功回执说成落盘已验证；本地包单列。只有确认恢复清单消费者要求正文次序，再依赖 I7 的顺序源调整清单。 |
+| I13 · 历史回执 | implemented / recovery order backlog | history 状态改为 `accepted`，本地包单列 `created`；命令帮助、端点文本和 recipe 同步。不验证落盘、不扫描历史。恢复清单排序仍单独留后。 |
 | I14 · 附件 | needs-spike | 非全局附件先用 `dev` 的普通夹具验证真实解析/下载路径和权限边界；音视频确认内核创建的实际块类型。不以本项放开加密范围。 |
 | I15 · 文档列表 | implemented / dev options smoke passed | 保持思源默认，明确数量和隐藏项两个维度，按两端契约暴露需要的选项；不凭返回数量冒称完整。 |
 | I16 · 错误详情 | needs-design | 在现有 CLI 错误外补可解释的内核信息，结构化 stdout 契约不变，仅输出端点已知且允许的详情。 |
-| I17 · Workspace 发现 | ready / 平台验证受限 | 真实原因与路径不匹配可区分；正常选择和身份校验不变。未运行的平台用针对性测试覆盖声明的路径语义。 |
+| I17 · Workspace 发现 | implemented / isolated and dev read verified | 稳定错误和退出码不变，details.reason 区分连接/超时、认证/访问、内核拒绝、响应不合法和真实路径不符。POSIX 保留大小写，Windows 盘符/UNC 归一。未实际运行其它平台。 |
 | I18 · 旧版本警告 | needs-design | 明确哪些已有探测入口能发现低于 3.8.0，发非阻塞英文提示；警告不造成每条请求新增探测。 |
 | I19 · 其他 API 选项与类型 | backlog | 按证实的调用场景择项；没有工作流影响的字段不作为此 change 的退出条件。 |
