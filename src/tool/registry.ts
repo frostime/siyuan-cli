@@ -1,4 +1,5 @@
 import { Console } from 'node:console';
+import { buildHelpIntro } from '../shared/argv.js';
 import { registry as endpointRegistry } from '../api/registry.js';
 import { loadConfig, materializeWorkspace, resolveEffectiveWorkspace } from '../workspace/config.js';
 import { SiyuanClient } from '../shared/client.js';
@@ -162,9 +163,7 @@ export function renderToolResult(
 }
 
 export function buildToolHelp(tool: ToolSchema): string {
-    const lines: string[] = [];
-    lines.push(tool.summary);
-    lines.push('');
+    const lines = buildHelpIntro(tool);
     lines.push('USAGE');
     if (tool.cli?.primary)
         lines.push(`  siyuan-cli tool ${tool.id} <${tool.cli.primary}>`);
@@ -202,11 +201,6 @@ export function buildToolHelp(tool: ToolSchema): string {
             lines.push(`  ${ex.command}`);
             if (ex.description) lines.push(`      ${ex.description}`);
         }
-    }
-    if (tool.description) {
-        lines.push('');
-        lines.push('DESCRIPTION');
-        lines.push(`  ${tool.description}`);
     }
     return lines.join('\n');
 }

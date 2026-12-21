@@ -339,6 +339,10 @@ cli: { skipFields: ['file'] }
 
 Code refs: `/src/shared/argv.ts#parsePayload`, `/src/api/command.ts#buildEndpointSubCommand`.
 
+#### 6.4 `cli.guideline`
+
+Endpoint and tool help opens with `summary` and an optional `description` paragraph, without a heading. An optional `GUIDELINE` section follows before `USAGE`. Use `description` for results, limits or side effects that affect command choice. Use `cli.guideline` for alternatives, next steps or resource links, and `cli.examples` for invocations of this command. Omit text that adds nothing beyond the summary and parameters. Help preserves explicit line breaks; leave prose unwrapped. The extension cache preserves `guideline` with the rest of `cli`.
+
 ### 7. `minKernelVersion` is an executable compatibility gate
 
 When present, `minKernelVersion` MUST use a `major.minor.patch` version string.

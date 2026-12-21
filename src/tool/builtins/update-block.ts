@@ -9,12 +9,7 @@ interface BlockUpdate {
 export const tool: ToolSchema = {
     id: 'update-block',
     summary: 'Update block content (preserves custom attributes)',
-    description: `Wraps block.batchUpdateBlock with automatic custom-attribute preservation.
-The kernel updateBlock API erases all custom-* attributes on the target block.
-This tool reads custom attrs before updating, then writes them back after.
-
-Input: JSON array of {id, data} objects. dataType is always markdown.
-Supports --dry-run to preview which blocks exist and what attrs would be preserved.`,
+    description: 'Restores custom attributes after updating Markdown. If restoration fails, the content may already have changed. Updating a document block replaces its entire child tree.',
     tags: ['write'],
     classification: { action: 'write', domain: 'content' },
     input: {
@@ -25,11 +20,13 @@ Supports --dry-run to preview which blocks exist and what attrs would be preserv
             blocks: {
                 type: 'string',
                 description:
-                    'JSON array of {id, data} objects. Each id is a block ID, data is new markdown content.'
+                    'JSON array of {id, data} pairs (block ID and new Markdown). Use --dry-run to preview target IDs and custom attributes.'
             }
         }
     },
     cli: {
+        guideline: `Check each target with tool get-block-info and a bounded tool get-block-content --showId true.
+For broad rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
         allowSource: { blocks: ['literal', 'file', 'stdin'] },
         examples: [
             {

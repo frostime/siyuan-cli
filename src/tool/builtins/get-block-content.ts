@@ -71,25 +71,7 @@ function trimChildren(children: ContentBlock[], limit: number): { blocks: Conten
 export const tool: ToolSchema = {
     id: 'get-block-content',
     summary: 'Read bounded Markdown content around a block, with optional ID annotations',
-    description: `Reads Markdown from a block id using one anchor + one range.
-
-Default behavior:
-- Leaf blocks return their own raw Markdown.
-- Document, heading, and container blocks return their first child blocks with a hidden safety limit.
-- Multi-block reads are bounded by --limit to avoid accidental full-document dumps.
-- Use --limit=-1 for an explicit unlimited/full read.
-
-Range modes:
-- self: only the anchor block itself.
-- children: child blocks of the anchor block.
-- context: sibling window around the anchor, including the anchor.
-- before: sibling blocks before the anchor.
-- after: sibling blocks after the anchor.
-
-Output contract:
-- Header appears before --- BEGIN ... --- and contains metadata, warnings, and continuation hints.
-- Body after the BEGIN line is the content.
-- showId=true injects @@id@@type markers into the body for edit targeting; those markers are not SiYuan source text and should not be used as brute-edit search text.`,
+    description: 'Reads the anchor itself for leaves and its children for documents, headings and containers. The default header reports truncation, warnings and continuation hints.',
     tags: ['read'],
     classification: { action: 'read', domain: 'content' },
     guard: { payloadTargets: [{ path: 'id', kind: 'id', access: 'read' }] },
@@ -104,11 +86,11 @@ Output contract:
             },
             range: {
                 type: 'string',
-                description: 'Relative read range: self, children, context, before, or after. Default: self for leaf blocks; children for document/heading/container blocks.'
+                description: 'self (anchor), children, context (anchor and siblings), before or after (siblings only).'
             },
             limit: {
                 type: 'integer',
-                description: `Maximum returned blocks for multi-block ranges. Use any negative value for unlimited/full read; prefer --limit=-1 so shells do not parse -1 as a flag. Defaults: ${DEFAULT_LIMIT} for children/before/after, ${DEFAULT_CONTEXT_LIMIT} for context.`
+                description: `Block cap: ${DEFAULT_LIMIT} for children/before/after, ${DEFAULT_CONTEXT_LIMIT} for context. Negative means unlimited; use --limit=-1.`
             },
             showId: {
                 type: 'boolean',
@@ -121,6 +103,8 @@ Output contract:
         }
     },
     cli: {
+        guideline: `For exact source markup, use siyuan-cli api block.getBlockKramdown --id <id>.
+For a local edit, use the annotated block ID with tool update-block, not the document ID.`,
         primary: 'id',
         examples: [
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz' },

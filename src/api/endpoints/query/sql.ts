@@ -4,8 +4,7 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema<Array<Record<string, unknown>>> = {
     endpoint: '/api/query/sql',
     summary: 'Query SiYuan database via SQL',
-    description:
-        'Execute SQL `select` queries. The CLI permission layer filters results by path/notebook by default.',
+    description: 'Permission rules can filter results by notebook or document path. A filtered result is incomplete.',
     payload: {
         type: 'object',
         required: ['stmt'],
@@ -20,6 +19,9 @@ export const schema: EndpointSchema<Array<Record<string, unknown>>> = {
         cardinality: 'global',
     },
     cli: {
+        guideline: `Use SELECT with an explicit LIMIT. Scope text searches by box, root_id or type.
+For tables, joins and block hierarchy: siyuan-cli skill read siyuan-guide/data-model.md
+For text matches with context or backlinks, try tool locate-block or tool search-backlinks.`,
         primary: 'stmt',
         aliases: { stmt: 's' },
         allowSource: {

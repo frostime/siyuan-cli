@@ -3,8 +3,7 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema<AssetStat> = {
     endpoint: '/api/asset/statAsset',
     summary: 'Stat a single asset file',
-    description:
-        'Reports size and timestamps for one asset. `path` is relative to the workspace `data/` directory and must start with `assets/` — a leading slash is rejected by the kernel. Append `?box=<notebook-id>` to address an encrypted notebook. Assets that are still cloud placeholders are answered from the sync index with `downloaded: false` instead of failing.',
+    description: 'Returns file size and timestamps without fetching cloud placeholders. For a placeholder, returns sync metadata with downloaded: false.',
     payload: {
         type: 'object',
         required: ['path'],
@@ -12,7 +11,7 @@ export const schema: EndpointSchema<AssetStat> = {
         properties: {
             path: {
                 type: 'string',
-                description: 'Asset path relative to data/, e.g. assets/foo.png'
+                description: 'Start with assets/ (no leading slash), e.g. assets/foo.png. Append ?box=<notebook-id> for an encrypted notebook.'
             }
         }
     },

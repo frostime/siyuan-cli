@@ -543,7 +543,9 @@ const describeCommand = defineCommand({
 const rawCommand = defineCommand({
     meta: {
         name: 'raw',
-        description: 'Call a config-allowed raw kernel API endpoint.'
+        description: 'Call a config-allowed raw kernel API endpoint.',
+        guideline: `Prefer a registered endpoint. Raw calls bypass schema guards, approval and response filtering.
+For the allowlist and permission boundary: siyuan-cli skill read cli-usage/permission.md`
     },
     args: {
         workspace: {

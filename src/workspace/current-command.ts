@@ -105,8 +105,10 @@ function bindingDiagnostics(resolved: ResolvedWorkspace) {
 const bindCommand = defineCommand({
     meta: {
         name: 'bind',
-        description:
-            'Start two-step binding of a workspace to this process scope.'
+        description: 'Start two-step binding of a workspace to this process scope.',
+        guideline: `Run bind and confirm in separate tool calls from the same long-lived caller.
+One shell block can bind to a temporary process that exits immediately.
+Before binding: siyuan-cli skill read cli-usage/process-binding.md`
     },
     args: {
         name: {

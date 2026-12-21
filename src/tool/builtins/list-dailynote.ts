@@ -36,6 +36,11 @@ function endOfDay(d: Date): Date {
 export const tool: ToolSchema = {
     id: 'list-dailynote',
     summary: 'List daily note documents for a date or date range',
+    description: 'Defaults to today. Returns up to 200 documents, newest date first.',
+    cli: {
+        guideline: `Confirm the notebook before writing. Use the document ID with tool get-block-content to read or api block.appendBlock --parentID to append.
+For today only, api block.appendDailyNoteBlock can append directly by notebook ID.`
+    },
     tags: ['read', 'aggregate'],
     classification: { action: 'read', domain: 'content' },
     guard: {

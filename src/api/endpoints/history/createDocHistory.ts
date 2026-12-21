@@ -3,8 +3,6 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema = {
     endpoint: '/api/history/createDocHistory',
     summary: 'Create kernel history for a document',
-    description:
-        'Creates a SiYuan kernel history snapshot for the specified document.',
     payload: {
         type: 'object',
         required: ['id'],

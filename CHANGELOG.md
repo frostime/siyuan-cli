@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Endpoint and tool authors can use `cli.guideline` to suggest alternatives, next steps and related skill resources in `--help`.
+
+### Changed
+
+- API and tool help now presents the summary, optional description and workflow guidance before `USAGE` and parameter details.
+- **Breaking:** `skill read` no longer accepts `siyuan-guide/siyuan-block.md` or `siyuan-guide/sql-query-guide.md`. Use `siyuan-guide/data-model.md` for block hierarchy and SQL, and `siyuan-guide/markdown.md` for SiYuan markup.
+- The bundled skill now focuses on task selection and safety checks, directing agents to command help for parameter syntax.
+
+### Fixed
+
+- `tool brute-edit` help and recovery hints now recommend `tool update-block` for local edits to preserve custom attributes.
+- The bundled skill now directs agents to `tool list-dailynote` for other dates instead of passing unsupported `--atDate` to `block.appendDailyNoteBlock`.
+
 ## [0.17.1] - 2026-11-08
 
 ### Fixed

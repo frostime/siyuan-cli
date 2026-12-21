@@ -90,16 +90,7 @@ interface UploadResult {
 export const tool: ToolSchema = {
     id: 'insert-asset',
     summary: 'Upload a local file to assets and insert it after a block',
-    description: `Uploads a local file via /api/asset/upload and inserts the returned asset
-after afterBlockId as a new block. Image/audio/video files become embedded media blocks
-(![name](assets/...)); other files (PDF, zip, ...) become a paragraph block with a link.
-
-assetsDirPath, when given, must normalize to data/assets or a subdirectory of it
-(assets, assets/sub, /assets/sub — never notebook-local or parent paths).
-When omitted the kernel default (global data/assets) is used.
-
-If afterBlockId is a document block, the asset is appended to the end of that
-document instead. Same-content uploads are deduplicated by the kernel (hash).`,
+    description: 'Embeds supported images, audio and video by default; other files become links. The kernel deduplicates identical uploads.',
     tags: ['write'],
     classification: {
         action: 'write',

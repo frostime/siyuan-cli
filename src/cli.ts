@@ -14,11 +14,18 @@ import {
     getPendingExtensionCount,
     renderExtensionHelp
 } from './extension/command.js';
-import { buildEndpointHelp } from './shared/argv.js';
+import { buildEndpointHelp, formatHelpGuideline } from './shared/argv.js';
 import { CliError, fatalError, toCliError } from './shared/errors.js';
 import { assertPrintModeSupported, readPrintRequest, setPrintRequest } from './shared/output.js';
 
 const CLI_NAME = 'siyuan-cli';
+
+// Keep workflow advice out of the descriptions citty reuses in parent listings.
+declare module 'citty' {
+    interface CommandMeta {
+        guideline?: string;
+    }
+}
 
 function getVersion(): string {
     try {
@@ -96,6 +103,10 @@ async function customShowUsage<T extends Record<string, unknown>>(
     }
 
     await showUsage(cmd, parent);
+
+    if (meta?.guideline?.trim()) {
+        process.stdout.write(formatHelpGuideline(meta.guideline) + '\n');
+    }
 
     if (!parent || meta?.name === 'skill' || parentMeta?.name === 'skill') {
         process.stdout.write(formatSkillHint());

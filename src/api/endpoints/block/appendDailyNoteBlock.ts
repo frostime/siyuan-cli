@@ -28,7 +28,12 @@ export const schema: EndpointSchema<BlockTransaction[]> = {
         domain: 'content',
         cardinality: 'single',
     },
-    cli: { allowSource: { data: ['literal', 'file', 'stdin'] } },
+    cli: {
+        allowSource: { data: ['literal', 'file', 'stdin'] },
+        guideline: `For another date, find the note in the intended notebook:
+  siyuan-cli tool list-dailynote --atDate YYYY-MM-DD --notebookId <id>
+Use the confirmed document ID as --parentID for siyuan-cli api block.appendBlock.`
+    },
     guard: {
         payloadTargets: [{ path: 'notebook', kind: 'notebook', access: 'write' }]
     },

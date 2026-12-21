@@ -3,6 +3,7 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema = {
     endpoint: '/api/block/updateBlock',
     summary: 'Update block content',
+    description: 'Updating a block removes its custom-* attributes. Updating a document block replaces its entire child tree.',
     payload: {
         type: 'object',
         required: ['dataType', 'data', 'id'],
@@ -27,7 +28,11 @@ export const schema: EndpointSchema = {
         domain: 'content',
         cardinality: 'single',
     },
-    cli: { allowSource: { data: ['literal', 'file', 'stdin'] } },
+    cli: {
+        allowSource: { data: ['literal', 'file', 'stdin'] },
+        guideline: `For Markdown edits, use siyuan-cli tool update-block to preserve custom attributes.
+For document rewrites, first read: siyuan-cli skill read recipes/edit-content.md`
+    },
     guard: {
         payloadTargets: [{ path: 'id', kind: 'id', access: 'write' }]
     },

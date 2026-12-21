@@ -4,25 +4,8 @@ import { escapeSqliteLiteral } from '@/shared/sql.js';
 export const tool: ToolSchema = {
     id: 'brute-edit',
     summary:
-        'Full-document text edit or overwrite (rewrites document, regenerates child block IDs)',
-    description: `Reads a document's entire Markdown content, then either applies multiple
-search→replace operations against the ORIGINAL text positions or overwrites the
-entire document body. Writes back via block.updateBlock.
-
-Use this as a guarded document-level escalation path. For small localized edits
-with known block IDs, prefer block.updateBlock / block.batchUpdateBlock.
-Always run --check true before --replacements or --overwrite.
-
-⚠️ Child block IDs ARE regenerated. Only safe when:
-  1. No child block has custom-* attributes
-  2. No child block is referenced by other documents/blocks
-  3. Document total markdown is under the size limit (default 50KB)
-
-⚠️ Each search string MUST appear exactly once in the document.
-If a search matches 0 times, multiple times, or overlaps with another, the entire
-operation is rejected.
-
-Uses global --dry-run to preview without writing.`,
+        'Replace text or overwrite a document, regenerating child block IDs',
+    description: 'Rejects rewrites if children have custom attributes or inbound references, or if the size limit is exceeded. Each replacement must match the original text exactly once without overlapping another match.',
     tags: ['write'],
     classification: { action: 'write', domain: 'content', severity: 'high' },
     guard: {
@@ -44,12 +27,12 @@ Uses global --dry-run to preview without writing.`,
             replacements: {
                 type: 'string',
                 description:
-                    'JSON array of {search, replace} pairs. Mutually exclusive with --overwrite. Required unless --check true or --overwrite is used. E.g.: \'[{"search":"old","replace":"new"}]\''
+                    'JSON array of {search, replace} pairs. Choose either --replacements or --overwrite.'
             },
             overwrite: {
                 type: 'string',
                 description:
-                    'Full replacement Markdown for the document body. Mutually exclusive with --replacements. Supports literal, @file:, and @stdin sources.'
+                    'New Markdown for the entire document body.'
             },
             check: {
                 type: 'boolean',
@@ -64,6 +47,11 @@ Uses global --dry-run to preview without writing.`,
         }
     },
     cli: {
+        guideline: `For local edits, prefer siyuan-cli tool update-block to preserve custom attributes.
+Before a document rewrite, run --check true. If UNSAFE, use block-level edits instead.
+If SAFE, run siyuan-cli tool checkpoint-doc <doc-id> once per high-risk edit group.
+Preview with --dry-run and review the changes before applying them.
+Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         primary: 'id',
         allowSource: {
             replacements: ['literal', 'file', 'stdin'],
@@ -71,32 +59,27 @@ Uses global --dry-run to preview without writing.`,
         },
         examples: [
             {
-                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --check true'
+                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --check true',
+                description: 'Run the previews below only if this check reports SAFE.'
             },
             {
                 command:
-                    'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements \'[{"search":"old","replace":"new"}]\' --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                    'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements \'[{"search":"old","replace":"new"}]\' --dry-run'
             },
             {
-                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @file:./replacements.json --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @file:./replacements.json --dry-run'
             },
             {
-                command: 'cat replacements.json | siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @stdin --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                command: 'cat replacements.json | siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @stdin --dry-run'
             },
             {
-                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements \'[...]\' --maxSize 102400 --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @file:./replacements.json --maxSize 102400 --dry-run'
             },
             {
-                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --overwrite @file:/tmp/doc.md --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --overwrite @file:/tmp/doc.md --dry-run'
             },
             {
-                command: 'cat /tmp/doc.md | siyuan-cli tool brute-edit 20241016135347-zlrn2cz --overwrite @stdin --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                command: 'cat /tmp/doc.md | siyuan-cli tool brute-edit 20241016135347-zlrn2cz --overwrite @stdin --dry-run'
             }
         ]
     },
@@ -115,7 +98,7 @@ Uses global --dry-run to preview without writing.`,
 
         if (checkOnly && (overwriteMode || replaceMode)) {
             throw new Error(
-                '--check true cannot be combined with --replacements or --overwrite. Run `--check true` alone to audit, then re-run with `--dry-run` to preview or without `--check` to apply.'
+                '--check true cannot be combined with --replacements or --overwrite. Run the check alone first. See siyuan-cli tool brute-edit --help for the rewrite workflow.'
             );
         }
 
@@ -130,7 +113,7 @@ Uses global --dry-run to preview without writing.`,
             mode = 'audit';
         } else if (dryRun) {
             mode = 'audit';
-            dryRunGuidance = 'Hint: To preview an edit, pass --replacements or --overwrite. To apply, remove --dry-run.';
+            dryRunGuidance = 'Hint: For the rewrite workflow, see siyuan-cli tool brute-edit --help.';
         } else {
             throw new Error('replacements is required unless --check true or --overwrite is used.');
         }
@@ -236,14 +219,14 @@ Uses global --dry-run to preview without writing.`,
             return errorResult('custom-attrs', 'SAFETY CHECK FAILED — child blocks have custom attributes', {
                 canApply: false,
                 ...safety,
-                hint: 'Use a non-destructive approach (block.updateBlock on individual blocks), or checkpoint and restore attributes deliberately.'
+                hint: 'Use siyuan-cli tool update-block on individual blocks to preserve custom attributes.'
             });
         }
         if (refRows.length > 0) {
             return errorResult('inbound-refs', 'SAFETY CHECK FAILED — child blocks have inbound references', {
                 canApply: false,
                 ...safety,
-                hint: 'Use a non-destructive approach (block.updateBlock on individual blocks), or checkpoint and transfer refs deliberately.'
+                hint: 'Use siyuan-cli tool update-block on individual blocks to retain the referenced IDs.'
             });
         }
         if (sizeExceeded) {

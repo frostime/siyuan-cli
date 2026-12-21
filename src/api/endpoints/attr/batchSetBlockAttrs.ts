@@ -3,8 +3,7 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema<BatchSetBlockAttrsData> = {
     endpoint: '/api/attr/batchSetBlockAttrs',
     summary: 'Batch set block attributes',
-    description:
-        'Sets attributes for multiple blocks. Attribute values should be strings; kernel also accepts null to clear attributes.',
+    description: 'String values set attributes; null clears them.',
     payload: {
         type: 'object',
         required: ['blockAttrs'],

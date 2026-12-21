@@ -164,12 +164,7 @@ export const tool: ToolSchema = {
     id: 'checkpoint-doc',
     summary:
         'Create kernel history and a local recovery package for a document',
-    description: `Creates a two-layer checkpoint for one SiYuan document.
-
-On SiYuan >=${HISTORY_MIN_KERNEL_VERSION}, it creates kernel document history
-and writes a local recovery package. Older kernels keep the local recovery
-package and report that kernel history is unavailable. The local package is
-not a SiYuan repo snapshot.`,
+    description: 'SiYuan 3.7.0 or later creates kernel history alongside the local recovery package. Older kernels provide only the local package, not a repository snapshot.',
     tags: ['write', 'util'],
     classification: {
         action: 'write',

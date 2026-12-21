@@ -29,14 +29,7 @@ export function normalizeAssetPath(raw: string): string | null {
 export const tool: ToolSchema = {
     id: 'get-asset',
     summary: 'Download a workspace asset to a local file',
-    description: `Fetches an asset (assets/...) through /api/file/getFile and routes the
-bytes to their destination: textual content prints, binary content goes to a temp file
-(path and sha256 printed); --outFile chooses the destination (overwrite requires --yes).
-
-assetPath accepts the forms asset paths appear in documents, including a trailing
-?box=<id> query (ignored — the kernel resolves the asset itself). Cloud-sync placeholder
-assets are downloaded to local storage first. Encrypted-box assets are refused by the
-kernel. For non-asset workspace files use api file.getFile directly.`,
+    description: 'Text prints to stdout by default. Cloud placeholders are downloaded first. Encrypted notebook assets are not accessible through this tool.',
     tags: ['read'],
     classification: {
         action: 'read',
@@ -51,7 +44,7 @@ kernel. For non-asset workspace files use api file.getFile directly.`,
             assetPath: {
                 type: 'string',
                 description:
-                    'Asset path as it appears in documents, e.g. assets/foo.png or assets/foo.png?box=<notebook-id>'
+                    'Document asset path, e.g. assets/foo.png. A trailing ?box=<notebook-id> is accepted but ignored.'
             },
             outFile: {
                 type: 'string',
@@ -61,6 +54,7 @@ kernel. For non-asset workspace files use api file.getFile directly.`,
         }
     },
     cli: {
+        guideline: 'For other workspace files, use siyuan-cli api file.getFile with a workspace-relative path (e.g. data/...).',
         examples: [
             {
                 command:

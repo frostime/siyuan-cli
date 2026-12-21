@@ -239,7 +239,9 @@ const startCommand = defineCommand({
 export const approvalCommand = defineCommand({
     meta: {
         name: 'approval',
-        description: 'Manage the local human-approval broker and queue.'
+        description: 'Manage the local human-approval broker and queue.',
+        guideline: `Use approval list and approval show <id> to inspect requests awaiting a human decision.
+For approval rules and failures: siyuan-cli skill read cli-usage/permission.md`
     },
     subCommands: {
         status: statusCommand,

@@ -61,11 +61,8 @@ function truncate(text: string, max: number): string {
 
 export const tool: ToolSchema = {
     id: 'locate-block',
-    summary: 'SiYuan grep: locate blocks by LIKE pattern on markdown field, with breadcrumb and sibling context',
-    description: `Search blocks using SQLite LIKE patterns against the markdown field.
-Patterns use % (any chars) and _ (single char). Wrap with % for substring match.
-Multiple patterns: separate with | for OR, add --all for AND.
-Scope: --id (document), --box (notebook), or omit both for global search.`,
+    summary: 'Find blocks by LIKE pattern with breadcrumb and sibling context',
+    description: 'Searches Markdown by default, including formatting syntax. A block ID scopes the search to its entire document, not its subtree.',
     tags: ['read'],
     classification: { action: 'read', domain: 'content' },
     guard: {
@@ -90,7 +87,7 @@ Scope: --id (document), --box (notebook), or omit both for global search.`,
             pattern: {
                 type: 'string',
                 description:
-                    'LIKE pattern(s) matched against markdown field. Use % for wildcard. Multiple patterns separated by "|". Examples: "%workspace%", "%```bash%", "%**bold**%"'
+                    'SQLite LIKE: % matches any sequence, _ one character. Use %phrase% for substrings and | to separate patterns.'
             },
             all: {
                 type: 'boolean',
@@ -127,6 +124,9 @@ Scope: --id (document), --box (notebook), or omit both for global search.`,
         }
     },
     cli: {
+        guideline: `Inspect a match before editing:
+  siyuan-cli tool get-block-content <id> --range context --showId true
+If several targets fit, see: siyuan-cli skill read recipes/find-target.md`,
         primary: 'pattern',
         allowSource: {
             pattern: ['literal', 'stdin']

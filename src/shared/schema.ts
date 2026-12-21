@@ -320,6 +320,8 @@ export interface CliBehavior {
     /** If the payload has exactly one required string field, allow positional. */
     primary?: string;
     examples?: Array<{ command: string; description?: string }>;
+    /** Free-form workflow advice shown before USAGE in endpoint and tool help. */
+    guideline?: string;
     /** Short-flag aliases, e.g. { stmt: "s" }. */
     aliases?: Record<string, string>;
     /** Fields to exclude from individual CLI flags; pass them via --json instead. */
