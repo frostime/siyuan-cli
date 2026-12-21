@@ -345,7 +345,7 @@ export class PermissionEngine implements PermissionEngineLike {
             const rows = await this.client.call<
                 Array<{ id: string; box: string; path: string }>
             >('/api/query/sql', {
-                stmt: `SELECT id, box, path FROM blocks WHERE id IN (${quoted})`
+                stmt: `SELECT id, box, path FROM blocks WHERE id IN (${quoted}) LIMIT ${missing.length}`
             });
             for (const row of rows) {
                 const value = { notebook: row.box, path: row.path };

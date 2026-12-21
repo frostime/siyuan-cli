@@ -55,6 +55,7 @@ interface OutlineNode {
     content?: string;
     subType?: string;
     blocks?: OutlineNode[];
+    children?: OutlineNode[];
 }
 
 // ————— helpers —————
@@ -119,7 +120,8 @@ function buildTocFromOutline(nodes: OutlineNode[]): HeaderNode[] {
 
         const content = decodeHtmlEntities(node.content ?? node.name ?? '');
         const children: HeaderNode[] = [];
-        for (const child of node.blocks ?? []) {
+        // Top-level paths use blocks; nested headings use children.
+        for (const child of node.blocks ?? node.children ?? []) {
             const childNode = visit(child);
             if (childNode) children.push(childNode);
         }
@@ -246,7 +248,7 @@ export const tool: ToolSchema = {
         const escaped = idList.map((id) => `'${escapeSqliteLiteral(id)}'`).join(', ');
         const rows = await ctx.callEndpoint<BlockRow[]>('query.sql', {
             stmt: `SELECT id, box, path, hpath, root_id, parent_id, type, subtype, content, markdown, created, updated
-  FROM blocks WHERE id IN (${escaped})`
+  FROM blocks WHERE id IN (${escaped}) LIMIT ${idList.length}`
         });
 
         const rowMap = new Map(rows.map((r) => [r.id, r]));

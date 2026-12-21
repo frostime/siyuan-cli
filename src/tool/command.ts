@@ -21,7 +21,7 @@ import {
     renderToolResult,
     toolRegistry
 } from './registry.js';
-import type { ToolSchema } from '../shared/schema.js';
+import type { GlobalArgs, ToolSchema } from '../shared/schema.js';
 import type { ToolSchemaCache } from '../extension/cache.js';
 
 import './builtins/index.js';
@@ -160,12 +160,19 @@ async function runTool(
         );
     }
 
+    // citty's camelCase aliases are Proxy getters; spreading args loses them.
+    const globalArgs = {
+        workspace: args['workspace'] as string | undefined,
+        baseUrl: args['baseUrl'] as string | undefined,
+        token: args['token'] as string | undefined,
+        config: args['config'] as string | undefined,
+        dryRun: args['dry-run'] as boolean | undefined,
+        yes: args['yes'] as boolean | undefined,
+        debug: args['debug'] as boolean | undefined,
+        print
+    } satisfies GlobalArgs;
     const jsonExtra = print === 'json' ? createJsonPrintExtra() : undefined;
-    const ctx = await createToolContext(
-        { ...args, print } as any,
-        resolved.tool.id,
-        jsonExtra
-    );
+    const ctx = await createToolContext(globalArgs, resolved.tool.id, jsonExtra);
 
     // Apply payload guard before run() — early rejection with clear error
     if (resolved.tool.guard?.payloadTargets?.length) {
@@ -182,7 +189,7 @@ async function runTool(
     if (resolved.source) {
         writeSchemaCache(resolved.source, resolved.tool);
     }
-    renderToolResult(result, args as any, jsonExtra);
+    renderToolResult(result, globalArgs, jsonExtra);
 }
 
 // ————— SubCommand builders —————

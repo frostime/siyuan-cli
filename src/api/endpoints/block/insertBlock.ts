@@ -5,6 +5,7 @@ export const schema: EndpointSchema = {
     summary: 'Insert blocks before, after, or as child of specified block',
     payload: {
         type: 'object',
+        required: ['data'],
         additionalProperties: false,
         properties: {
             dataType: {

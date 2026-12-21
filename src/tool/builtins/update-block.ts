@@ -83,7 +83,7 @@ For broad rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
         const idList = ids.map((id) => `'${escapeSqliteLiteral(id)}'`).join(',');
         const existingRows = await ctx.callEndpoint<{ id: string }[]>(
             'query.sql',
-            { stmt: `SELECT id FROM blocks WHERE id IN (${idList})` },
+            { stmt: `SELECT id FROM blocks WHERE id IN (${idList}) LIMIT ${new Set(ids).size}` },
             { bypassPermission: true }
         );
         const existingIds = new Set(existingRows.map((r) => r.id));

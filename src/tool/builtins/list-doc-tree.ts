@@ -7,7 +7,7 @@ type Row = {
     box: string;
     path: string;
     hpath: string;
-    content?: string;
+    content: string;
 };
 
 type Node = { id: string; title: string; hpath: string; children: Node[]; unexpandedCount: number };
@@ -32,7 +32,7 @@ function buildTree(rows: Row[], rootKey: string, depth: number): Node[] {
             const subCount = (childMap.get(childKey) ?? []).length;
             return {
                 id: r.id,
-                title: `${r.hpath.split('/').filter(Boolean).at(-1) ?? r.id} (${r.id})`,
+                title: `${r.content} (${r.id})`,
                 hpath: r.hpath,
                 // unexpandedCount: children that exist in DB but won't be walked
                 unexpandedCount: atLimit ? subCount : 0,
@@ -115,7 +115,7 @@ export const tool: ToolSchema = {
             }
         }
         let rootRows = await ctx.callEndpoint<Row[]>('query.sql', {
-            stmt: `SELECT id, box, path, hpath FROM blocks WHERE id = '${escapeSqliteLiteral(entry)}' LIMIT 1`
+            stmt: `SELECT id, box, path, hpath, content FROM blocks WHERE id = '${escapeSqliteLiteral(entry)}' LIMIT 1`
         }, { bypassPermission: true });
         let rows: Row[];
         let rootPath: string; // for display / details only
@@ -125,9 +125,9 @@ export const tool: ToolSchema = {
             const root = rootRows[0]!;
             rootPath = root.path;
             rootKey = root.path.replace(/\.sy$/, '');
-            rootTitle = root.hpath.split('/').filter(Boolean).at(-1) ?? root.id;
+            rootTitle = root.content;
             rows = await ctx.callEndpoint<Row[]>('query.sql', {
-                stmt: `SELECT id, box, path, hpath FROM blocks WHERE type='d' AND box = '${root.box}' AND (path = '${escapeSqliteLiteral(root.path)}' OR path LIKE '${escapeSqliteLiteral(root.path).replace(/\.sy$/, '')}/%') ORDER BY path ASC`
+                stmt: `SELECT id, box, path, hpath, content FROM blocks WHERE type='d' AND box = '${root.box}' AND (path = '${escapeSqliteLiteral(root.path)}' OR path LIKE '${escapeSqliteLiteral(root.path).replace(/\.sy$/, '')}/%') ORDER BY path ASC LIMIT -1`
             }, { bypassPermission: true });
         } else {
             // Notebook mode: SiYuan's blocks.path is notebook-relative, so top-level
@@ -136,7 +136,7 @@ export const tool: ToolSchema = {
             rootKey = '';
             rootTitle = entry;
             rows = await ctx.callEndpoint<Row[]>('query.sql', {
-                stmt: `SELECT id, box, path, hpath FROM blocks WHERE type='d' AND box = '${escapeSqliteLiteral(entry)}' ORDER BY path ASC`
+                stmt: `SELECT id, box, path, hpath, content FROM blocks WHERE type='d' AND box = '${escapeSqliteLiteral(entry)}' ORDER BY path ASC LIMIT -1`
             }, { bypassPermission: true });
         }
         const tree = buildTree(rows, rootKey, depth ?? 2);

@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Write tools now honor `--dry-run`; the flag previously failed to reach tool execution, allowing real writes instead of a preview.
+- `tool get-block-info` includes deeply nested headings in the document outline.
+- `tool list-doc-tree` preserves `/` in document titles and no longer inherits the kernel's default SQL row limit.
+- Batch block lookups and update existence checks no longer misreport IDs beyond the kernel's default SQL row limit as missing.
+- `tool list-dailynote` keeps explicit calendar dates unchanged in western time zones and rejects invalid dates.
+- `api filetree.listDocsByPath` exposes `showHidden` and `ignoreMaxListHint`, with help distinguishing count limits from hidden-document filtering.
+- `api block.insertBlock` rejects a missing `data` field before sending the request.
 - `api file.putFile` uploads the local file passed as a positional argument (or JSON `file`) and supports `--isDir true` without a file.
 - **Breaking:** `api template.render` requires the document `id` and uses write permissions, including previews. `--preview true` avoids saving database copies; omitted or false preserves normal rendering.
 - **Breaking:** `api network.forwardProxy` now uses the kernel's method and timeout defaults. Use `--payload` instead of `--body`, an array of header objects, and milliseconds for `--timeout`.
