@@ -5,67 +5,31 @@ summary: Safely inspect, choose an edit strategy, update SiYuan content, and ver
 
 # Goal
 
-Modify SiYuan content with stable targets, pre-flight inspection, and post-write verification.
+Use the smallest change that preserves existing IDs and attributes. Confirm the workspace with `siyuan-cli current which`. Resolve named targets first (`recipes/find-target.md`); ask about ambiguous targets or unconfirmed destructive actions. `--yes` is not a safety check.
 
-Use for: append/insert, block update, batch update, document rewrite, create/move/delete. Data model → `siyuan-guide/siyuan-block.md`; target discovery → `recipes/find-target.md`.
-
-# Pre-flight
-
-For any non-append write:
-
-```bash
-siyuan-cli current which
-siyuan-cli tool get-block-info <id>
-siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true
-siyuan-cli tool locate-block --id <doc-id> --pattern "%target text%"  # SQL LIKE, not regex
-```
-
-Direct-entry checklist: confirm workspace · stabilize target id · inspect before modify. Full rationale: SKILL §Safety anchors.
+For non-append writes, inspect the existing target with `tool get-block-info <id>` and a bounded `tool get-block-content <id> --showId true`. Use `--range context --limit 7` for siblings or `--range children` for document content. For a phrase in a long document, locate the exact block first with `tool locate-block --id <doc-id> --pattern "%phrase%"`.
 
 # Strategy selector
 
-| Goal | Command | Key notes |
-|------|---------|-----------|
-| Append to known doc/block | `block.appendBlock` | Fast path. `--parentID`, `--data`. |
-| Append to daily note | `block.appendDailyNoteBlock` | `--notebook` required. |
-| Replace one known block | `tool update-block` | Preserves custom attrs. JSON array input. |
-| Replace multiple known blocks | `tool update-block` | Same tool, multiple items in array. |
-| Insert before/after a block | `block.insertBlock` | `--nextID` or `--previousID` + `--parentID`. |
-| Prepend under parent | `block.prependBlock` | Creates new first child. |
-| Broad document-level rewrite | `brute-edit --check` → `--dry-run` → `--yes` | Only if SAFE. Regenerates child ids. |
-| Whole-document overwrite | `brute-edit --overwrite` | Same safety checks as brute-edit. |
-| Create new document | `filetree.createDocWithMd` | `--notebook`, `--path`, `--markdown`. |
-| Move a block | `block.moveBlock` | Omit `--previousID` = first child; end of parent = last child as anchor. |
-| Move a document | `filetree.moveDocsByID` | hpath changes; id preserved. |
-| Delete a document | `filetree.removeDocByID` | Prefer over deleting document block. |
+Flags and INPUT SOURCES: `<command> --help`.
 
-Run `siyuan-cli api <command> --help` for parameters and INPUT SOURCES.
+| Goal | Command | Notes |
+|---|---|---|
+| Append to known doc/block | `api block.appendBlock` | markdown by default |
+| Append to today's daily note | `api block.appendDailyNoteBlock` | `--notebook` required; today only |
+| Replace known blocks | `tool update-block` | `custom-*` attrs preserved |
+| Insert before/after; prepend | `api block.insertBlock` / `api block.prependBlock` | `--nextID` inserts before, `--previousID` after |
+| Document rewrite or overwrite | `tool brute-edit` | `--check` SAFE → checkpoint once → `--dry-run` → `--yes`; regenerates child ids |
+| Create document | `api filetree.createDocWithMd` | Notebook ID and new human path |
+| Move block | `api block.moveBlock` | Omit `--previousID` for first child; for last position, pass the current last child (`block.getTailChildBlocks`). Never pass an empty string. |
+| Move document | `api filetree.moveDocsByID` | `--toID` is a parent document or notebook root. IDs survive; paths can change. |
+| Delete document | `api filetree.removeDocByID` | Prefer over deleting the document block |
 
-# Side effects
+For multiline Markdown use `@stdin` or `@file:path` where supported. Preview an append with `--dry-run` if the parent ID was just resolved. For other dates see `siyuan-guide/dailynote-model.md`.
 
-> ⚠️ **Raw `updateBlock` / `batchUpdateBlock` erases all `custom-*` attributes on the target block.** Always use `siyuan-cli tool update-block` instead — it preserves custom attributes automatically.
+## Replace blocks
 
-> ⚠️ `updateBlock` on a document block (`type='d'`) replaces the entire child tree. Child ids, refs, and custom attrs are invalidated. For document rewrites, prefer `brute-edit --check true`.
-
-| Operation | Child block IDs | Risk |
-|-----------|----------------|------|
-| `updateBlock` on leaf/container child | Target id usually remains | May change block type |
-| `batchUpdateBlock` on children | Target ids remain | Wrong id → wrong block updated atomically |
-| `updateBlock` on document block (`type='d'`) | **Child tree replaced** | Existing child ids/refs/attrs invalidated |
-| `insertBlock` / `appendBlock` / `prependBlock` | Existing ids remain | Insert position must be correct |
-| `moveBlock` | Moved block id remains | Document structure changes |
-| `filetree.moveDocsByID` | All block ids remain | hpath changes |
-| `brute-edit` / `--overwrite` | **Child ids regenerated** | Refuses docs with child attrs, inbound refs, or excessive size |
-
-# Commands
-
-## Append content
-
-Fast path: `siyuan-cli api block.appendBlock --parentID <id> --data @stdin --yes` (example in SKILL §Hot paths). `dataType` defaults to `markdown`. Use `--dry-run` if parent id was just resolved. For multi-line content, prefer `@stdin` (heredoc / here-string) or `@file:` over inline `--data`; shell does not interpret `\n` as a newline inside quoted strings.
-
-Daily notes are per-notebook: `block.appendDailyNoteBlock --notebook <id>`. If notebook id is unknown, run `notebook.lsNotebooks`; if multiple plausible notebooks, ask.
-
-## Replace one or multiple blocks
+Use `tool update-block` even if another command suggests `block.updateBlock` or `block.batchUpdateBlock`: those endpoints erase custom attributes. The tool saves and restores them. Preview the target IDs and preserved attribute names with `--dry-run`. Ordinary edits generally retain the block ID but can change its type. Never use a document ID for a local edit: updating it replaces the whole child tree.
 
 ```bash
 siyuan-cli tool update-block --blocks @stdin --yes <<'EOF'
@@ -73,95 +37,29 @@ siyuan-cli tool update-block --blocks @stdin --yes <<'EOF'
 EOF
 ```
 
-`--blocks` accepts literal, `@file:path`, or `@stdin`; array items are `{"id","data"}`; dataType is always markdown.
+## Broad document rewrite (brute-edit)
 
-## Insert before or after
+Use only when block-level edits are fragile or inefficient. Rewriting regenerates child IDs. First run `siyuan-cli tool brute-edit <doc-id> --check true --print json`. Child custom attributes, inbound references to children or excess size (default 50 KB) can block the rewrite.
 
-After a sibling: `block.insertBlock --parentID <parent-id> --previousID <sibling-id> --data @stdin --yes`; use `--nextID` to insert before. Full params: `block.insertBlock --help`.
+**UNSAFE:** use block-level edits. A checkpoint does not make a rewrite safe.
 
-## Create a document
-
-```bash
-siyuan-cli api filetree.createDocWithMd --notebook <notebook-id> --path "/path/to/doc" \
-  --markdown @file:./content.md
-```
-
-## Broad document-level rewrite (brute-edit)
-
-Use only when block-level edits are fragile/inefficient. Always check first.
+**SAFE:** checkpoint once, then preview:
 
 ```bash
-# 1. Check safety
-siyuan-cli tool brute-edit <doc-id> --check true --print json
-
-# UNSAFE → use a block-level fallback; a checkpoint does not make brute-edit safe.
-
-# SAFE → checkpoint once before this high-risk edit group, then preview and execute.
 siyuan-cli tool checkpoint-doc <doc-id>
 siyuan-cli tool brute-edit <doc-id> --replacements @file:./replacements.json --dry-run
-siyuan-cli tool brute-edit <doc-id> --replacements @file:./replacements.json --yes
 ```
 
-`replacements.json`: `[{"search":"old text","replace":"new text"}, ...]`
-Each search must match exactly once. Overlapping or missing matches reject the operation.
-Call `checkpoint-doc` explicitly once before a group of high-risk edits. Do not
-repeat it before every edit in that group; `brute-edit` never creates one
-automatically. On SiYuan >=3.7.0, the checkpoint includes kernel document
-history and a local recovery package. Older kernels create the local package
-and emit a warning.
+Review the preview. Only execute the same edit without `--dry-run` if it matches the intended change. Use `--yes` only when authorized.
 
-## Whole-document overwrite
+`replacements.json`: `[{"search":"old","replace":"new"}]`; each search must match exactly once (missing, multiple, or overlapping matches reject). Call `checkpoint-doc` explicitly once per high-risk group, not every edit; `brute-edit` never creates one. SiYuan ≥3.7.0 checkpoint includes kernel history + local recovery package; older kernels create only the local package and warn.
 
-Same preflight as the replacements flow: `--check true` → if SAFE, `checkpoint-doc` once → then:
+For an overwrite, use the same safety gate. Export to a fresh path chosen for this task with `siyuan-cli tool get-block-content <doc-id> --range children --limit=-1 --bodyOnly true > ./doc.md`. Never overwrite from filtered, truncated or `--showId true` output. Edit locally and use `--overwrite @file:./doc.md` instead of `--replacements` for preview and execution. Remove the temporary file afterward. Avoid relying on `$TMPDIR`, which can be unset.
 
-```bash
-siyuan-cli tool get-block-content <doc-id> --range children --limit=-1 --bodyOnly true > ./doc.md
-# ... edit ./doc.md locally ...
-siyuan-cli tool brute-edit <doc-id> --overwrite @file:./doc.md --dry-run
-siyuan-cli tool brute-edit <doc-id> --overwrite @file:./doc.md --yes
-```
+# Verification and recovery
 
-Write the round-trip file to a path you chose in this task, then remove it yourself. Do not rely on `$TMPDIR`: it is unset in many shells, including Windows MSYS, where `"$TMPDIR/doc.md"` becomes `/doc.md`.
+The search index updates asynchronously; after a write, SQL, refs, and export frontmatter may be stale. Wait 1–2s (`sleep 1`), then `tool get-block-content <id> --range context --limit 7 --showId true`. Confirm target changed, neighbors unchanged, follow-up ids known, workspace/notebook correct.
 
-Never overwrite from `--showId true` output; markers are not source text.
-
-## Move a block
-
-```bash
-siyuan-cli api block.moveBlock --id <block-id> --parentID <parent-id>                                      # first child (omit anchor)
-siyuan-cli api block.moveBlock --id <block-id> --previousID <sibling-id> --parentID <parent-id>  # after sibling; end of parent → <sibling-id> = last child (block.getTailChildBlocks)
-```
-
-Position semantics: `block.moveBlock --help`.
-
-## Move a document
-
-```bash
-siyuan-cli api filetree.moveDocsByID --fromIDs '["<doc-id>"]' --toID <target-parent-id>
-```
-
-`--toID`: document id (move inside) or notebook id (move to root). Block ids preserved; hpath changes.
-
-# Verification
-
-SiYuan updates its search index asynchronously. Immediately after a write, index-sensitive reads (SQL, refs, export frontmatter) may still return the pre-write state. Wait 1–2s first:
-
-```bash
-sleep 1
-siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true
-```
-
-Confirm: intended target changed · neighbors unchanged · follow-up ids known · correct workspace/notebook.
-
-# Recovery
-
-**Wrong target**: re-run `current which` + `get-block-info` + bounded read; narrow to stable block id before retry.
-
-**Denied / approval required**: inspect rules with `current which`; approve/reject in Approval Center or `siyuan-cli approval list`. Retry with `--yes` only when intended and allowed.
-
-# Related docs
-
-- `recipes/find-target.md` — resolve user hints to stable ids
-- `recipes/read-content.md` — bounded reading with id awareness
-- `siyuan-guide/siyuan-block.md` — block types, attributes, Markdown extensions
-- `cli-usage/permission.md` — permission rules and debugging
+- **Wrong target**: re-run `current which`, `get-block-info`, bounded read; narrow to a stable id before retry.
+- **Denied (`ENDPOINT_DENIED`/`CONTENT_DENIED`)**: inspect permission rules in `config.yaml`/`.siyuan-cli.yaml`; `current which` only confirms workspace and project config path. For approval failures, see `cli-usage/permission.md`.
+- **Approval required**: inspect with `approval list` or `approval show <id>` and direct the user to the Approval Center. See `cli-usage/permission.md`.

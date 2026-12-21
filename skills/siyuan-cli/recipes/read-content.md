@@ -3,100 +3,46 @@ title: Read content
 summary: Read located documents or blocks safely, with structure inspection, stable ids, and bounded output.
 ---
 
-# Goal
-
-Read SiYuan document/block content after the target has been located, preserving enough structure for summarization, quotation, or precise follow-up edits.
-
-If the target is not already a stable id → `recipes/find-target.md` first.
-
 # Reading rule
 
-Choose the smallest read that satisfies the task.
+Target must be a stable id; otherwise use `recipes/find-target.md`. Direct entry: confirm workspace (`siyuan-cli current which`). Choose the smallest read that satisfies the task; start with `tool get-block-info <id>` if type/scope is unconfirmed.
 
-If you reached this recipe directly: confirm workspace first (`siyuan-cli current which`); ensure target is a stable id (see `recipes/find-target.md`).
+`tool get-block-content <id> [--range self|children|context|before|after] [--limit N|--limit=-1] [--showId true] [--bodyOnly true]`
 
-```text
-known id → get-block-info → choose bounded range → read → report partiality if filtered/truncated
-```
+| Range | Use when | Default |
+|---|---|---|
+| `self` | Only the anchor block | leaf default |
+| `children` | Children of document/heading/container | limit 30 |
+| `context` | Sibling window including anchor | limit 7 |
+| `before` / `after` | Siblings before / after anchor | limit 30 |
 
-# Range selection
-
-| Range | Use when | Default limit |
-|-------|----------|---------------|
-| `self` | Only the anchor block itself | 1 |
-| `children` | Child blocks of document/heading/container | 30 |
-| `context` | Sibling window around anchor (includes anchor) | 7 |
-| `before` | Siblings before anchor | — |
-| `after` | Siblings after anchor | — |
+Default range: `self` for leaf blocks, `children` for document/heading/container. A negative `--limit` means unlimited; prefer `--limit=-1` so shells do not parse `-1` as a flag.
 
 ```bash
-siyuan-cli tool get-block-content <id> --range self
-siyuan-cli tool get-block-content <id> --range children --limit 50
 siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true
-siyuan-cli tool get-block-content <id> --range children --limit=-1              # full read
-siyuan-cli tool get-block-content <id> --range children --limit=-1 --bodyOnly true > /tmp/doc.md
+siyuan-cli tool get-block-content <id> --range children --limit=-1 --bodyOnly true > ./doc.md
 ```
 
-Use `--limit=-1` only when the task needs the full range. Run `get-block-content --help` for all parameters.
+# Flags and output
 
-# When to use --showId true
+- `--showId true` injects `@@id@@type` markers for edit targeting: use for edits, structure citations/comparisons, or search-hit context. Markers are not source text; never use annotated output as brute-edit search/overwrite content.
+- `--bodyOnly true` omits header and BEGIN marker for clean Markdown round-trip files; not for partiality diagnostics.
+- `truncated: true` = bounded result; follow its `next:` hint or raise `--limit` only if needed. `limit: unlimited` = intentional full read. `CONTENT_FILTERED` = partial view under permission rules: report partiality, never infer absence.
+- `--- BEGIN BLOCK CONTENT ---` = raw Markdown; `--- BEGIN ANNOTATED BLOCK CONTENT ---` = annotated for targeting only.
+- Exact source markup, refs, or attrs: `api block.getBlockKramdown --id <id>` or batch `api block.getBlockKramdowns --ids '["<id1>","<id2>"]'`.
 
-Use when:
-- Next step may edit a child block
-- User asks about a section inside a document
-- Need to cite or compare block-level structure
-- Search pointed to a child block and you need surrounding context
+# Reference navigation
 
-⚠️ `--showId true` injects `@@id@@type` markers. These are not source text — never use as brute-edit search/overwrite content.
-
-# When to use --bodyOnly true
-
-Use when piping clean Markdown to a local file for round-trip editing. Removes the metadata header and BEGIN marker. Not for partiality diagnostics.
-
-# Exact source reads
-
-```bash
-siyuan-cli api block.getBlockKramdown --id <id>              # exact Kramdown source
-siyuan-cli api block.getBlockKramdowns --ids '["<id1>","<id2>"]'  # batch
-```
-
-Use when exact markup, block refs, or attributes matter. Prefer batch for multiple known ids.
-
-# Output rules
-
-- `CONTENT_FILTERED` → partial view under permission rules. Report to user; don't infer absence.
-- Header `truncated: true` → bounded result. Continue only when needed.
-- Header `limit: unlimited` → intentional full read.
-- Content after `--- BEGIN BLOCK CONTENT ---` = raw Markdown.
-- Content after `--- BEGIN ANNOTATED BLOCK CONTENT ---` = annotated (for targeting only).
-
-# Common scenarios
-
-**Summarize a document**: `get-block-info` → `get-block-content --range children --limit 50` → if incomplete, `--limit=-1`.
-
-**Prepare a precise edit**: for long docs, `locate-block --id <doc-id> --pattern "%phrase%"` (SQLite `LIKE`, not regex) → read matched block context with `get-block-content --range context --limit 7 --showId true` → continue with `recipes/edit-content.md`.
-
-**Compare multiple blocks**: `block.getBlockKramdowns --ids '[...]'` — batch read.
-
-**Navigate from child to document**: `get-block-info` → use `root_id` for document-level operations.
-
-**Follow outgoing refs from a document**: `get-block-info <doc-id>` → each outgoing ref is `FROM <block in doc> -> TO <referenced block>`; read `TO` for the target content, read `FROM` context when you need why it was referenced.
-
-**Inspect backlinks to a block**: `search-backlinks <target-id>` → default output redirects first paragraph backlinks to the owning document, heading, or container; use `--noRedirect true` to inspect the exact referencing block.
+- **Outgoing refs**: `tool get-block-info <doc-id>` lists `FROM <block in doc> -> TO <referenced block>`; read `TO` for content, `FROM` context for why referenced.
+- **Backlinks**: `tool search-backlinks <target-id>` redirects first-paragraph backlinks to the owning document/heading/container; `--noRedirect true` shows the exact referencing block.
 
 # Recovery
 
-**Block not found**: confirm workspace · re-resolve via `recipes/find-target.md` · check if id is from another workspace.
-
-**Content too large**: reduce `--limit` · use `context`/`before`/`after` around known block · ask user for relevant section.
-
-**Result lacks structure for editing**: re-read with `--showId true` · use `block.getBlockKramdown` for exact source.
-
-**Result is filtered**: report partial view · ask for narrower target or permission change only if task cannot complete from visible content.
+- **Block not found**: confirm workspace, re-resolve via `recipes/find-target.md`, check for another workspace's id.
+- **Too large**: reduce `--limit`, read `context`/`before`/`after` around a known block, or ask for the section.
+- **Lacks structure for editing**: re-read with `--showId true` or use `block.getBlockKramdown`.
+- **Filtered**: report the partial view; ask for a narrower target or permission change only if the task cannot complete from visible content.
 
 # Related docs
 
-- `recipes/find-target.md` — resolve targets
-- `recipes/edit-content.md` — editing after reading
-- `siyuan-guide/siyuan-block.md` — block model
-- `cli-usage/permission.md` — permission filtering
+- `recipes/find-target.md`, `recipes/edit-content.md`, `siyuan-guide/data-model.md`, `cli-usage/permission.md`
