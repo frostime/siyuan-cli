@@ -37,6 +37,8 @@ Commands below follow `siyuan-cli`.
 | Append to today's daily note | `api block.appendDailyNoteBlock --notebook <id> --data ...` |
 | Insert / fetch assets | `tool insert-asset` / `tool get-asset` (`assets/...`); `api file.getFile` for workspace paths (`data/...`) |
 
+For binary assets, `tool get-asset` writes to a temporary file and prints its path unless you pass `--outFile`. Do not redirect stdout to save the asset. Use `--outFile ./scan.pdf` to save to a specific path; omit `--yes` to prevent overwriting an existing file.
+
 Append to a confirmed parent:
 
 ```bash
