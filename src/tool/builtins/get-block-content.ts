@@ -1,12 +1,12 @@
 import type { ToolSchema } from '@/shared/schema.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
+import { getOrderedSiblingIds } from '@/shared/block-order.js';
 
 // ————— read model —————
 
 type RangeMode = 'self' | 'children' | 'context' | 'before' | 'after';
 
 interface ContentBlock {
-    rowid: number;
     id: string;
     type: string;
     markdown: string;
@@ -14,7 +14,6 @@ interface ContentBlock {
 }
 
 interface RootRow {
-    rowid: number;
     id: string;
     parent_id: string;
     root_id: string;
@@ -71,7 +70,7 @@ function trimChildren(children: ContentBlock[], limit: number): { blocks: Conten
 export const tool: ToolSchema = {
     id: 'get-block-content',
     summary: 'Read bounded Markdown content around a block, with optional ID annotations',
-    description: 'Reads the anchor itself for leaves and its children for documents, headings and containers. The default header reports truncation, warnings and continuation hints.',
+    description: 'Reads the anchor itself for leaves and its children for documents, headings and containers. Before/after/context stay within the indexed parent group (including heading sections) and follow document order. The default header reports truncation, warnings and continuation hints.',
     tags: ['read'],
     classification: { action: 'read', domain: 'content' },
     guard: { payloadTargets: [{ path: 'id', kind: 'id', access: 'read' }] },
@@ -121,7 +120,7 @@ For a local edit, use the annotated block ID with tool update-block, not the doc
         const bodyOnly = raw.bodyOnly ?? false;
 
         const rootRows = await ctx.callEndpoint<RootRow[]>('query.sql', {
-            stmt: `SELECT rowid, id, parent_id, root_id, box, type, subtype, markdown, content
+            stmt: `SELECT id, parent_id, root_id, box, type, subtype, markdown, content
                 FROM blocks
                 WHERE id = '${escapeSqliteLiteral(raw.id)}'
                 LIMIT 1`
@@ -148,7 +147,6 @@ For a local edit, use the annotated block ID with tool update-block, not the doc
         if (range === 'self') {
             blocks = [
                 {
-                    rowid: root.rowid,
                     id: root.id,
                     type: blockType(root.type, root.subtype),
                     markdown: root.markdown ?? '',
@@ -168,8 +166,7 @@ For a local edit, use the annotated block ID with tool update-block, not the doc
             >('block.getChildBlocks', { id: root.id });
             totalAvailable = children.length;
 
-            const childBlocks: ContentBlock[] = children.map((c, index) => ({
-                rowid: index,
+            const childBlocks: ContentBlock[] = children.map((c) => ({
                 id: c.id,
                 type: blockType(c.type, c.subType),
                 markdown: c.markdown ?? ''
@@ -182,71 +179,44 @@ For a local edit, use the annotated block ID with tool update-block, not the doc
                 warnings.push('DOC_CHILDREN_DEFAULT: document self content is only the title; body blocks start after the BEGIN line.');
             }
         } else {
-            const parentId = root.parent_id || root.root_id || root.id;
-            const comparison = range === 'before' ? '<' : '>';
-            const order = range === 'before' ? 'DESC' : 'ASC';
-            const unlimited = isUnlimited(limit);
-            const fetchLimit = unlimited ? -1 : range === 'context' ? Math.max(1, Math.floor((limit - 1) / 2)) : limit;
-
-            const fetchSiblings = async (direction: 'before' | 'after', count: number): Promise<ContentBlock[]> => {
-                if (count === 0) return [];
-                const op = direction === 'before' ? '<' : '>';
-                const sortOrder = direction === 'before' ? 'DESC' : 'ASC';
-                const limitClause = count < 0 ? '' : `\n                        LIMIT ${count + 1}`;
-                const rows = await ctx.callEndpoint<RootRow[]>('query.sql', {
-                    stmt: `SELECT rowid, id, parent_id, root_id, box, type, subtype, markdown, content
-                        FROM blocks
-                        WHERE parent_id = '${escapeSqliteLiteral(parentId)}'
-                          AND id != '${escapeSqliteLiteral(root.id)}'
-                          AND rowid ${op} ${root.rowid}
-                        ORDER BY rowid ${sortOrder}${limitClause}`
-                });
-                if (count >= 0 && rows.length > count) truncated = true;
-                const selectedRows = count < 0 ? rows : rows.slice(0, count);
-                const selected = selectedRows.map((r) => ({
-                    rowid: r.rowid,
-                    id: r.id,
-                    type: blockType(r.type, r.subtype),
-                    markdown: r.markdown ?? ''
-                }));
-                return direction === 'before' ? selected.reverse() : selected;
-            };
-
+            const siblings = await getOrderedSiblingIds(ctx, root);
+            const anchorIndex = siblings.indexOf(root.id);
+            let selectedIds: string[];
             if (range === 'context') {
-                const beforeCount = fetchLimit;
-                const afterCount = unlimited ? -1 : Math.max(0, limit - beforeCount - 1);
-                const before = await fetchSiblings('before', beforeCount);
-                const after = await fetchSiblings('after', afterCount);
-                blocks = [
-                    ...before,
-                    {
-                        rowid: root.rowid,
-                        id: root.id,
-                        type: blockType(root.type, root.subtype),
-                        markdown: root.markdown ?? '',
-                        isAnchor: true
-                    },
-                    ...after
-                ];
+                const beforeCount = Math.floor((limit - 1) / 2);
+                const start = isUnlimited(limit) ? 0 : Math.max(0, anchorIndex - beforeCount);
+                const end = isUnlimited(limit) ? siblings.length : Math.min(siblings.length, anchorIndex + limit - beforeCount);
+                selectedIds = siblings.slice(start, end);
+                truncated = start > 0 || end < siblings.length;
+            } else if (range === 'before') {
+                const start = isUnlimited(limit) ? 0 : Math.max(0, anchorIndex - limit);
+                selectedIds = siblings.slice(start, anchorIndex);
+                truncated = start > 0;
             } else {
-                const limitClause = unlimited ? '' : `\n                        LIMIT ${limit + 1}`;
-                const rows = await ctx.callEndpoint<RootRow[]>('query.sql', {
-                    stmt: `SELECT rowid, id, parent_id, root_id, box, type, subtype, markdown, content
-                        FROM blocks
-                        WHERE parent_id = '${escapeSqliteLiteral(parentId)}'
-                          AND id != '${escapeSqliteLiteral(root.id)}'
-                          AND rowid ${comparison} ${root.rowid}
-                        ORDER BY rowid ${order}${limitClause}`
-                });
-                truncated = unlimited ? false : rows.length > limit;
-                blocks = (unlimited ? rows : rows.slice(0, limit)).map((r) => ({
-                    rowid: r.rowid,
-                    id: r.id,
-                    type: blockType(r.type, r.subtype),
-                    markdown: r.markdown ?? ''
-                }));
-                if (range === 'before') blocks.reverse();
+                const end = isUnlimited(limit) ? siblings.length : Math.min(siblings.length, anchorIndex + 1 + limit);
+                selectedIds = siblings.slice(anchorIndex + 1, end);
+                truncated = end < siblings.length;
             }
+
+            // Fetch only the selected body, then restore tree order after SQL.
+            const neighborIds = selectedIds.filter(id => id !== root.id);
+            const rows = neighborIds.length ? await ctx.callEndpoint<Pick<RootRow, 'id' | 'type' | 'subtype' | 'markdown'>[]>('query.sql', {
+                stmt: `SELECT id, type, subtype, markdown FROM blocks
+                    WHERE id IN (${neighborIds.map(id => `'${escapeSqliteLiteral(id)}'`).join(',')})
+                    LIMIT ${neighborIds.length}`
+            }) : [];
+            const byId = new Map(rows.map(row => [row.id, row]));
+            byId.set(root.id, root);
+            blocks = selectedIds.map(id => {
+                const row = byId.get(id);
+                if (!row) throw new Error(`Block ${id} is no longer available in the index or visible to this request. Re-read the anchor before continuing.`);
+                return {
+                    id: row.id,
+                    type: blockType(row.type, row.subtype),
+                    markdown: row.markdown ?? '',
+                    isAnchor: id === root.id
+                };
+            });
         }
 
         const bodyLabel = showId ? 'ANNOTATED BLOCK CONTENT' : 'BLOCK CONTENT';

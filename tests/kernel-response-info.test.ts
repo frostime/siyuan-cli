@@ -1,0 +1,94 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { SiyuanClient } from '../src/shared/client.ts';
+import { executeEndpoint } from '../src/api/guard.ts';
+import { EndpointRegistry } from '../src/api/registry.ts';
+import { PermissionEngine } from '../src/shared/permission.ts';
+import { createJsonPrintExtra } from '../src/shared/output.ts';
+import { schema as sql } from '../src/api/endpoints/query/sql.ts';
+import { schema as daily } from '../src/api/endpoints/filetree/createDailyNote.ts';
+import { schema as legacyPath } from '../src/api/endpoints/filetree/getIDsByHPath.ts';
+import { parsePayload } from '../src/shared/argv.ts';
+
+async function fixture(run: (client: SiyuanClient, respond: (body: unknown) => void) => Promise<void>) {
+    let response: unknown = { code: 0, msg: '', data: [] };
+    const server = createServer(async (req, res) => {
+        for await (const _ of req) { /* consume request */ }
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(response));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address(); assert.ok(addr && typeof addr === 'object');
+    try { await run(new SiyuanClient({ baseUrl: `http://127.0.0.1:${addr.port}` }), body => { response = body; }); }
+    finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+}
+
+function options(schema: typeof sql | typeof daily | typeof legacyPath, client: SiyuanClient) {
+    const registry = new EndpointRegistry(); registry.register(schema);
+    const entry = registry.get(schema.endpoint.slice(5).replace('/', '.'))!;
+    return { entry, client, engine: new PermissionEngine([], 'allow', client), config: { schemaVersion: 1, workspaces: {} } as any };
+}
+
+test('SQL limit metadata survives the HTTP envelope without changing data rows or guessing old-kernel state', async () => fixture(async (client, respond) => {
+    const extra = createJsonPrintExtra();
+    respond({ code: 0, msg: '', data: [{ answer: 1 }], limit: 64, truncated: true });
+    const rows = await executeEndpoint({ ...options(sql, client), payload: { stmt: 'SELECT 1' }, jsonExtra: extra });
+    assert.deepEqual(rows, [{ answer: 1 }]);
+    assert.ok(extra.notices.some((notice: any) => notice.limit === 64 && notice.truncated === true));
+    assert.ok(extra.warnings.some((warning: any) => warning.warning === 'SQL_TRUNCATED'));
+    respond({ code: 0, msg: '', data: [] });
+    const oldExtra = createJsonPrintExtra();
+    await executeEndpoint({ ...options(sql, client), payload: { stmt: 'SELECT 1' }, jsonExtra: oldExtra });
+    assert.deepEqual(oldExtra.notices, []);
+}));
+
+test('known document error data keeps only allowed candidates and excludes unrelated fields', async () => fixture(async (client, respond) => {
+    respond({ code: -1, msg: 'ambiguous', data: { notebook: 'nb', secret: 'do not expose', ambiguity: {
+        index: 1, title: 'Day', parentID: null, time: '2026-01-01', targetRevision: 'rev', candidatesTruncated: false,
+        candidates: [{ id: 'yes', notebook: 'nb', path: '/ok.sy', revision: 'a' }, { id: 'no', notebook: 'nb', path: '/secret/no.sy', revision: 'b' }]
+    } } });
+    const opts = options(daily, client);
+    opts.engine = new PermissionEngine([{ action: 'read', path: '/secret/**', effect: 'deny' }], 'allow', client);
+    await assert.rejects(() => executeEndpoint({ ...opts, payload: { notebook: 'nb' }, jsonExtra: createJsonPrintExtra() }), (error: any) => {
+        assert.equal(error.errorType, 'KERNEL_ERROR');
+        assert.equal(error.details.kernelCode, -1);
+        assert.equal(error.details.data.secret, undefined);
+        assert.deepEqual(error.details.data.ambiguity.candidates.map((candidate: any) => candidate.id), ['yes']);
+        assert.equal(error.details.data.ambiguity.candidatesFiltered, true);
+        return true;
+    });
+}));
+
+test('daily-note field version gates never send unsupported fields to old kernels', async () => {
+    const id = '20241220120000-abcdefg';
+    assert.throws(() => parsePayload({ schema: daily, args: { notebook: id, date: '2026-02-30' } }), { errorType: 'PAYLOAD_INVALID' });
+    for (const [version, payload, expected] of [
+        ['3.8.0', { notebook: id }, true],
+        ['3.8.6', { notebook: id, date: '2026-02-03' }, false],
+        ['3.8.7', { notebook: id, date: '2026-02-03' }, true],
+        ['3.8.9', { notebook: id, selection: { time: 'time', targetRevision: 'rev', ancestorChoices: [] } }, false],
+        ['3.8.10', { notebook: id, selection: { time: 'time', targetRevision: 'rev', ancestorChoices: [] } }, true]
+    ] as const) {
+        let writes = 0;
+        const client = { call: async (endpoint: string) => {
+            if (endpoint === '/api/system/version') return version;
+            writes++; return { id };
+        } } as any;
+        const opts = options(daily, client);
+        const call = () => executeEndpoint({ ...opts, payload });
+        if (expected) await call();
+        else await assert.rejects(call, { errorType: 'UNSUPPORTED_KERNEL_VERSION' });
+        assert.equal(writes, expected ? 1 : 0);
+    }
+});
+
+test('ping recognizes native version strings and warns below the maintained minimum without failing', async () => fixture(async (client, respond) => {
+    respond({ code: 0, msg: '', data: '3.7.9' });
+    const old = await client.ping();
+    assert.equal(old.ok, true);
+    assert.equal(old.version, '3.7.9');
+    assert.match(old.warnings![0]!, /3\.8\.0/);
+    respond({ code: 0, msg: '', data: '3.8.0' });
+    assert.equal((await client.ping()).warnings, undefined);
+}));

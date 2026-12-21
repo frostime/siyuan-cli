@@ -4,6 +4,7 @@
  * See design.md §2 for interface contract.
  */
 import { CliError, ExitCode } from './errors.js';
+import { kernelCompatibilityWarnings } from './kernel-version.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -17,11 +18,25 @@ export interface KernelResponse<T = unknown> {
     code: number; // 0 = success
     msg: string;
     data: T;
+    limit?: number;
+    truncated?: boolean;
+}
+
+export interface QueryLimitInfo { limit: number; truncated: boolean }
+export interface CallOptions { onQueryLimit?: (info: QueryLimitInfo) => void }
+
+/** Raw error data stays private to the guarded request boundary. */
+export class KernelError extends CliError {
+    constructor(public readonly kernelCode: number, public readonly kernelMessage: string, public readonly kernelData: unknown) {
+        super(ExitCode.GENERAL, 'KERNEL_ERROR', `Kernel returned error (code ${kernelCode}): ${kernelMessage}`, undefined,
+            { kernelCode, kernelMessage });
+    }
 }
 
 export interface PingResult {
     ok: boolean;
     version?: string;
+    warnings?: string[];
     message?: string;
 }
 
@@ -71,7 +86,8 @@ export class SiyuanClient {
 
     private async fetchJson<T>(
         endpoint: string,
-        init: RequestInit
+        init: RequestInit,
+        options?: CallOptions
     ): Promise<T> {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -117,13 +133,12 @@ export class SiyuanClient {
         const body = (await res.json()) as KernelResponse<T>;
 
         if (body.code !== 0) {
-            throw new CliError(
-                ExitCode.GENERAL,
-                'KERNEL_ERROR',
-                `Kernel returned error (code ${body.code}): ${body.msg}`
-            );
+            throw new KernelError(body.code, body.msg, body.data);
         }
 
+        if (endpoint === '/api/query/sql' && typeof body.limit === 'number' && typeof body.truncated === 'boolean') {
+            options?.onQueryLimit?.({ limit: body.limit, truncated: body.truncated });
+        }
         return body.data;
     }
 
@@ -134,12 +149,12 @@ export class SiyuanClient {
      * endpoint: "/api/query/sql"
      * Returns response.data on success; throws CliError on failure.
      */
-    async call<T = unknown>(endpoint: string, payload: unknown): Promise<T> {
+    async call<T = unknown>(endpoint: string, payload: unknown, options?: CallOptions): Promise<T> {
         return this.fetchJson<T>(endpoint, {
             method: 'POST',
             headers: this.buildHeaders(),
             body: JSON.stringify(payload)
-        });
+        }, options);
     }
 
     /**
@@ -250,7 +265,9 @@ export class SiyuanClient {
             throw new CliError(
                 ExitCode.GENERAL,
                 'KERNEL_ERROR',
-                `Kernel returned error (status ${res.status}, code ${code}): ${msg}`
+                `Kernel returned error (status ${res.status}, code ${code}): ${msg}`,
+                undefined,
+                { kernelCode: code, kernelMessage: msg, httpStatus: res.status }
             );
         }
 
@@ -262,15 +279,14 @@ export class SiyuanClient {
     }
 
     /**
-     * Lightweight connectivity check via GET /api/system/version.
+     * Lightweight connectivity check via POST /api/system/version.
      */
     async ping(): Promise<PingResult> {
         try {
-            const data = await this.call<{ ver: string }>(
-                '/api/system/version',
-                {}
-            );
-            return { ok: true, version: data.ver };
+            const data = await this.call<string | { ver: string }>('/api/system/version', {});
+            const version = typeof data === 'string' ? data : data.ver;
+            const warnings = kernelCompatibilityWarnings(version);
+            return { ok: true, version, ...(warnings.length ? { warnings } : {}) };
         } catch (e) {
             if (e instanceof CliError) {
                 return { ok: false, message: e.message };

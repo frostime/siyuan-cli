@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import { parsePayload } from '../src/shared/argv.ts';
 import type { EndpointSchema } from '../src/shared/schema.ts';
-import { planAndApply } from '../src/tool/builtins/brute-edit.ts';
+import { planAndApply, tool as bruteEdit } from '../src/tool/builtins/brute-edit.ts';
 
 // ————— Tests —————
 
@@ -108,32 +108,10 @@ test('brute-edit: replacement introduces text that looks like a search string bu
 
 const bruteEditSchemaForSourceTest: EndpointSchema = {
     endpoint: '/api/tool/brute-edit',
-    summary: 'Brute edit',
-    payload: {
-        type: 'object',
-        required: ['id'],
-        additionalProperties: false,
-        properties: {
-            id: { type: 'string' },
-            replacements: { type: 'string' },
-            overwrite: { type: 'string' },
-            check: { type: 'boolean', default: false },
-            maxSize: { type: 'integer', default: 51200 }
-        }
-    },
-    classification: {
-        mode: 'write',
-        surface: 'content',
-        scope: 'single',
-        operation: 'update'
-    },
-    cli: {
-        primary: 'id',
-        allowSource: {
-            replacements: ['literal', 'file', 'stdin'],
-            overwrite: ['literal', 'file', 'stdin']
-        }
-    }
+    summary: bruteEdit.summary,
+    payload: bruteEdit.input,
+    classification: bruteEdit.classification,
+    cli: bruteEdit.cli
 };
 
 test('brute-edit: replacements can be sourced from stdin', () => {
@@ -161,7 +139,6 @@ test('brute-edit: replacements can be sourced from stdin', () => {
 
         assert.equal(payload.id, '20260507131852-5604q2q');
         assert.equal(payload.replacements, '[{"search":"foo","replace":"bar"}]');
-        assert.equal(payload.maxSize, 51200);
     } finally {
         closeSync(fd);
         if (originalTTY) Object.defineProperty(process.stdin, 'isTTY', originalTTY);
@@ -188,7 +165,6 @@ test('brute-edit: replacements can be sourced from file', () => {
 
         assert.equal(payload.id, '20260507131852-5604q2q');
         assert.equal(payload.replacements, '[{"search":"foo","replace":"bar"}]');
-        assert.equal(payload.maxSize, 51200);
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -211,7 +187,6 @@ test('brute-edit: overwrite can be sourced from file', () => {
         assert.equal(payload.id, '20260507131852-5604q2q');
         assert.equal(payload.overwrite, '# Title\n\nBody');
         assert.equal(payload.check, false);
-        assert.equal(payload.maxSize, 51200);
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }

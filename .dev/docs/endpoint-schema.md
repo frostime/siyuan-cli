@@ -190,6 +190,12 @@ New built-in endpoint schemas SHOULD author the normalized shape directly. Legac
 
 Code refs: `/src/api/registry.ts#normalizeLegacyClassification`, `/src/extension/cache.ts#readSchemaCache`.
 
+### 2b. Request-dependent actions
+
+An endpoint whose payload selects a materially different operation may declare `prepareRequest(payload)`, returning the effective `payload` and permission `action`. `executeEndpoint` runs it once before caller/resource checks, approval, debug, dry-run and transport. It is synchronous endpoint-owned logic, not an SQL parser or a place to perform I/O. Static `classification` continues to describe the default mode for list/help output; source execution supplies the actual action.
+
+`query.sql` uses this to set an omitted `mode` to `readonly` for internal tool calls as well as the CLI. Explicit native empty-string and `multiple` modes execute under `write` permission and write dry-run handling; response filtering still evaluates returned content as reads. A write-capable request without declared resource targets cannot rely on a path-qualified allow to authorize a global database operation under default deny.
+
 ### 3. Global read endpoints require a response guard
 
 If an endpoint is:
@@ -357,6 +363,8 @@ extension schema caches. Callers receive `UNSUPPORTED_KERNEL_VERSION` with the
 current and required versions in `details`; malformed kernel version responses
 use `KERNEL_VERSION_UNRECOGNIZED`.
 
+For options introduced after the endpoint itself, source schemas can declare `requiredKernelVersion(payload)`. The runtime checks the higher of that result and `minKernelVersion`, only when the field is used. `createDailyNote` gates `date` at 3.8.7 and `selection` at 3.8.10; omission retains the old behavior without a new version request. Field minima are explained in parameter help. This function is source-only, not cache metadata.
+
 Code refs: `/src/shared/kernel-version.ts`, `/src/api/registry.ts#validateSchema`,
 `/src/api/guard.ts#executeEndpoint`.
 
@@ -394,6 +402,12 @@ Rules:
 
 Code refs: `/src/api/command.ts#callEndpoint`, `/src/shared/output.ts#preparePrintedOutput`, `/src/shared/output.ts#applyFormatStrategy`.
 
+### 9a. Kernel response metadata and errors
+
+`SiyuanClient.call` continues to return only `data`. Its optional `onQueryLimit` observer reports the SQL envelope fields `limit` and `truncated` when the kernel provides both. The guarded boundary records these in JSON `extra.notices` as `SQL_LIMIT` and emits `SQL_TRUNCATED` for incomplete results; older kernels without them get no invented completeness flag. Tools still need explicit query limits or a native API for complete datasets.
+
+Kernel failures retain numeric `kernelCode` and `kernelMessage` in `details`. Raw failure data does not enter printed errors by default. An endpoint may declare source-only `filterError(data, engine, context)` to whitelist known fields and permission-filter candidates, returning the safe `details.data`; it must not expose all arbitrary response data. Document addressing failures share `src/api/document-errors.ts`.
+
 ### 10. Cache serialization is intentionally lossy
 
 Extension schema cache files store only serializable metadata.
@@ -413,6 +427,9 @@ Cache-safe fields include:
 Non-cacheable behavior stays in source modules:
 - `format`
 - `guard.filterResponse`
+- `prepareRequest`
+- `requiredKernelVersion`
+- `filterError`
 
 Consequence:
 - discovery/help/list can operate from cache,

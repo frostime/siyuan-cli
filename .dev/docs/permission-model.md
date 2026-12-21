@@ -21,7 +21,7 @@ replacement: ""
 
 Permission is one ordered rule list. Rules are evaluated top-to-bottom and the **first full match wins**. There is no separate deny-overrides-allow phase. A rule may constrain an endpoint, tool, action, notebook, or ID-based path; omitted conditions are wildcards. Every rule has an effect: `allow`, `deny`, or `approval`.
 
-Endpoint classification supplies the caller action (`read`, `write`, or `invoke`). It is metadata, not an approval policy. Resource access (`read` or `write`) is declared separately on `guard.payloadTargets`.
+Endpoint classification supplies the default caller action (`read`, `write`, or `invoke`). An endpoint-owned `prepareRequest` can select the actual request action before checks; `query.sql` uses `read` for `readonly` and `write` for the native empty-string and `multiple` modes. These are operation facts, not approval policies. Resource access (`read` or `write`) is declared separately on `guard.payloadTargets`.
 
 `root_id` is normalized to `path: "**/<root_id>.sy"`; it is a convenience alias for stable document identity. Notebook and path conditions use SiYuan IDs/ID-based paths, not mutable hpaths. Unknown rule fields are hard configuration errors. The former `ROOT_ID_OVERRIDES_PATH` diagnostic is not currently emitted; normalization still gives `root_id` precedence.
 
@@ -66,6 +66,8 @@ A pure-caller rule has no `notebook` or `path` condition. Rule ordering therefor
 - `allow` passes.
 - `approval` records that the later approval gate must run.
 - No matching rule falls through to the default effect.
+
+A write-capable endpoint without payload targets cannot defer authorization to a resource response filter. Its caller/action evaluation must allow or approve before execution; a path-only allow under default deny is insufficient for unrestricted SQL writes.
 
 Phase 2 runs only when the schema declares payload targets. If an endpoint has no targets, resource-qualified rules cannot be applied to its payload; schema authors must declare the resources that matter.
 

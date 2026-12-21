@@ -25,7 +25,7 @@ export const schema: EndpointSchema<BatchSetBlockAttrsData> = {
                         attrs: {
                             type: 'object',
                             description: 'Attribute key-value pairs; null values clear attributes',
-                            additionalProperties: true,
+                            additionalProperties: { anyOf: [{ type: 'string' }, { type: 'null' }] },
                             properties: {}
                         }
                     }

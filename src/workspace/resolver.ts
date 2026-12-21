@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'pathe';
 import { posix, resolve as resolveFsPath, win32 } from 'node:path';
 import { CliError, ExitCode } from '../shared/errors.js';
+import { kernelCompatibilityWarnings } from '../shared/kernel-version.js';
 
 export interface ResolvedPort {
     baseUrl: string;
@@ -165,6 +166,11 @@ async function verifyPortMatchesWorkspace(
             'The kernel response must include its runtime workspace directory.',
             { reason: 'invalid-response', port }
         );
+    }
+    if (typeof data.data?.siyuanVer === 'string') {
+        for (const message of kernelCompatibilityWarnings(data.data.siyuanVer)) {
+            process.stderr.write(JSON.stringify({ warning: 'UNSUPPORTED_KERNEL', message }) + '\n');
+        }
     }
     if (!workspacePathsMatch(expectedDir, runtimeDir)) {
         throw new CliError(

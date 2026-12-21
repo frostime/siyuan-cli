@@ -15,8 +15,8 @@ export const schema: EndpointSchema = {
             },
             attrs: {
                 type: 'object',
-                description: 'Attribute key-value pairs',
-                additionalProperties: true,
+                description: 'Attribute key-value pairs; strings set values and null clears them',
+                additionalProperties: { anyOf: [{ type: 'string' }, { type: 'null' }] },
                 properties: {}
             }
         }

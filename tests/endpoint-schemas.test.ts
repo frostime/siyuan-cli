@@ -25,6 +25,7 @@ import { schema as importImportStdMd } from '../src/api/endpoints/import/importS
 import { schema as attrBatchGetBlockAttrs } from '../src/api/endpoints/attr/batchGetBlockAttrs.ts';
 import { schema as blockGetBlockKramdowns } from '../src/api/endpoints/block/getBlockKramdowns.ts';
 import { schema as blockGetDocInfo } from '../src/api/endpoints/block/getDocInfo.ts';
+import { schema as blockGetDocBlocksOrders } from '../src/api/endpoints/block/getDocBlocksOrders.ts';
 import { schema as blockGetDocsInfo } from '../src/api/endpoints/block/getDocsInfo.ts';
 import { schema as blockGetTailChildBlocks } from '../src/api/endpoints/block/getTailChildBlocks.ts';
 import { schema as blockGetBlockSiblingID } from '../src/api/endpoints/block/getBlockSiblingID.ts';
@@ -60,6 +61,25 @@ function makeEngine(client: any, permission?: PermissionConfig) {
     const engine = new PermissionEngine(rules, defaultEffect, client);
     return { config, engine };
 }
+
+test('getDocBlocksOrders rejects denied documents before fetching their order', async () => {
+    let orderCalls = 0;
+    const client = {
+        call: async (endpoint: string) => {
+            if (endpoint === '/api/query/sql') return [{ id: '20241016135347-zlrn2cz', box: 'nb', path: '/denied/doc.sy' }];
+            orderCalls++;
+            return [];
+        }
+    } as any;
+    const { config, engine } = makeEngine(client, {
+        rules: [{ action: 'read', path: '/denied/**', effect: 'deny' }]
+    });
+    await assert.rejects(() => executeEndpoint({
+        entry: registerOne(blockGetDocBlocksOrders),
+        payload: { id: '20241016135347-zlrn2cz' }, client, engine, config
+    }), ContentDeniedError);
+    assert.equal(orderCalls, 0);
+});
 
 test('moveBlock is normalized as content write move with three write targets', () => {
     const entry = registerOne(moveBlock);

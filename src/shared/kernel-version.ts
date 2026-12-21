@@ -1,6 +1,14 @@
 const KERNEL_VERSION_PATTERN =
     /^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?(?:\+[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
 const AUTHORED_MINIMUM_PATTERN = /^\d+\.\d+\.\d+$/;
+export const MAINTAINED_KERNEL_VERSION = '3.8.0';
+
+/** Called only when an existing probe has already obtained a version. */
+export function kernelCompatibilityWarnings(version: string): string[] {
+    return compareKernelVersions(version, MAINTAINED_KERNEL_VERSION) < 0
+        ? [`SiYuan ${version} is below the maintained minimum ${MAINTAINED_KERNEL_VERSION}; results may be unreliable. Upgrade SiYuan.`]
+        : [];
+}
 
 type KernelVersionParts = readonly [
     major: number,

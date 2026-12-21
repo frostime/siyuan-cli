@@ -16,7 +16,7 @@ Target must be a stable id; otherwise use `recipes/find-target.md`. Direct entry
 | `context` | Sibling window including anchor | limit 7 |
 | `before` / `after` | Siblings before / after anchor | limit 30 |
 
-Default range: `self` for leaf blocks, `children` for document/heading/container. A negative `--limit` means unlimited; prefer `--limit=-1` so shells do not parse `-1` as a flag.
+Default range: `self` for leaf blocks, `children` for document/heading/container. Sibling ranges follow document order within the indexed `parent_id` group, including heading sections; they do not flatten all nested blocks or cross into another section. A negative `--limit` means unlimited within the selected range; prefer `--limit=-1` so shells do not parse `-1` as a flag.
 
 ```bash
 siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true

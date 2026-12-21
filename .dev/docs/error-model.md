@@ -90,10 +90,16 @@ When adding a new user-visible code, assign it to the appropriate exit category,
 | `PROCESS_BINDING_OBSERVATION_INSUFFICIENT` with `bindingExists: true` | Do not delete the retained record or assume it belongs to another caller. Use explicit `--workspace` for the intended call. |
 | Process-binding error with `requestSent: false` | Treat the target request as not sent; resolve the binding/configuration problem before deciding whether to retry. |
 
+## Kernel error details
+
+`KERNEL_ERROR` keeps its existing category and exit code. JSON API errors expose `details.kernelCode` and `details.kernelMessage`. Arbitrary inner `data` is not printed. Selected document endpoints attach `details.data` only after the endpoint-owned whitelist and read-permission filter; ambiguity candidates may be reduced, with `candidatesFiltered: true`. Success `data` shapes do not change.
+
 ## Framework warnings
 
 Warnings and notices are JSON objects on stderr and do not change the exit code.
 
+- `SQL_TRUNCATED`: the kernel confirmed a SQL result was truncated. JSON `extra.notices` includes `SQL_LIMIT` with the supplied `limit` and `truncated`; no flag is invented on older kernels.
+- `UNSUPPORTED_KERNEL`: an existing version probe found SiYuan below 3.8.0; results may be unreliable and upgrading is recommended. This does not block otherwise supported calls.
 - `CONTENT_FILTERED`: response items were removed by permission filtering.
 - `IMPLICIT_WORKSPACE`: a write-like or high-severity operation used `config.current` without an explicit target.
 - `YES_BYPASSED`: `--yes` was supplied while the configured behavior does not allow it.

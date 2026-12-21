@@ -320,7 +320,7 @@ export function buildEndpointHelp(endpoint: {
             lines.push(`        ${propSchema.description}`);
         }
         if (propSchema.enum) {
-            lines.push(`        Allowed: ${propSchema.enum.join(' | ')}`);
+            lines.push(`        Allowed: ${propSchema.enum.map(value => value === '' ? '""' : String(value)).join(' | ')}`);
         }
     }
     lines.push('');

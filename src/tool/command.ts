@@ -141,6 +141,11 @@ async function runTool(
         );
     }
 
+    // Do not silently discard the removed limit from scripts that relied on it.
+    if (id === 'brute-edit' && args['maxSize'] !== undefined) {
+        throw new CliError(ExitCode.GENERAL, 'OPTION_REMOVED', '--maxSize has been removed; brute-edit no longer imposes a byte-size limit.');
+    }
+
     const input = parsePayload({
         schema: {
             endpoint: '/tool',

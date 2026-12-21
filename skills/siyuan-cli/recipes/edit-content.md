@@ -39,7 +39,7 @@ EOF
 
 ## Broad document rewrite (brute-edit)
 
-Use only when block-level edits are fragile or inefficient. Rewriting regenerates child IDs. First run `siyuan-cli tool brute-edit <doc-id> --check true --print json`. Child custom attributes, inbound references to children or excess size (default 50 KB) can block the rewrite.
+Use only when block-level edits are fragile or inefficient. Rewriting regenerates child IDs. First run `siyuan-cli tool brute-edit <doc-id> --check true --print json`. Rewrites are blocked when child blocks have custom attributes, bookmarks, names, aliases, memos, styles or inbound references. There is no byte-size limit; review the reported byte lengths and preview before applying.
 
 **UNSAFE:** use block-level edits. A checkpoint does not make a rewrite safe.
 

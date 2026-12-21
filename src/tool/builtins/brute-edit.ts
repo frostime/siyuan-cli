@@ -5,7 +5,7 @@ export const tool: ToolSchema = {
     id: 'brute-edit',
     summary:
         'Replace text or overwrite a document, regenerating child block IDs',
-    description: 'Rejects rewrites if children have custom attributes or inbound references, or if the size limit is exceeded. Each replacement must match the original text exactly once without overlapping another match.',
+    description: 'Rejects rewrites if child blocks have custom attributes, bookmarks, names, aliases, memos, styles or inbound references. Each replacement must match the original text exactly once without overlapping another match.',
     tags: ['write'],
     classification: { action: 'write', domain: 'content', severity: 'high' },
     guard: {
@@ -38,11 +38,6 @@ export const tool: ToolSchema = {
                 type: 'boolean',
                 description: 'Only check whether the document is safe for brute-edit. Cannot be combined with --replacements or --overwrite.',
                 default: false
-            },
-            maxSize: {
-                type: 'integer',
-                description: 'Maximum total markdown size in bytes (default: 51200 = 50KB)',
-                default: 51200
             }
         }
     },
@@ -73,9 +68,6 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
                 command: 'cat replacements.json | siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @stdin --dry-run'
             },
             {
-                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @file:./replacements.json --maxSize 102400 --dry-run'
-            },
-            {
                 command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --overwrite @file:/tmp/doc.md --dry-run'
             },
             {
@@ -85,9 +77,8 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
     },
 
     async run(ctx, input) {
-        const { id, maxSize, replacements, overwrite, check } = input as { id: string; maxSize?: number; replacements?: string; overwrite?: string; check?: boolean };
+        const { id, replacements, overwrite, check } = input as { id: string; replacements?: string; overwrite?: string; check?: boolean };
         const dryRun = ctx.args.dryRun;
-        const maxBytes = maxSize ?? 51200;
         const checkOnly = check ?? false;
         const overwriteMode = overwrite !== undefined;
         const replaceMode = replacements !== undefined;
@@ -157,15 +148,19 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             );
         }
 
-        // STEP 2: Safety — custom-* attributes
-        const customRows = await ctx.callEndpoint<
+        // STEP 2: Safety — child attributes lost when their IDs are regenerated.
+        const attributeRows = await ctx.callEndpoint<
             Array<{ id: string; name: string; value: string }>
         >('query.sql', {
             stmt: `SELECT a.block_id AS id, a.name, a.value FROM attributes a
                     JOIN blocks b ON a.block_id = b.id
-                    WHERE b.root_id = '${escapeSqliteLiteral(id)}' AND b.type != 'd' AND a.name LIKE 'custom-%'
+                    WHERE b.root_id = '${escapeSqliteLiteral(id)}' AND b.type != 'd'
+                      AND (a.name LIKE 'custom-%' OR a.name IN ('bookmark', 'name', 'alias', 'memo', 'style'))
                     LIMIT 1000`
         });
+
+        const customRows = attributeRows.filter(row => row.name.startsWith('custom-'));
+        const namedRows = attributeRows.filter(row => !row.name.startsWith('custom-'));
 
         // STEP 3: Safety — inbound refs
         const refRows = await ctx.callEndpoint<Array<{ def_block_id: string }>>('query.sql', {
@@ -178,30 +173,29 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         // #TODO 检查 Doc 中是否有 Block 被某个数据库(av)引用，不过目前没有高效的方法实现，如果逐个遍历 block 效率低
         // 留待后续
 
-        // STEP 4: Read markdown + size check
+        // STEP 4: Read Markdown; byte lengths are informational, not a safety gate.
         const children = await ctx.callEndpoint<
             Array<{ id: string; type: string; subType?: string; markdown: string }>
         >('block.getChildBlocks', { id });
         const markdown = children.map((c) => c.markdown ?? '').join('\n\n');
         const byteLength = Buffer.byteLength(markdown, 'utf8');
-        const newByteLengthForSafety = overwriteMode ? Buffer.byteLength(overwrite, 'utf8') : undefined;
-        const sizeExceeded = byteLength > maxBytes || (newByteLengthForSafety !== undefined && newByteLengthForSafety > maxBytes);
+        const overwriteByteLength = overwriteMode ? Buffer.byteLength(overwrite, 'utf8') : undefined;
         const blockingReasons = [
             ...(customRows.length > 0 ? ['custom-attrs'] : []),
-            ...(refRows.length > 0 ? ['inbound-refs'] : []),
-            ...(sizeExceeded ? ['size-limit'] : [])
+            ...(namedRows.length > 0 ? ['child-attrs'] : []),
+            ...(refRows.length > 0 ? ['inbound-refs'] : [])
         ];
         const safety = {
             safeForBruteEdit: blockingReasons.length === 0,
             blockingReasons,
             customAttrBlocks: customRows,
+            childAttrBlocks: namedRows,
             inboundRefBlocks: refRows,
             doc: {
                 id,
                 childBlockCount: children.length,
                 byteLength,
-                ...(newByteLengthForSafety !== undefined ? { newByteLength: newByteLengthForSafety } : {}),
-                maxSize: maxBytes
+                ...(overwriteByteLength !== undefined ? { newByteLength: overwriteByteLength } : {})
             }
         };
 
@@ -222,6 +216,13 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
                 hint: 'Use siyuan-cli tool update-block on individual blocks to preserve custom attributes.'
             });
         }
+        if (namedRows.length > 0) {
+            return errorResult('child-attrs', 'SAFETY CHECK FAILED — child blocks have bookmarks, names, aliases, memos or styles', {
+                canApply: false,
+                ...safety,
+                hint: 'Use block-level edits instead of regenerating these child blocks.'
+            });
+        }
         if (refRows.length > 0) {
             return errorResult('inbound-refs', 'SAFETY CHECK FAILED — child blocks have inbound references', {
                 canApply: false,
@@ -229,17 +230,6 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
                 hint: 'Use siyuan-cli tool update-block on individual blocks to retain the referenced IDs.'
             });
         }
-        if (sizeExceeded) {
-            return errorResult('size-limit', `SIZE LIMIT EXCEEDED: ${newByteLengthForSafety ?? byteLength} bytes (max: ${maxBytes})`, {
-                canApply: false,
-                ...safety,
-                actual: newByteLengthForSafety ?? byteLength,
-                oldByteLength: byteLength,
-                newByteLength: newByteLengthForSafety ?? null,
-                max: maxBytes
-            });
-        }
-
         if (mode === 'overwrite') {
             const overwriteContent = overwrite!;
             const newByteLength = Buffer.byteLength(overwriteContent, 'utf8');
@@ -311,6 +301,8 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             afterContext: markdown.slice(item.end, Math.min(markdown.length, item.end + 80))
         }));
 
+        const newByteLength = Buffer.byteLength(result, 'utf8');
+
         // STEP 7: dryRun check
         if (dryRun) {
             return {
@@ -320,6 +312,9 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
                     ...safety,
                     replacements: plannedWithContext,
                     replacementCount: planned.length,
+                    oldByteLength: byteLength,
+                    newByteLength,
+                    byteDelta: newByteLength - byteLength,
                     dryRun: true
                 }
             };
@@ -332,7 +327,6 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             dataType: 'markdown'
         });
 
-        const newByteLength = Buffer.byteLength(result, 'utf8');
         return {
             content: `Replaced in document ${id}: ${planned.length} replacements, ${newByteLength} bytes`,
             details: {

@@ -25,7 +25,7 @@ Resolution order:
 | Direct URL | `baseUrl` | Local or remote kernel |
 | Directory discovery | `workspaceDir` | Local only; reads `<workspaceDir>/conf/conf.json`, finds a `127.0.0.1` port, then verifies the runtime workspace path through the kernel |
 
-Each workspace needs at least one; if both exist, `baseUrl` wins. `workspaceDir` never starts SiYuan; unreadable config, missing port, unreachable kernel, or workspace mismatch fails resolution.
+Each workspace needs at least one; if both exist, `baseUrl` wins. `workspaceDir` never starts SiYuan; unreadable config, missing port, unreachable kernel, or workspace mismatch fails resolution. Existing connection/version probes warn if the kernel is below the maintained minimum 3.8.0; the warning does not block calls or add a probe to every request.
 
 ```bash
 siyuan-cli workspace add dev --workspace-dir /path/to/SiYuanDevSpace --token <token>
