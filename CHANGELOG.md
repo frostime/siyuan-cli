@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `api file.putFile` uploads the local file passed as a positional argument (or JSON `file`) and supports `--isDir true` without a file.
+- **Breaking:** `api template.render` requires the document `id` and uses write permissions, including previews. `--preview true` avoids saving database copies; omitted or false preserves normal rendering.
+- **Breaking:** `api network.forwardProxy` now uses the kernel's method and timeout defaults. Use `--payload` instead of `--body`, an array of header objects, and milliseconds for `--timeout`.
+- `api filetree.getPathByID` displays the notebook and storage path in compact output instead of `[object Object]`.
 - `tool brute-edit` help and recovery hints now recommend `tool update-block` for local edits to preserve custom attributes.
 - The bundled skill now directs agents to `tool list-dailynote` for other dates instead of passing unsupported `--atDate` to `block.appendDailyNoteBlock`.
 

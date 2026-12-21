@@ -2,28 +2,32 @@ import type { EndpointSchema } from '@/shared/schema.js';
 
 export const schema: EndpointSchema = {
     endpoint: '/api/file/putFile',
-    summary: 'Put file under workspace directory',
+    summary: 'Upload a local file or create a directory in the workspace',
     payload: {
         type: 'object',
-        required: ['path', 'file'],
+        required: ['path'],
         additionalProperties: false,
         properties: {
-            path: { type: 'string', description: 'File path under workspace' },
+            path: { type: 'string', pattern: '\\S', description: 'Destination path relative to the workspace root' },
             file: {
                 type: 'string',
-                description: 'Base64 encoded file content or file path'
+                pattern: '.+',
+                description: 'Local file path, required unless isDir is true. Pass it as a positional argument or as file in the JSON payload.'
             },
             isDir: {
                 type: 'boolean',
-                description: 'Whether the path is a directory',
-                default: false
+                description: 'Create a directory instead of uploading a file'
             },
             modTime: {
                 type: 'integer',
-                description: 'File modification timestamp'
+                description: 'Modification time in milliseconds since the Unix epoch (kernel defaults to the current time)'
             }
-        }
+        },
+        // An omitted isDir also selects the kernel's default file-upload mode.
+        if: { properties: { isDir: { enum: [false] } } },
+        then: { required: ['file'] }
     },
+    multipart: { fileFields: ['file'] },
     classification: {
         action: 'write',
         domain: 'storage',
@@ -31,9 +35,13 @@ export const schema: EndpointSchema = {
         cardinality: 'single'
     },
     cli: {
-        // "file" conflicts with the global --file flag (load JSON payload from file).
-        // Pass the file content via --json '{ "path": "...", "file": "..." }' instead.
-        skipFields: ['file']
+        // --file loads a JSON payload; the source file is positional instead.
+        primary: 'file',
+        skipFields: ['file'],
+        examples: [
+            { command: 'siyuan-cli api file.putFile ./notes.md --path data/assets/notes.md' },
+            { command: 'siyuan-cli api file.putFile --path data/assets/new-folder --isDir true' }
+        ]
     },
     guard: {
         payloadTargets: [

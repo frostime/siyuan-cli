@@ -313,6 +313,8 @@ export type JSONSchemaProperty = {
 export type JSONSchema = JSONSchemaProperty & {
     type: 'object';
     properties: Record<string, JSONSchemaProperty>;
+    if?: JSONSchemaProperty;
+    then?: JSONSchemaProperty;
 };
 
 // ————— CLI behavior —————

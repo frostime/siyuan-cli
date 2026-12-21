@@ -444,7 +444,7 @@ function buildEndpointSubCommand(entry: RegisteredEndpoint) {
             },
             debug: {
                 type: 'boolean',
-                description: 'Show debug info (curl equivalent)',
+                description: 'Show request debug info',
                 default: false
             },
             print: {

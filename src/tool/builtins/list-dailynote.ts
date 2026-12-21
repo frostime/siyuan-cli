@@ -95,6 +95,8 @@ For today only, api block.appendDailyNoteBlock can append directly by notebook I
                 ? startOfDay(normalizeDate(afterDate))
                 : undefined;
             if (!before && !after) {
+                // Assume the CLI and SiYuan kernel use the same time zone.
+                // The kernel's daily-note write endpoints use its own local date.
                 const today = new Date();
                 before = endOfDay(today);
                 after = startOfDay(today);

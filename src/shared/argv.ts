@@ -308,12 +308,13 @@ export function buildEndpointHelp(endpoint: {
     for (const [field, propSchema] of Object.entries(props)) {
         const req = required.has(field) ? 'required' : 'optional';
         const primary = schema.cli?.primary === field ? ' ← primary' : '';
+        const fieldLabel = schema.cli?.skipFields?.includes(field) ? field : `--${field}`;
         const defaultStr =
             propSchema.default !== undefined
                 ? ` (default: ${JSON.stringify(propSchema.default)})`
                 : '';
         lines.push(
-            `  --${field}  <${propSchema.type ?? 'string'}>  ${req}${primary}${defaultStr}`
+            `  ${fieldLabel}  <${propSchema.type ?? 'string'}>  ${req}${primary}${defaultStr}`
         );
         if (propSchema.description) {
             lines.push(`        ${propSchema.description}`);

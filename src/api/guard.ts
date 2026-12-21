@@ -194,6 +194,10 @@ export interface ExecuteOptions {
 }
 
 function debugPreview(schema: EndpointSchema, payload: unknown, jsonExtra?: JsonPrintExtra): void {
+    if (schema.multipart) {
+        emitDebug(jsonExtra, { endpoint: schema.endpoint, payload, transport: 'multipart/form-data' });
+        return;
+    }
     const body = JSON.stringify(payload);
     const curl = `curl -X POST <baseUrl>${schema.endpoint} -H "Content-Type: application/json" --data ${JSON.stringify(body)}`;
     emitDebug(jsonExtra, {
@@ -361,10 +365,11 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
             jsonExtra
         });
     } else if (schema.multipart) {
-        const files = (schema.multipart.fileFields || []).flatMap((field) => {
-            const val = (payload as Record<string, unknown>)[field];
+        const files = schema.multipart.fileFields.flatMap((field) => {
+            const val = (payload as Record<string, string | string[] | undefined>)[field];
+            if (val === undefined) return [];
             const paths = Array.isArray(val) ? val : [val];
-            return (paths as string[]).map((p) => ({ field, path: p }));
+            return paths.map((path) => ({ field, path }));
         });
         const fields: Record<string, string> = {};
         for (const [k, v] of Object.entries(
@@ -372,9 +377,9 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
         )) {
             if (
                 !schema.multipart.fileFields.includes(k) &&
-                typeof v === 'string'
+                (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
             ) {
-                fields[k] = v;
+                fields[k] = String(v);
             }
         }
         response = await client.upload(schema.endpoint, files, fields);

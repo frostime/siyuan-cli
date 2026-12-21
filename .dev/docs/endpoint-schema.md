@@ -371,8 +371,8 @@ multipart: { fileFields: ['file[]'] }
 request execution switches from JSON POST to multipart upload.
 
 Effects:
-- listed `fileFields` are treated as upload file paths,
-- other string fields become form fields,
+- provided values for listed `fileFields` are treated as upload file paths; absent fields do not produce file parts,
+- other string, number, and boolean values become text form fields,
 - API command collision logic treats multipart endpoints specially.
 
 This is a transport-mode switch, not a display hint.

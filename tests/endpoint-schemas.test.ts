@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EndpointRegistry } from '../src/api/registry.ts';
 import { deriveEndpointId } from '../src/shared/schema.ts';
+import { parsePayload } from '../src/shared/argv.ts';
 import {
     PermissionEngine,
     ContentDeniedError,
@@ -16,6 +17,8 @@ import { schema as getBlockKramdown } from '../src/api/endpoints/block/getBlockK
 import { schema as querySql } from '../src/api/endpoints/query/sql.ts';
 import { schema as fileGetFile } from '../src/api/endpoints/file/getFile.ts';
 import { schema as filePutFile } from '../src/api/endpoints/file/putFile.ts';
+import { schema as networkForwardProxy } from '../src/api/endpoints/network/forwardProxy.ts';
+import { schema as templateRender } from '../src/api/endpoints/template/render.ts';
 import { schema as systemExit } from '../src/api/endpoints/system/exit.ts';
 import { schema as notificationPushMsg } from '../src/api/endpoints/notification/pushMsg.ts';
 import { schema as importImportStdMd } from '../src/api/endpoints/import/importStdMd.ts';
@@ -333,6 +336,149 @@ test('file.putFile uses workspace.write and dry-run runs guard before preview', 
         wouldRequestApproval: false
     });
     assert.equal(uploadCalls, 0);
+});
+
+test('file.putFile requires a local file for writes but not for directory creation', () => {
+    const path = '/data/assets/target';
+    assert.throws(
+        () => parsePayload({ schema: filePutFile, args: { path } }),
+        { errorType: 'PAYLOAD_INVALID' }
+    );
+    assert.deepEqual(
+        parsePayload({ schema: filePutFile, args: { path, isDir: 'true' }, positional: './local.txt' }),
+        { path, isDir: true, file: './local.txt' }
+    );
+    assert.deepEqual(
+        parsePayload({ schema: filePutFile, args: { path, isDir: 'true' } }),
+        { path, isDir: true }
+    );
+});
+
+test('file.putFile dispatches a multipart upload, with no file part for directories', async () => {
+    const uploaded: unknown[] = [];
+    const client = {
+        call: async () => assert.fail('putFile must not send JSON'),
+        upload: async (endpoint: string, files: unknown, fields: unknown) => {
+            uploaded.push({ endpoint, files, fields });
+            return null;
+        }
+    } as any;
+    const { config, engine } = makeEngine(client);
+    const entry = registerOne(filePutFile);
+    const path = '/data/assets/target';
+    for (const payload of [
+        parsePayload({ schema: filePutFile, args: { path, modTime: '1700000000000' }, positional: './local.txt' }),
+        parsePayload({ schema: filePutFile, args: { path, isDir: 'true' } })
+    ]) {
+        await executeEndpoint({ entry, payload, client, engine, config });
+    }
+    assert.deepEqual(uploaded, [
+        {
+            endpoint: '/api/file/putFile',
+            files: [{ field: 'file', path: './local.txt' }],
+            fields: { path, modTime: '1700000000000' }
+        },
+        {
+            endpoint: '/api/file/putFile',
+            files: [],
+            fields: { path, isDir: 'true' }
+        }
+    ]);
+});
+
+test('network.forwardProxy leaves kernel defaults unset and respects approval rules', async () => {
+    const url = 'https://example.com/';
+    const entry = registerOne(networkForwardProxy);
+    const payload = parsePayload({ schema: networkForwardProxy, args: { url } });
+    const client = { call: async () => assert.fail('request sent before approval') } as any;
+    const { config, engine } = makeEngine(client, {
+        rules: [{ endpoint: 'network.forwardProxy', action: 'invoke', effect: 'approval' }]
+    });
+    const preview = await executeEndpoint({ entry, payload, client, engine, config, dryRun: true });
+    assert.deepEqual(preview, {
+        dryRun: true,
+        endpoint: '/api/network/forwardProxy',
+        payload: { url },
+        wouldRequestApproval: true
+    });
+    await assert.rejects(
+        () => executeEndpoint({ entry, payload, client, engine, config }),
+        { errorType: 'APPROVAL_UNAVAILABLE' }
+    );
+});
+
+test('template.render requires document context and preserves the requested preview mode', async () => {
+    const id = '20241220120000-abcdefg';
+    const path = '/workspace/data/templates/example.md';
+    assert.throws(
+        () => parsePayload({ schema: templateRender, args: { path } }),
+        { errorType: 'PAYLOAD_INVALID' }
+    );
+    const entry = registerOne(templateRender);
+    for (const mode of [{}, { preview: false }, { preview: true }]) {
+        const expected = { id, path, ...mode };
+        const client = {
+            call: async (endpoint: string, payload: unknown) => {
+                if (endpoint === '/api/query/sql') {
+                    return [{ id, box: 'nb', path: '/allowed/doc.sy' }];
+                }
+                assert.equal(endpoint, '/api/template/render');
+                assert.deepEqual(payload, expected);
+                return { path, content: '<p>rendered</p>' };
+            }
+        } as any;
+        const { config, engine } = makeEngine(client);
+        const payload = parsePayload({ schema: templateRender, args: { json: JSON.stringify(expected) } });
+        const result = await executeEndpoint({ entry, payload, client, engine, config });
+        assert.deepEqual(result, { path, content: '<p>rendered</p>' });
+    }
+});
+
+test('template.render applies write permissions to the context document even in preview mode', async () => {
+    const id = '20241220120000-abcdefg';
+    const entry = registerOne(templateRender);
+    const client = {
+        call: async (endpoint: string) => {
+            assert.equal(endpoint, '/api/query/sql', 'denied rendering must not reach the template endpoint');
+            return [{ id, box: 'nb', path: '/denied/doc.sy' }];
+        }
+    } as any;
+    const { config, engine } = makeEngine(client, {
+        rules: [{ action: 'write', path: '/denied/**', effect: 'deny' }]
+    });
+    for (const mode of [{}, { preview: true }]) {
+        await assert.rejects(
+            () => executeEndpoint({
+                entry,
+                payload: { id, path: '/workspace/data/templates/example.md', ...mode },
+                client, engine, config, dryRun: true
+            }),
+            ContentDeniedError
+        );
+    }
+});
+
+test('template.render dry-run never renders and reports required write approval', async () => {
+    const id = '20241220120000-abcdefg';
+    const entry = registerOne(templateRender);
+    const client = {
+        call: async (endpoint: string) => {
+            assert.equal(endpoint, '/api/query/sql', 'dry-run must not render the template');
+            return [{ id, box: 'nb', path: '/allowed/doc.sy' }];
+        }
+    } as any;
+    const { config, engine } = makeEngine(client, {
+        rules: [{ endpoint: 'template.render', action: 'write', effect: 'approval' }]
+    });
+    const payload = { id, path: '/workspace/data/templates/example.md', preview: true };
+    assert.deepEqual(
+        await executeEndpoint({ entry, payload, client, engine, config, dryRun: true }),
+        { dryRun: true, endpoint: '/api/template/render', payload, wouldRequestApproval: true }
+    );
+    await assert.rejects(
+        () => executeEndpoint({ entry, payload, client, engine, config }),
+        { errorType: 'APPROVAL_UNAVAILABLE' }
+    );
 });
 
 test('importStdMd is write/content/single/create with notebook payload target', () => {
