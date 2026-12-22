@@ -20,7 +20,7 @@ Browse `siyuan-cli tool --help` for workflows or `siyuan-cli api --help` for ker
 - Resolve titles, keywords and human paths to stable IDs before writing. Ask if multiple targets fit, the daily-note notebook is unknown, or a destructive action lacks confirmation.
 - `CONTENT_FILTERED` and truncated reads are incomplete. Report the limitation; do not infer absence.
 - Before non-append writes to existing targets, inspect `tool get-block-info` and a bounded `tool get-block-content` with `--showId true`. These markers identify targets; never use them as source text.
-- Prefer append, then targeted block updates, then a guarded document rewrite. Use `tool update-block` for one or many blocks: `block.updateBlock` and `block.batchUpdateBlock` erase custom attributes. Updating a document block replaces its child tree.
+- Prefer append, then targeted block updates, then a guarded document rewrite. Use `tool update-block` for one or many blocks: `block.updateBlock` and `block.batchUpdateBlock` erase custom and built-in block attributes. Updating a document block replaces its child tree.
 - Use `--yes` only after verifying the target and intended action. Read every `APPROVAL_PENDING` event on stderr; browser opens may be suppressed. After writes, wait 1–2 seconds before index-dependent checks (SQL, refs, frontmatter).
 - SQL: `SELECT` only, always with an explicit `LIMIT`. Narrow by `root_id`, `box` or `type` before fuzzy matches. Reserve `api raw` for one-off unregistered endpoints: it bypasses schema checks, resource guards and response filtering. Avoid permanent `rawApi.allow: ["*"]`.
 

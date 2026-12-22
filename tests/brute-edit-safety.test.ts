@@ -39,6 +39,15 @@ test('brute-edit blocks named child attributes in audit, replacement and overwri
         }
         assert.deepEqual(writes, [], name);
     }
+
+    const { ctx } = fixture([
+        { name: 'custom-owner', value: 'alice' },
+        { name: 'style', value: 'color: red;' }
+    ]);
+    const combined = await tool.run(ctx, { id, overwrite: 'new body' });
+    assert.match(combined.content, /custom-attrs, child-attrs/);
+    assert.match(combined.content, /custom attributes/);
+    assert.match(combined.content, /styles/);
 });
 
 test('brute-edit no longer blocks large safe documents and still reports byte lengths', async () => {

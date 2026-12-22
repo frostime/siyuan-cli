@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { parsePayload } from '../src/shared/argv.ts';
 import type { EndpointSchema } from '../src/shared/schema.ts';
 import { planAndApply, tool as bruteEdit } from '../src/tool/builtins/brute-edit.ts';
+import { tool as updateBlock } from '../src/tool/builtins/update-block.ts';
 
 // ————— Tests —————
 
@@ -190,5 +191,69 @@ test('brute-edit: overwrite can be sourced from file', () => {
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('update-block preserves both custom-* and built-in named block attributes without restoring system fields', async () => {
+    const id = '20241220120000-abcdefg';
+    let restored: unknown = null;
+    const makeCtx = (dryRun: boolean) => ({
+        args: { dryRun },
+        permission: { checkContentRef: async () => 'allow' },
+        callEndpoint: async (endpoint: string) => {
+            if (endpoint === 'query.sql') return [{ id }];
+            if (endpoint === 'block.batchUpdateBlock') return null;
+            assert.fail(`Unexpected endpoint: ${endpoint}`);
+        },
+        callEndpointRaw: async (endpoint: string, payload: unknown) => {
+            if (endpoint === '/api/attr/batchGetBlockAttrs') {
+                return {
+                    [id]: {
+                        id,
+                        updated: '20241220120000',
+                        'custom-tag': 'keep',
+                        style: 'color: red;',
+                        bookmark: 'fav',
+                        name: 'my-block',
+                        alias: 'alt',
+                        memo: 'note'
+                    }
+                };
+            }
+            if (endpoint === '/api/attr/batchSetBlockAttrs') {
+                restored = payload;
+                return null;
+            }
+            assert.fail(`Unexpected raw endpoint: ${endpoint}`);
+        }
+    } as any);
+
+    const preview = await updateBlock.run(makeCtx(true), {
+        blocks: JSON.stringify([{ id, data: '# Updated' }])
+    });
+    assert.deepEqual((preview.details as any).blocks, [{
+        id,
+        exists: true,
+        customAttrs: ['custom-tag'],
+        namedAttrs: ['style', 'bookmark', 'name', 'alias', 'memo']
+    }]);
+    assert.equal(restored, null);
+
+    const applied = await updateBlock.run(makeCtx(false), {
+        blocks: JSON.stringify([{ id, data: '# Updated' }])
+    });
+    assert.deepEqual((applied.details as any).updated, [{ id, attrsPreserved: 6 }]);
+    assert.deepEqual(restored, {
+        blockAttrs: [{
+            id,
+            attrs: {
+                'custom-tag': 'keep',
+                style: 'color: red;',
+                bookmark: 'fav',
+                name: 'my-block',
+                alias: 'alt',
+                memo: 'note'
+            }
+        }]
+    });
 });
 
