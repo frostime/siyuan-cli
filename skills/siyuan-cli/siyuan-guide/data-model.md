@@ -6,7 +6,7 @@ summary: Block hierarchy vs document paths, type codes, SQL fields and joins for
 
 # SiYuan Data Model and SQL
 
-Use `siyuan-cli api query.sql` for structured filters and joins. Keep the CLI default `mode: readonly` and use `SELECT` with an explicit `LIMIT`. Non-readonly modes are not recommended: native empty-string mode permits a single write statement, and `multiple` permits unchecked multi-statement execution. They use write permission rules, and response filtering cannot confine database changes to a notebook or document. Scope fuzzy searches by notebook, document or block type. The SQLite index can lag writes by 1–2 seconds.
+Use `siyuan-cli api query.sql` for structured filters and joins. Use `SELECT` with an explicit `LIMIT`. Keep the default `readonly` mode; non-readonly modes are not recommended. Scope fuzzy searches by notebook, document or block type. The SQLite index can lag writes by 1–2 seconds.
 
 ## Block identity and hierarchy
 
@@ -21,9 +21,9 @@ Use `siyuan-cli api query.sql` for structured filters and joins. Keep the CLI de
 | `content`, `markdown` | Searchable text vs formatted source; use `api block.getBlockKramdown` for exact markup |
 | `tag`, `ial` | Tag text and inline attribute list |
 | `created`, `updated` | Timestamps |
-| `sort` | Type weight, not sibling position; SQLite `rowid` also changes on reindexing and is not document order |
+| `sort` | Type weight, not sibling position; SQLite `rowid` is not document order either |
 
-`parent_id` follows one level at a time: list → list item → paragraph. A paragraph in a heading section can point to the heading even though the heading is a leaf in the editor. `api block.getDocBlocksOrders --id <doc-id>` returns body IDs in document tree order, including nested blocks. Filter that sequence by the desired parent group for ordered siblings. To search the entire document body, use `root_id = '<doc-id>' AND type <> 'd'`, not `parent_id`.
+`parent_id` follows one level at a time: list → list item → paragraph. A paragraph in a heading section can point to the heading even though the heading is a leaf in the editor. `api block.getDocBlocksOrders --id <doc-id>` returns body IDs in document tree order, including nested blocks. To search the entire document body, use `root_id = '<doc-id>' AND type <> 'd'`, not `parent_id`.
 
 Even a nested document has `type='d'`, `root_id=id` and `parent_id=''`. Document ancestry appears in `path` (`/parent-id/doc-id.sy`, relative to the notebook) and `hpath` (`/Parent/Title`). Moving a document can change both; renaming changes `hpath`, which need not be unique.
 

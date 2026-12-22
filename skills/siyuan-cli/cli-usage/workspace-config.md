@@ -25,7 +25,7 @@ Resolution order:
 | Direct URL | `baseUrl` | Local or remote kernel |
 | Directory discovery | `workspaceDir` | Local only; reads `<workspaceDir>/conf/conf.json`, finds a `127.0.0.1` port, then verifies the runtime workspace path through the kernel |
 
-Each workspace needs at least one; if both exist, `baseUrl` wins. `workspaceDir` never starts SiYuan; unreadable config, missing port, unreachable kernel, or workspace mismatch fails resolution. Existing connection/version probes warn if the kernel is below the maintained minimum 3.8.0; the warning does not block calls or add a probe to every request.
+Each workspace needs at least one; if both exist, `baseUrl` wins. `workspaceDir` never starts SiYuan; unreadable config, missing port, unreachable kernel, or workspace mismatch fails resolution.
 
 ```bash
 siyuan-cli workspace add dev --workspace-dir /path/to/SiYuanDevSpace --token <token>
@@ -167,4 +167,4 @@ siyuan-cli current verify                    # verify effective selection (cwd/b
 siyuan-cli workspace verify <name>|--all     # verify named catalog entries
 ```
 
-`current which` reports workspace, `source` (`flag`, `env`, `project-file`, `process-binding`, `global-current`, or `ad-hoc`), connection fields, `projectConfigPath`, and binding diagnostics. It does not contact the kernel or resolve permission rules. `current verify` uses the same effective selection for this call; a failed check reports `VERIFY_FAILED` with exit 3.
+`current which` reports workspace, `source` (`flag`, `env`, `project-file`, `process-binding`, `global-current`, or `ad-hoc`), connection fields, `projectConfigPath`, and binding diagnostics. It does not contact the kernel or resolve permission rules. `current verify` uses the same effective selection for this call; a failed check reports `VERIFY_FAILED` with exit 3. If `UNSUPPORTED_KERNEL` is reported, recommend upgrading SiYuan to 3.8.0 or later.

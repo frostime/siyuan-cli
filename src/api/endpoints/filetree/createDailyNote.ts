@@ -19,7 +19,7 @@ export const schema: EndpointSchema = {
             date: { type: 'string', format: 'date', description: 'Calendar date YYYY-MM-DD (requires SiYuan >=3.8.7). Omit for kernel local today.' },
             selection: {
                 type: 'object',
-                description: 'Retry selection from an ambiguity response (requires SiYuan >=3.8.10); not a persistent notebook setting.',
+                description: 'Retry a path ambiguity using confirmed candidate IDs and revisions (requires SiYuan >=3.8.10). See EXAMPLES for the object format.',
                 required: ['time', 'targetRevision', 'ancestorChoices'],
                 additionalProperties: false,
                 properties: {
@@ -38,6 +38,19 @@ export const schema: EndpointSchema = {
         return request.selection !== undefined ? '3.8.10' : request.date !== undefined ? '3.8.7' : undefined;
     },
     filterError: filterDocumentError,
+    cli: {
+        guideline: `If the error returns details.data.ambiguity, confirm the intended candidate before retrying with --selection. Keep the original notebook and date.
+Copy time and targetRevision from the ambiguity. Each ancestorChoices entry uses its index and the chosen candidate's id and revision; retain prior choices if another ambiguity is returned.`,
+        examples: [
+            {
+                command: 'siyuan-cli api filetree.createDailyNote --notebook <notebook-id> --date 2026-02-03'
+            },
+            {
+                command: 'siyuan-cli api filetree.createDailyNote --notebook <notebook-id> --date 2026-02-03 --selection \'{"time":"<ambiguity.time>","targetRevision":"<ambiguity.targetRevision>","ancestorChoices":[{"index":0,"id":"<candidate.id>","revision":"<candidate.revision>"}]}\'',
+                description: 'Replace index=0 with ambiguity.index and the placeholders with the values from the error. Retain any previous ancestorChoices entries.'
+            }
+        ]
+    },
     classification: {
         action: 'write',
         domain: 'content',
