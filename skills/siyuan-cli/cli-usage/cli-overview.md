@@ -22,7 +22,7 @@ siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true
 
 `-j <json>` seeds a payload; `-f <file>` replaces it (`-f -` reads stdin). Positional and `--field` values then override fields before schema defaults and validation (`PAYLOAD_INVALID`). Discovery commands list classification/severity (endpoint metadata, not approval policy).
 
-`siyuan-cli api raw <endpoint> -j '<json>'` calls an endpoint outside the registry. The opt-in `behavior.rawApi` allowlist gates it; enforcement, risks, and failure codes are in `permission.md` §Raw API boundary. Raw prints the unwrapped kernel `data` as JSON on stdout and ignores `--print` mode.
+`siyuan-cli api raw <endpoint> -j '<json>'` calls an endpoint outside the registry. The standalone `allowRawApi` allowlist gates it; enforcement, risks, and failure codes are in `permission.md` §`allowRawApi` boundary. Raw prints the unwrapped kernel `data` as JSON on stdout and ignores `--print` mode.
 
 ## Output modes
 

@@ -14,7 +14,8 @@ export const schema: EndpointSchema = {
                 description: 'Display duration (milliseconds)'
             }
         }
-    },
+    },    operation: 'add',
+
     classification: {
         action: 'invoke',
         domain: 'ui',

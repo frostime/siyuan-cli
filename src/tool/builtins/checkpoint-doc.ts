@@ -165,7 +165,8 @@ export const tool: ToolSchema = {
     summary:
         'Request kernel history and save a local recovery package for a document',
     description: 'SiYuan 3.7.0 or later accepts a kernel history request, but the response does not verify that history was saved to disk. The local recovery package is reported separately. Older kernels provide only the local package, not a repository snapshot.',
-    tags: ['write', 'util'],
+    tags: ['write', 'util'],    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'content',

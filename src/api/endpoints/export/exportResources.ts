@@ -15,7 +15,8 @@ export const schema: EndpointSchema = {
             },
             name: { type: 'string', description: 'Export file name' }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',

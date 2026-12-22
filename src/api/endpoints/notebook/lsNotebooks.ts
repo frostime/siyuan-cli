@@ -13,7 +13,9 @@ export const schema: EndpointSchema = {
                 default: false
             }
         }
-    },
+    },    operation: 'read',
+    globalRead: true,
+
     classification: {
         action: 'read',
         domain: 'content',

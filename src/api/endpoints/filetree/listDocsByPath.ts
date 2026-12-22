@@ -43,7 +43,8 @@ export const schema: EndpointSchema<{
                 description: 'Suppress the SiYuan notification hint when maxListCount truncates the list'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

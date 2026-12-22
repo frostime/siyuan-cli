@@ -24,7 +24,8 @@ export const schema: EndpointSchema = {
             }
         }
     },
-    // Normal rendering can persist database copies; preview uses the same permission policy.
+    // Normal rendering can persist database copies; preview uses the same permission policy.    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'storage',

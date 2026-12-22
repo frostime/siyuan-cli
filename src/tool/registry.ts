@@ -66,7 +66,8 @@ const TOOL_LOGGER = new Console(process.stderr, process.stderr);
 export async function createToolContext(
     args: GlobalArgs,
     toolId?: string,
-    jsonExtra?: JsonPrintExtra
+    jsonExtra?: JsonPrintExtra,
+    toolOperation?: import('../shared/schema.js').OperationKind
 ): Promise<ToolContext> {
     const config = loadConfig(args.config);
     const workspace = resolveEffectiveWorkspace(config, {
@@ -77,7 +78,7 @@ export async function createToolContext(
     const materialized = await materializeWorkspace(workspace);
     const client = new SiyuanClient(materialized);
     const permission = createPermissionEngine(config, workspace, client);
-    if (toolId) permission.checkTool(toolId);
+    if (toolId) permission.checkTool(toolId, toolOperation);
 
     /**
      * Call an endpoint through the full guard pipeline.

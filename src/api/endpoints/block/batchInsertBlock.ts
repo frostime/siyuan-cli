@@ -45,7 +45,8 @@ export const schema: EndpointSchema<BlockTransaction[]> = {
                 }
             }
         }
-    },
+    },    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'content',

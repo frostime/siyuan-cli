@@ -12,7 +12,8 @@ export const tool: ToolSchema = {
     id: 'update-block',
     summary: 'Update block content (preserves custom and built-in block attributes)',
     description: 'Restores custom-* and built-in block attributes (bookmark, name, alias, memo, style) after updating Markdown. If restoration fails, the content may already have changed. Updating a document block replaces its entire child tree.',
-    tags: ['write'],
+    tags: ['write'],    operation: 'edit',
+
     classification: { action: 'write', domain: 'content' },
     input: {
         type: 'object',
@@ -73,11 +74,15 @@ For broad rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
         for (const id of ids) {
             await ctx.permission.checkContentRef(
                 { kind: 'id', value: id, access: 'read' },
-                { tool: 'update-block' }
+                { tool: 'update-block' },
+                'read',
+                'read'
             );
             await ctx.permission.checkContentRef(
                 { kind: 'id', value: id, access: 'write' },
-                { tool: 'update-block' }
+                { tool: 'update-block' },
+                'write',
+                'edit'
             );
         }
 
@@ -95,9 +100,10 @@ For broad rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
         }
 
         // 3. Read existing custom and built-in user attrs
-        const attrsResponse = await ctx.callEndpointRaw<Record<string, Record<string, string>>>(
-            '/api/attr/batchGetBlockAttrs',
-            { ids }
+        const attrsResponse = await ctx.callEndpoint<Record<string, Record<string, string>>>(
+            'attr.batchGetBlockAttrs',
+            { ids },
+            { bypassPermission: true }
         );
         const savedAttrs = new Map<string, Record<string, string>>();
         for (const [id, attrs] of Object.entries(attrsResponse)) {
@@ -133,7 +139,7 @@ For broad rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
         // 6. Restore custom and built-in user attrs
         if (savedAttrs.size > 0) {
             const blockAttrs = [...savedAttrs.entries()].map(([id, attrs]) => ({ id, attrs }));
-            await ctx.callEndpointRaw('/api/attr/batchSetBlockAttrs', { blockAttrs });
+            await ctx.callEndpoint('attr.batchSetBlockAttrs', { blockAttrs }, { bypassPermission: true });
         }
 
         // 7. Result

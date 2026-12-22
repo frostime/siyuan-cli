@@ -27,8 +27,8 @@ Run `describe` after `cache` to confirm the contract is recognized before execut
 
 | Kind | Location | Export | Required fields |
 |------|----------|--------|-----------------|
-| API extension | `apis/*.ts` or `apis/*.mjs` | `export const schema` | `endpoint` (`/api/<group>/<name>`), `summary`, `payload`, `classification` |
-| Tool extension | `tools/*.ts` or `tools/*.mjs` | `export const tool` | `id` (kebab-case), `summary`, `input`, `classification`, `run(ctx, input)` |
+| API extension | `apis/*.ts` or `apis/*.mjs` | `export const schema` | `endpoint` (`/api/<group>/<name>`), `summary`, `payload`, `operation` (or legacy `classification`) |
+| Tool extension | `tools/*.ts` or `tools/*.mjs` | `export const tool` | `id` (kebab-case), `summary`, `input`, `operation` (or legacy `classification`), `run(ctx, input)` |
 
 Notes:
 
@@ -51,7 +51,7 @@ export const schema: EndpointSchema = {
     },
     required: ["text"]
   },
-  classification: { action: "read", domain: "meta", cardinality: "single" },
+  operation: "read",
   format: ({ payload }) => String((payload as { text: string }).text)
 };
 ```
@@ -119,15 +119,9 @@ Use `callEndpoint` for registered endpoints. Use `callEndpointRaw` only for a on
 
 Schema fields determine what user permission rules can enforce, for both API and tool extensions.
 
-### `classification`
+### `operation` and `globalRead` (Config Schema v2)
 
-Every endpoint and tool must declare `classification`:
-
-```ts
-classification: { action: "write", domain: "content", cardinality: "batch" }
-```
-
-Fields: `action` (`read`/`write`/`invoke`), `domain` (`meta`/`content`/`config`/`storage`/`runtime`/`network`/`ui`), optional `concerns`, `cardinality` (`single`/`batch`/`global`), and `severity` override (`low`/`medium`/`high`). It supplies endpoint facts and derived display metadata; approval is never inferred from severity and comes only from explicit user rules.
+Declare `operation: 'read' | 'add' | 'edit' | 'delete'` on every API and tool extension. For global multi-notebook reads, also set `globalRead: true` (equivalent to legacy `cardinality: 'global'`) so the registry enforces `guard.response` or `guard.filterResponse`. Legacy `classification` (`action`, `domain`, `concerns`, `cardinality`, `severity`) remains optional for display and backward compatibility; without `operation`, legacy `write` extensions fall back conservatively to `edit`.
 
 ### `guard.payloadTargets`
 

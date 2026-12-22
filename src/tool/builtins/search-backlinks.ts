@@ -46,7 +46,8 @@ function normalizeLimit(value: unknown): number {
 export const tool: ToolSchema = {
     id: 'search-backlinks',
     summary: 'List backlinks to a block with first-block redirect by default',
-    tags: ['read', 'aggregate'],
+    tags: ['read', 'aggregate'],    operation: 'read',
+
     classification: { action: 'read', domain: 'content' },
     guard: { payloadTargets: [{ path: 'id', kind: 'id', access: 'read' }] },
     input: {

@@ -35,7 +35,8 @@ export const schema: EndpointSchema<BlockTransaction[]> = {
                 items: batchBlockItem
             }
         }
-    },
+    },    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'content',

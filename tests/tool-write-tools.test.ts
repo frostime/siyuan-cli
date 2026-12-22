@@ -199,13 +199,10 @@ test('update-block preserves both custom-* and built-in named block attributes w
     const makeCtx = (dryRun: boolean) => ({
         args: { dryRun },
         permission: { checkContentRef: async () => 'allow' },
-        callEndpoint: async (endpoint: string) => {
+        callEndpoint: async (endpoint: string, payload: unknown) => {
             if (endpoint === 'query.sql') return [{ id }];
             if (endpoint === 'block.batchUpdateBlock') return null;
-            assert.fail(`Unexpected endpoint: ${endpoint}`);
-        },
-        callEndpointRaw: async (endpoint: string, payload: unknown) => {
-            if (endpoint === '/api/attr/batchGetBlockAttrs') {
+            if (endpoint === 'attr.batchGetBlockAttrs') {
                 return {
                     [id]: {
                         id,
@@ -219,10 +216,13 @@ test('update-block preserves both custom-* and built-in named block attributes w
                     }
                 };
             }
-            if (endpoint === '/api/attr/batchSetBlockAttrs') {
+            if (endpoint === 'attr.batchSetBlockAttrs') {
                 restored = payload;
                 return null;
             }
+            assert.fail(`Unexpected endpoint: ${endpoint}`);
+        },
+        callEndpointRaw: async (endpoint: string) => {
             assert.fail(`Unexpected raw endpoint: ${endpoint}`);
         }
     } as any);

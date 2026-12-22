@@ -14,7 +14,8 @@ export const schema: EndpointSchema<AssetStat> = {
                 description: 'Start with assets/ (no leading slash), e.g. assets/foo.png. Append ?box=<notebook-id> for an encrypted notebook.'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',

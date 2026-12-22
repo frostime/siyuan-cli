@@ -10,7 +10,8 @@ export const schema: EndpointSchema = {
         properties: {
             path: { type: 'string', description: 'File path under workspace' }
         }
-    },
+    },    operation: 'delete',
+
     classification: {
         action: 'write',
         domain: 'storage',

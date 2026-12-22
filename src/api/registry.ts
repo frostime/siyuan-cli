@@ -11,6 +11,7 @@ import {
     type EndpointClassification,
     type EndpointConcern,
     type EndpointSchema,
+    type OperationKind,
     type RegisteredEndpoint,
     type SeverityLabel
 } from '../shared/schema.js';
@@ -25,7 +26,7 @@ function normalizeLegacyClassification(
     schema: EndpointSchema,
     id: string
 ): EndpointClassification {
-    const legacy = schema.classification;
+    const legacy = schema.classification!;
     if (hasNewClassification(legacy)) return legacy;
 
     let domain: EndpointClassification['domain'];
@@ -102,10 +103,31 @@ function deriveSeverity(classification: EndpointClassification): SeverityLabel {
     return 'medium';
 }
 
+function resolveEndpointOperation(
+    schema: EndpointSchema,
+    classification?: EndpointClassification
+): OperationKind | undefined {
+    if (schema.operation) return schema.operation;
+    if (!classification) return undefined;
+    if (classification.action === 'read') return 'read';
+    // Non-content builtin-default endpoints leave operation unset unless authored explicitly.
+    if (classification.action === 'invoke') return undefined;
+    // Conservative fallback for legacy write extensions without explicit operation.
+    return 'edit';
+}
+
 function deriveMeta(schema: EndpointSchema, id: string): RegisteredEndpoint['meta'] {
-    const classification = normalizeLegacyClassification(schema, id);
+    const classification: EndpointClassification = schema.classification
+        ? normalizeLegacyClassification(schema, id)
+        : {
+              action: schema.operation === 'read' ? 'read' : schema.operation ? 'write' : 'invoke',
+              domain: 'meta',
+              ...(schema.globalRead ? { cardinality: 'global' as const } : {})
+          };
     const severity = classification.severity ?? deriveSeverity(classification);
+    const operation = resolveEndpointOperation(schema, schema.classification ? classification : undefined);
     const tags = [
+        ...(operation ? [`op:${operation}`] : []),
         `action:${classification.action}`,
         `domain:${classification.domain}`,
         ...(classification.concerns ?? []).map((concern) => `concern:${concern}`),
@@ -117,7 +139,8 @@ function deriveMeta(schema: EndpointSchema, id: string): RegisteredEndpoint['met
     return {
         classification,
         severity,
-        tags
+        tags,
+        ...(operation ? { operation } : {})
     };
 }
 
@@ -125,8 +148,8 @@ function validateSchema(
     schema: EndpointSchema,
     entry: RegisteredEndpoint
 ): void {
-    if (!schema.classification) {
-        throw new Error(`Endpoint "${entry.id}" must declare classification.`);
+    if (!schema.classification && !schema.operation) {
+        throw new Error(`Endpoint "${entry.id}" must declare operation or classification.`);
     }
     if (
         schema.minKernelVersion !== undefined &&
@@ -138,7 +161,10 @@ function validateSchema(
     }
 
     const c = entry.meta.classification;
-    if (c.action === 'read' && c.cardinality === 'global') {
+    const isGlobalRead =
+        (schema.globalRead === true || c.cardinality === 'global') &&
+        (entry.meta.operation === 'read' || c.action === 'read');
+    if (isGlobalRead) {
         if (!schema.guard?.response && !schema.guard?.filterResponse) {
             throw new Error(
                 `Endpoint "${entry.id}" is global read and must declare guard.response or guard.filterResponse.`
@@ -179,8 +205,8 @@ export class EndpointRegistry {
         if (this.map.has(id)) {
             throw new Error(`Endpoint "${id}" is already registered.`);
         }
-        if (!schema.classification) {
-            throw new Error(`Endpoint "${id}" must declare classification.`);
+        if (!schema.classification && !schema.operation) {
+            throw new Error(`Endpoint "${id}" must declare operation or classification.`);
         }
         const entry: RegisteredEndpoint = {
             schema,
@@ -207,9 +233,9 @@ export class EndpointRegistry {
                 );
                 return false;
             }
-            if (!schema.classification) {
+            if (!schema.classification && !schema.operation) {
                 console.warn(
-                    `[ext] Skipping extension "${id}": must declare classification.`
+                    `[ext] Skipping extension "${id}": must declare operation or classification.`
                 );
                 return false;
             }

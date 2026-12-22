@@ -19,7 +19,8 @@ export const schema: EndpointSchema<BatchGetBlockAttrsData> = {
                 }
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

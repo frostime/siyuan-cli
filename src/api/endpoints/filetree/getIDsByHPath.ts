@@ -17,7 +17,8 @@ export const schema: EndpointSchema = {
             },
             path: { type: 'string', description: 'Human-readable path (hpath)' }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'pathe';
 import { workspaceCommand } from './workspace/command.js';
 import { currentCommand } from './workspace/current-command.js';
+import { configCommand } from './workspace/config-command.js';
 import { apiCommand, getEndpointHelpEntry, renderGroupedApiHelp } from './api/command.js';
 import { toolCommand, getToolHelpText, renderGroupedToolHelp } from './tool/command.js';
 import { skillCommand } from './skill/command.js';
@@ -46,6 +47,7 @@ const main = defineCommand({
     subCommands: {
         current: currentCommand,
         workspace: workspaceCommand,
+        config: configCommand,
         api: apiCommand,
         tool: toolCommand,
         skill: skillCommand,

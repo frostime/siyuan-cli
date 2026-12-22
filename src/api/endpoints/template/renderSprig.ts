@@ -10,7 +10,8 @@ export const schema: EndpointSchema = {
         properties: {
             template: { type: 'string', description: 'Sprig template string' }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'meta',

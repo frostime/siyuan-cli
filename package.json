@@ -23,7 +23,8 @@
         "bin/**",
         "dist/**",
         "src/approval/approval-center.html",
-        "skills/**"
+        "skills/**",
+        "config.schema.json"
     ],
     "publishConfig": {
         "access": "public"

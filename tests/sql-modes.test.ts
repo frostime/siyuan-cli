@@ -83,9 +83,10 @@ test('SQL CLI forwards readonly by default and previews native modes without sen
         assert.equal(normal.code, 0, normal.stderr);
         assert.deepEqual(calls, [{ stmt: 'SELECT 1 AS value LIMIT 1', mode: 'readonly' }]);
         for (const mode of ['', 'multiple']) {
-            const preview = await run(['--json', JSON.stringify({ stmt: 'SELECT 1', mode }), '--dry-run']);
-            assert.equal(preview.code, 0, preview.stderr);
-            assert.equal(JSON.parse(preview.stdout).dryRun, true);
+            // In v2, builtin-default denies non-readonly SQL by default unless explicitly overridden.
+            const denied = await run(['--json', JSON.stringify({ stmt: 'SELECT 1', mode }), '--dry-run']);
+            assert.equal(denied.code, 5, denied.stderr);
+            assert.match(denied.stderr, /default:sql-non-readonly/);
             assert.equal(calls.length, 1, 'non-readonly dry-run must not send SQL');
         }
     } finally {

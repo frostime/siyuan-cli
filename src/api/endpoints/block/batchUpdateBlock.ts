@@ -37,7 +37,8 @@ export const schema: EndpointSchema = {
                 }
             }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'content',

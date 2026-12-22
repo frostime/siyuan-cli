@@ -40,7 +40,9 @@ export const schema: EndpointSchema<{
                 additionalProperties: true
             }
         }
-    },
+    },    operation: 'read',
+    globalRead: true,
+
     classification: {
         action: 'read',
         domain: 'content',
