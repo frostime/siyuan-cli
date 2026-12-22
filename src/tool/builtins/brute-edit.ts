@@ -209,26 +209,20 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             };
         }
 
-        if (customRows.length > 0) {
-            return errorResult('custom-attrs', 'SAFETY CHECK FAILED — child blocks have custom attributes', {
-                canApply: false,
-                ...safety,
-                hint: 'Use siyuan-cli tool update-block on individual blocks to preserve custom attributes.'
-            });
-        }
-        if (namedRows.length > 0) {
-            return errorResult('child-attrs', 'SAFETY CHECK FAILED — child blocks have bookmarks, names, aliases, memos or styles', {
-                canApply: false,
-                ...safety,
-                hint: 'Use block-level edits instead of regenerating these child blocks.'
-            });
-        }
-        if (refRows.length > 0) {
-            return errorResult('inbound-refs', 'SAFETY CHECK FAILED — child blocks have inbound references', {
-                canApply: false,
-                ...safety,
-                hint: 'Use siyuan-cli tool update-block on individual blocks to retain the referenced IDs.'
-            });
+        if (blockingReasons.length > 0) {
+            const descriptions: string[] = [];
+            if (customRows.length > 0) descriptions.push('custom attributes');
+            if (namedRows.length > 0) descriptions.push('bookmarks, names, aliases, memos or styles');
+            if (refRows.length > 0) descriptions.push('inbound references');
+            return errorResult(
+                blockingReasons[0]!,
+                `SAFETY CHECK FAILED (${blockingReasons.join(', ')}) — child blocks have ${descriptions.join('; ')}`,
+                {
+                    canApply: false,
+                    ...safety,
+                    hint: 'Use siyuan-cli tool update-block on individual blocks to preserve block IDs and attributes.'
+                }
+            );
         }
         if (mode === 'overwrite') {
             const overwriteContent = overwrite!;

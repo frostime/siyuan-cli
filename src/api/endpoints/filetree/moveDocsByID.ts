@@ -28,7 +28,7 @@ export const schema: EndpointSchema = {
     guard: {
         payloadTargets: [
             { path: 'fromIDs[*]', kind: 'id', access: 'write' },
-            { path: 'toID', kind: 'id', access: 'write' }
+            { path: 'toID', kind: 'id-or-notebook', access: 'write' }
         ]
     },
     formatStrategy: 'transaction'

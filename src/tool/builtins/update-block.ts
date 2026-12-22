@@ -6,10 +6,12 @@ interface BlockUpdate {
     data: string;
 }
 
+const PRESERVED_NAMED_ATTRS = new Set(['bookmark', 'name', 'alias', 'memo', 'style']);
+
 export const tool: ToolSchema = {
     id: 'update-block',
-    summary: 'Update block content (preserves custom attributes)',
-    description: 'Restores custom attributes after updating Markdown. If restoration fails, the content may already have changed. Updating a document block replaces its entire child tree.',
+    summary: 'Update block content (preserves custom and built-in block attributes)',
+    description: 'Restores custom-* and built-in block attributes (bookmark, name, alias, memo, style) after updating Markdown. If restoration fails, the content may already have changed. Updating a document block replaces its entire child tree.',
     tags: ['write'],
     classification: { action: 'write', domain: 'content' },
     input: {
@@ -20,7 +22,7 @@ export const tool: ToolSchema = {
             blocks: {
                 type: 'string',
                 description:
-                    'JSON array of {id, data} pairs (block ID and new Markdown). Use --dry-run to preview target IDs and custom attributes.'
+                    'JSON array of {id, data} pairs (block ID and new Markdown). Use --dry-run to preview target IDs and preserved attributes.'
             }
         }
     },
@@ -92,27 +94,33 @@ For broad rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
             throw new Error(`Block(s) not found: ${missingIds.join(', ')}`);
         }
 
-        // 3. Read existing custom attrs
+        // 3. Read existing custom and built-in user attrs
         const attrsResponse = await ctx.callEndpointRaw<Record<string, Record<string, string>>>(
             '/api/attr/batchGetBlockAttrs',
             { ids }
         );
-        const savedCustom = new Map<string, Record<string, string>>();
+        const savedAttrs = new Map<string, Record<string, string>>();
         for (const [id, attrs] of Object.entries(attrsResponse)) {
-            const custom = extractCustomAttrs(attrs);
-            if (custom) savedCustom.set(id, custom);
+            const preserved = extractPreservedAttrs(attrs);
+            if (preserved) savedAttrs.set(id, preserved);
         }
 
         // 4. Dry-run: report what would happen
         if (ctx.args.dryRun) {
-            const preview = ids.map((id) => ({
-                id,
-                exists: true,
-                customAttrs: savedCustom.get(id) ? Object.keys(savedCustom.get(id)!) : []
-            }));
-            const withAttrs = preview.filter((p) => p.customAttrs.length > 0).length;
+            const preview = ids.map((id) => {
+                const keys = savedAttrs.get(id) ? Object.keys(savedAttrs.get(id)!) : [];
+                const customAttrs = keys.filter((k) => k.startsWith('custom-'));
+                const namedAttrs = keys.filter((k) => !k.startsWith('custom-'));
+                return {
+                    id,
+                    exists: true,
+                    customAttrs,
+                    ...(namedAttrs.length > 0 ? { namedAttrs } : {})
+                };
+            });
+            const withAttrs = preview.filter((p) => p.customAttrs.length > 0 || (p.namedAttrs?.length ?? 0) > 0).length;
             return {
-                content: `[dry-run] Would update ${blocks.length} block(s) (${withAttrs} with custom attrs to preserve).`,
+                content: `[dry-run] Would update ${blocks.length} block(s) (${withAttrs} with attrs to preserve).`,
                 details: { dryRun: true, blocks: preview }
             };
         }
@@ -122,16 +130,16 @@ For broad rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
             blocks: blocks.map((b) => ({ id: b.id, data: b.data, dataType: 'markdown' }))
         });
 
-        // 6. Restore custom attrs
-        if (savedCustom.size > 0) {
-            const blockAttrs = [...savedCustom.entries()].map(([id, attrs]) => ({ id, attrs }));
+        // 6. Restore custom and built-in user attrs
+        if (savedAttrs.size > 0) {
+            const blockAttrs = [...savedAttrs.entries()].map(([id, attrs]) => ({ id, attrs }));
             await ctx.callEndpointRaw('/api/attr/batchSetBlockAttrs', { blockAttrs });
         }
 
         // 7. Result
         const updated = ids.map((id) => ({
             id,
-            attrsPreserved: savedCustom.get(id) ? Object.keys(savedCustom.get(id)!).length : 0
+            attrsPreserved: savedAttrs.get(id) ? Object.keys(savedAttrs.get(id)!).length : 0
         }));
         const withAttrs = updated.filter((u) => u.attrsPreserved > 0).length;
 
@@ -142,14 +150,14 @@ For broad rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
     }
 };
 
-function extractCustomAttrs(attrs: Record<string, string>): Record<string, string> | null {
-    const custom: Record<string, string> = {};
+function extractPreservedAttrs(attrs: Record<string, string>): Record<string, string> | null {
+    const preserved: Record<string, string> = {};
     let hasAny = false;
     for (const [k, v] of Object.entries(attrs)) {
-        if (k.startsWith('custom-')) {
-            custom[k] = v;
+        if (k.startsWith('custom-') || PRESERVED_NAMED_ATTRS.has(k)) {
+            preserved[k] = v;
             hasAny = true;
         }
     }
-    return hasAny ? custom : null;
+    return hasAny ? preserved : null;
 }

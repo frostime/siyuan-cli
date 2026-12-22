@@ -17,7 +17,7 @@ Flags and INPUT SOURCES: `<command> --help`.
 |---|---|---|
 | Append to known doc/block | `api block.appendBlock` | markdown by default |
 | Append to today's daily note | `api block.appendDailyNoteBlock` | `--notebook` required; today only |
-| Replace known blocks | `tool update-block` | `custom-*` attrs preserved |
+| Replace known blocks | `tool update-block` | `custom-*` and built-in attrs (`bookmark`/`name`/`alias`/`memo`/`style`) preserved |
 | Insert before/after; prepend | `api block.insertBlock` / `api block.prependBlock` | `--nextID` inserts before, `--previousID` after |
 | Document rewrite or overwrite | `tool brute-edit` | `--check` SAFE → checkpoint once → `--dry-run` → `--yes`; regenerates child ids |
 | Create document | `api filetree.createDocWithMd` | Notebook ID and new human path |

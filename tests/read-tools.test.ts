@@ -98,5 +98,25 @@ test('list-doc-tree keeps slashes in document titles without changing ID-based h
     assert.equal(details.tree[0]?.id, child.id);
     assert.equal(details.tree[0]?.title, `API/CLI (${child.id})`);
     assert.deepEqual(details.tree[0]?.children, []);
+    assert.equal((details.tree[0] as any)?.meta, undefined);
     assert.match(result.content, /Research\/Notes/);
+
+    const withMeta = await listDocTree.run({
+        permission: { checkContentRef: async () => 'allow' },
+        callEndpoint: async (endpoint: string, payload: { stmt: string }) => {
+            assert.equal(endpoint, 'query.sql');
+            assert.match(payload.stmt, /created, updated/);
+            const childWithMeta = { ...child, created: '20241220120001', updated: '20241220120500' };
+            return payload.stmt.includes('WHERE id =') ? [root] : [root, childWithMeta];
+        }
+    } as any, { entry: root.id, includeMeta: true });
+    const metaDetails = withMeta.details as {
+        tree: Array<{ id: string; meta?: { box: string; path: string; created?: string; updated?: string } }>;
+    };
+    assert.deepEqual(metaDetails.tree[0]?.meta, {
+        box: root.box,
+        path: child.path,
+        created: '20241220120001',
+        updated: '20241220120500'
+    });
 });

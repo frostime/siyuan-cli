@@ -303,6 +303,19 @@ export class PermissionEngine implements PermissionEngineLike {
         } else if (ref.kind === 'workspace-path') {
             // For now, workspace-path checks only the caller+action.
             // workspacePath condition is reserved for Phase 2.
+        } else if (ref.kind === 'id-or-notebook') {
+            try {
+                const resolved = await this.resolveContentId(ref.value);
+                ctx.notebook = resolved.notebook;
+                ctx.path = resolved.path;
+            } catch (error) {
+                if (error instanceof BlockNotFoundError) {
+                    // Not a block/document ID in `blocks` → treat as notebook ID.
+                    ctx.notebook = ref.value;
+                } else {
+                    throw error;
+                }
+            }
         } else {
             // kind === 'id': resolve to {notebook, path} first
             const resolved = await this.resolveContentId(ref.value);

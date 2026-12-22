@@ -30,6 +30,7 @@ import { schema as blockGetDocsInfo } from '../src/api/endpoints/block/getDocsIn
 import { schema as blockGetTailChildBlocks } from '../src/api/endpoints/block/getTailChildBlocks.ts';
 import { schema as blockGetBlockSiblingID } from '../src/api/endpoints/block/getBlockSiblingID.ts';
 import { schema as filetreeDuplicateDoc } from '../src/api/endpoints/filetree/duplicateDoc.ts';
+import { schema as filetreeMoveDocsByID } from '../src/api/endpoints/filetree/moveDocsByID.ts';
 import { schema as assetStatAsset } from '../src/api/endpoints/asset/statAsset.ts';
 import { schema as assetResolveAssetPath } from '../src/api/endpoints/asset/resolveAssetPath.ts';
 import { schema as assetGetDocAssets } from '../src/api/endpoints/asset/getDocAssets.ts';
@@ -698,4 +699,110 @@ test('asset read endpoints guard document ids and workspace asset paths', () => 
         assetGetDocImageAssets.payload.properties.retainQueryStr,
         undefined
     );
+});
+
+test('filetree.moveDocsByID accepts notebook IDs as toID and enforces notebook write denials', async () => {
+    const docId = '20241220120000-abcdefg';
+    const targetNb = '20241220120001-abcdefg';
+    const deniedNb = '20241220120002-abcdefg';
+    let moveCalls = 0;
+    const client = {
+        call: async (endpoint: string, payload: { stmt?: string }) => {
+            if (endpoint === '/api/query/sql') {
+                return payload.stmt?.includes(`'${docId}'`)
+                    ? [{ id: docId, box: 'source-nb', path: '/doc.sy' }]
+                    : [];
+            }
+            moveCalls++;
+            return null;
+        }
+    } as any;
+    const entry = registerOne(filetreeMoveDocsByID);
+    const { config, engine } = makeEngine(client, {
+        rules: [{ action: 'write', notebook: deniedNb, effect: 'deny' }]
+    });
+
+    await executeEndpoint({
+        entry,
+        payload: { fromIDs: [docId], toID: targetNb },
+        client,
+        engine,
+        config,
+        yes: true
+    });
+    assert.equal(moveCalls, 1);
+
+    await assert.rejects(
+        () =>
+            executeEndpoint({
+                entry,
+                payload: { fromIDs: [docId], toID: deniedNb },
+                client,
+                engine,
+                config,
+                yes: true
+            }),
+        ContentDeniedError
+    );
+    assert.equal(moveCalls, 1);
+});
+
+test('filetree.duplicateDoc filters response using returned notebook/path without querying unindexed SQL IDs', async () => {
+    const srcId = '20241220120000-abcdefg';
+    const dupId = '20241220120009-abcdefg';
+    let sqlCalls = 0;
+    const client = {
+        call: async (endpoint: string, payload: { stmt?: string }) => {
+            if (endpoint === '/api/query/sql') {
+                sqlCalls++;
+                return payload.stmt?.includes(`'${srcId}'`)
+                    ? [{ id: srcId, box: 'nb-1', path: '/allowed/src.sy' }]
+                    : [];
+            }
+            return {
+                id: dupId,
+                notebook: 'nb-1',
+                path: '/allowed/dup.sy',
+                hPath: '/Allowed/Src (copy)'
+            };
+        }
+    } as any;
+    const entry = registerOne(filetreeDuplicateDoc);
+    const { config, engine } = makeEngine(client, {
+        rules: [{ action: 'read', path: '/denied/**', effect: 'deny' }]
+    });
+
+    const result = await executeEndpoint({
+        entry,
+        payload: { id: srcId },
+        client,
+        engine,
+        config,
+        yes: true
+    });
+    assert.deepEqual(result, {
+        id: dupId,
+        notebook: 'nb-1',
+        path: '/allowed/dup.sy',
+        hPath: '/Allowed/Src (copy)'
+    });
+    // Only the pre-execution payload guard queried SQL for srcId; response guard did not query dupId.
+    assert.equal(sqlCalls, 1);
+
+    // Pre-resolved path is still subject to read deny rules.
+    const { config: denyConfig, engine: denyEngine } = makeEngine(client, {
+        rules: [{ action: 'read', path: '/allowed/dup.sy', effect: 'deny' }]
+    });
+    const extra = createJsonPrintExtra();
+    const denied = await executeEndpoint({
+        entry,
+        payload: { id: srcId },
+        client,
+        engine: denyEngine,
+        config: denyConfig,
+        yes: true,
+        jsonExtra: extra
+    });
+    assert.equal(denied, null);
+    assert.equal(extra.warnings.length, 1);
 });

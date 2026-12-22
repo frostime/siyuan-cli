@@ -287,7 +287,7 @@ export type RiskLabel =
     | 'elevated'
     | 'destructive'
     | 'critical';
-export type ResourceKind = 'id' | 'notebook' | 'path' | 'workspace-path';
+export type ResourceKind = 'id' | 'notebook' | 'id-or-notebook' | 'path' | 'workspace-path';
 
 // ————— JSONSchema subset (we rely on ajv for validation) —————
 export type JSONSchemaProperty = {
