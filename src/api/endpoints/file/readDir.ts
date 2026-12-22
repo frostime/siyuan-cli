@@ -14,7 +14,8 @@ export const schema: EndpointSchema<FileEntry[]> = {
                 description: 'Directory path under workspace'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',

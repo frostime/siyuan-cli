@@ -19,7 +19,8 @@ export const schema: EndpointSchema<TailChildBlock[]> = {
                 description: 'Number of tail child blocks to return; kernel treats values below 1 as 7'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

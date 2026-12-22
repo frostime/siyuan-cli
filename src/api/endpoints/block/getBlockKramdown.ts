@@ -19,7 +19,8 @@ export const schema: EndpointSchema<{ id: string; kramdown: string }> = {
                 description: 'Export mode: md uses Markdown markers (kernel default); textmark uses span tags for text marks.'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

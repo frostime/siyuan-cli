@@ -20,7 +20,8 @@ export const schema: EndpointSchema = {
                 properties: {}
             }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'content',

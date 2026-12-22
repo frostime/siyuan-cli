@@ -1,7 +1,7 @@
 ---
 name: EndpointSchema
 description: Authored contract for siyuan-cli endpoint definitions, including identity derivation, classification metadata, permission guard coupling, CLI behavior, output semantics, and extension cache boundaries
-updated: 2026-08-09
+updated: 2026-12-22
 scope:
   - /src/shared/schema.ts
   - /src/shared/kernel-version.ts
@@ -81,7 +81,18 @@ Rules:
 
 Code refs: `/src/shared/schema.ts#deriveEndpointId`, `/src/api/registry.ts#register`, `/src/api/registry.ts#registerExtension`.
 
-### 2. `classification` is authored endpoint metadata
+### 2. `operation` and `globalRead` (Config Schema v2)
+
+In Config Schema v2, policy decisions rely only on two explicit endpoint facts:
+
+- `operation?: 'read' | 'add' | 'edit' | 'delete'` — explicit content/data operation kind used by `baseActions`, `readonly`, and `overrides[].when.operation`. Non-content special endpoints governed by `src/shared/default-rules.ts` (`system.exit`, `system.logoutAuth`, `network.forwardProxy`, `sqlite.flushTransaction`, `notebook.closeNotebook`) omit `operation`.
+- `globalRead?: boolean` — explicit marker (equivalent to `cardinality: 'global'` on reads) requiring `guard.response` or `guard.filterResponse`.
+
+Legacy `classification` (`action`, `domain`, `concerns`, `cardinality`, `severity`) is now **optional** metadata kept for display, extension compatibility, and `api list --tag` filtering. It does not drive permission or approval decisions. When an extension omits `operation`, the registry falls back to `classification.action` (`read` → `read`; `write` → `edit`; `invoke` → omitted).
+
+`IMPLICIT_WORKSPACE` now checks `source === 'global-current' && operation !== 'read'` rather than `severity`.
+
+### 2b. `classification` (optional legacy/display metadata)
 
 `classification` describes endpoint facts. It does not decide approval policy.
 
@@ -270,7 +281,7 @@ Runtime effect:
 - `executeEndpoint()` resolves each declared target and checks permission before the kernel call.
 - Each target uses its own `access` (`read`/`write`) when calling `checkContentRef`.
 - Endpoint `action: invoke` remains `invoke` for caller-level rule matching; resource access remains `read|write`.
-- `kind: workspace-path` currently checks caller/action only; path-conditional matching is reserved for a later phase.
+- `kind: workspace-path` matches normalized workspace-relative paths (`/` separators) against `readonly.paths`, `deny.paths`, and `overrides[].when.workspacePath`. When the path falls under `data/<notebookId>/...`, the engine also extracts `notebook` so notebook-level `readonly`/`deny` rules apply.
 - `skipEmpty` is explicit per target; it is not a global permission shortcut.
 
 Code refs: `/src/api/registry.ts#validateSchema`, `/src/api/guard.ts#applyPayloadGuard`, `/src/shared/permission.ts#checkContentRef`.

@@ -71,7 +71,8 @@ export const tool: ToolSchema = {
     id: 'get-block-content',
     summary: 'Read bounded Markdown content around a block, with optional ID annotations',
     description: 'Reads the anchor itself for leaves and its children for documents, headings and containers. Before/after/context stay within the indexed parent group (including heading sections) and follow document order. The default header reports truncation, warnings and continuation hints.',
-    tags: ['read'],
+    tags: ['read'],    operation: 'read',
+
     classification: { action: 'read', domain: 'content' },
     guard: { payloadTargets: [{ path: 'id', kind: 'id', access: 'read' }] },
     input: {

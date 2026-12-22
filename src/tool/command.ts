@@ -4,6 +4,9 @@ import { join } from 'pathe';
 import { parsePayload } from '../shared/argv.js';
 import { createJsonPrintExtra, resolvePrintMode } from '../shared/output.js';
 import { applyPayloadGuard } from '../api/guard.js';
+import { loadConfig, resolveEffectiveWorkspace } from '../workspace/config.js';
+import { resolveWorkspacePolicy } from '../shared/permission.js';
+import { buildPreparedApprovalRequest, requestAndWait } from '../approval/index.js';
 import { CliError, ExitCode, fatalError, toCliError } from '../shared/errors.js';
 import { getExtensionDir } from '../workspace/paths.js';
 import {
@@ -156,14 +159,22 @@ async function runTool(
         args,
         positional
     });
-    if (!resolved.tool.classification) {
+    if (!resolved.tool.classification && !resolved.tool.operation) {
         throw new CliError(
             ExitCode.GENERAL,
             'TOOL_MISSING_CLASSIFICATION',
-            `Tool "${id}" is missing required \`classification\` field.`,
-            'This field is required since siyuan-cli v0.16. Update the tool schema with `classification: { action, domain }`.'
+            `Tool "${id}" is missing required \`operation\` (or legacy \`classification\`) field.`,
+            'Update the tool schema with `operation: "read" | "add" | "edit" | "delete"`.'
         );
     }
+
+    const toolOperation =
+        resolved.tool.operation ??
+        (resolved.tool.classification?.action === 'read'
+            ? 'read'
+            : resolved.tool.classification?.action
+              ? 'edit'
+              : undefined);
 
     // citty's camelCase aliases are Proxy getters; spreading args loses them.
     const globalArgs = {
@@ -177,17 +188,92 @@ async function runTool(
         print
     } satisfies GlobalArgs;
     const jsonExtra = print === 'json' ? createJsonPrintExtra() : undefined;
-    const ctx = await createToolContext(globalArgs, resolved.tool.id, jsonExtra);
+    const ctx = await createToolContext(globalArgs, resolved.tool.id, jsonExtra, toolOperation);
 
-    // Apply payload guard before run() — early rejection with clear error
-    if (resolved.tool.guard?.payloadTargets?.length) {
-        await applyPayloadGuard(
-            { guard: { payloadTargets: resolved.tool.guard.payloadTargets } } as any,
-            input,
-            ctx.permission,
-            undefined, // let each target's access field determine the action
-            { tool: resolved.tool.id }
-        );
+    // Apply payload guard before run() — early rejection AND single upfront confirmation.
+    const p2 = resolved.tool.guard?.payloadTargets?.length
+        ? await applyPayloadGuard(
+              { guard: { payloadTargets: resolved.tool.guard.payloadTargets } } as any,
+              input,
+              ctx.permission,
+              toolOperation === 'read' ? 'read' : 'write',
+              { tool: resolved.tool.id },
+              toolOperation
+          )
+        : { needsApproval: false, decisionReason: undefined };
+
+    const callerDecision = ctx.permission.evaluateDecision
+        ? ctx.permission.evaluateDecision({
+              tool: resolved.tool.id,
+              ...(toolOperation ? { operation: toolOperation } : {})
+          })
+        : { effect: 'allow' as const, source: 'default' as const, reason: '' };
+
+    const needsConfirm = p2.needsApproval || (!resolved.tool.guard?.payloadTargets?.length && callerDecision.effect === 'confirm');
+    if (needsConfirm && !globalArgs.dryRun) {
+        const cfg = loadConfig(globalArgs.config);
+        const ws = resolveEffectiveWorkspace(cfg, {
+            workspace: globalArgs.workspace,
+            baseUrl: globalArgs.baseUrl,
+            token: globalArgs.token
+        });
+        const policy = resolveWorkspacePolicy(cfg, ws);
+        const effectiveYes = Boolean(globalArgs.yes && policy.approval.allowBypass);
+        if (policy.approval.mode !== 'off' && !effectiveYes) {
+            if (globalArgs.yes && !policy.approval.allowBypass) {
+                const notice = {
+                    notice: 'YES_BYPASSED',
+                    reason: 'approval.allowBypass is false, --yes ignored'
+                };
+                if (jsonExtra) jsonExtra.notices.push(notice);
+                else process.stderr.write(JSON.stringify(notice) + '\n');
+            }
+            const reason = p2.decisionReason ?? callerDecision.reason ?? `tool "${resolved.tool.id}" requires confirmation`;
+            if (policy.approval.mode === 'exit') {
+                throw new CliError(
+                    ExitCode.PERMISSION,
+                    'CONFIRMATION_REQUIRED',
+                    `Confirmation required for tool "${resolved.tool.id}": ${reason}`,
+                    'Re-run with --yes after human confirmation (or set approval.mode: broker).',
+                    { tool: resolved.tool.id, reason }
+                );
+            }
+            const syntheticEntry = {
+                id: `tool.${resolved.tool.id}`,
+                group: 'tool',
+                name: resolved.tool.id,
+                schema: {
+                    endpoint: `/tool/${resolved.tool.id}`,
+                    summary: resolved.tool.summary,
+                    payload: resolved.tool.input,
+                    operation: toolOperation
+                },
+                meta: {
+                    classification: resolved.tool.classification ?? { action: toolOperation === 'read' ? 'read' : 'write', domain: 'content' },
+                    severity: 'medium' as const,
+                    tags: [],
+                    operation: toolOperation
+                }
+            };
+            await requestAndWait(
+                buildPreparedApprovalRequest({
+                    workspaceName: ws.name,
+                    entry: syntheticEntry as any,
+                    payload: input,
+                    callerTool: resolved.tool.id,
+                    timeoutSec: policy.approval.timeout,
+                    triggerReason: reason
+                }),
+                {
+                    autoOpen: policy.approval.autoOpen,
+                    openDebounceMs: policy.approval.openDebounceMs,
+                    jsonExtra
+                }
+            );
+            // Approval already granted upfront for this tool run; mark args.yes to avoid duplicate broker prompts inside inner callEndpoint()
+            globalArgs.yes = true;
+            ctx.args.yes = true;
+        }
     }
 
     const result = await resolved.tool.run(ctx, input);

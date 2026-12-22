@@ -22,7 +22,8 @@ export const schema: EndpointSchema<BlockTransaction[]> = {
                 description: 'Content type; use markdown by default'
             }
         }
-    },
+    },    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'content',

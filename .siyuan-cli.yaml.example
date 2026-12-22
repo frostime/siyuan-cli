@@ -1,46 +1,55 @@
-# .siyuan-cli.yaml — project-level siyuan-cli config
+# yaml-language-server: $schema=./config.schema.json
+# .siyuan-cli.yaml — project-level siyuan-cli config (schemaVersion 2)
 #
 # Copy this file to `.siyuan-cli.yaml` in your project root and edit to taste.
-# Once present, `siyuan-cli api ...` and `siyuan-cli tool ...` invoked from this directory
-# (or any subdirectory) will use the settings below to resolve workspace and
-# enforce permissions — overriding the global config.current.
+# `patch:` shares the exact same policy keys as global `defaults:` and
+# `workspaces.<name>:`.
 #
-# IMPORTANT: this file is safe to commit. siyuan-cli hard-errors if you try to
-# put `token`, `baseUrl`, `tokenSource`, or `defaults` here. Connection details
-# belong in the global config (~/.config/siyuan-cli/config.yaml) only.
+# IMPORTANT: this file is safe to commit. siyuan-cli hard-errors if you put
+# `token`, `baseUrl`, `workspaceDir`, `tokenSource`, `defaults`, or `current` here.
 #
-# Two usage patterns:
-#   1) Shared — commit .siyuan-cli.yaml; all collaborators share workspace choice.
-#   2) Personal — gitignore .siyuan-cli.yaml, commit .siyuan-cli.yaml.example only.
+# Precedence (top -> bottom, lowest -> highest):
+#   baseActions < builtin-default < readonly < deny < overrides
 #
-# Validated at load time:
-#   - schemaVersion must be 1
-#   - workspace (if set) must exist in global config.workspaces
-#   - token/baseUrl/tokenSource/defaults → hard error
-#   - unknown top-level keys → stderr warning
-#   - permission rules that look like hpath → stderr warning
+# Cross-layer merge (`project.patch` > `workspaces.<name>` > `defaults`):
+#   - `baseActions.*`, `approval.*`, `allowRawApi`: field-level override (may relax).
+#   - `readonly.*`, `deny.*`: unioned with global config.
+#   - `overrides`: appended after global overrides (wins on match; may relax).
+# Inspect effective policy & [relaxed] items with: `siyuan-cli config explain`.
+# Full reference: `siyuan-cli skill read cli-usage/workspace-config.md`.
 
-schemaVersion: 1
+schemaVersion: 2
 
-# (Optional) Which workspace from the global config to use when invoked here.
-# If omitted, the fallback chain continues: $SIYUAN_CLI_WORKSPACE > config.current.
+# (Optional) Named workspace from global config (~/.config/siyuan-cli/config.yaml).
 workspace: prod
 
-# (Optional) Permission block. If present, it COMPLETELY REPLACES the
-# cascade workspaces[name].permission ?? defaults.permission for this invocation.
-# Shape is identical to the global permission block (see docs/extending/30-config.md).
-permission:
-  default: allow
-  rules:
-    - endpoint: "block.delete*"
-      effect: deny
-    - endpoint: "system.exit"
-      effect: deny
+# (Optional) Policy patch applied on top of the selected global workspace.
+patch:
+  baseActions:
+    read: allow
+    add: allow
+    edit: confirm
+    delete: deny
 
-    # Notebook ids and id-based paths only — NOT human-readable hpath.
-    - notebook: "20260101215354-j0c5gvk"
-      action: read
-      effect: allow
-    - path: "/20260107143325-zbrtqup/**"
-      action: write
-      effect: deny
+  # Notebook IDs, doc IDs (auto-include descendants), and workspace-relative globs.
+  readonly:
+    notebooks: []
+    docs: []
+    paths: ["data/assets/**"]
+
+  deny:
+    notebooks: ["20260101215354-j0c5gvk"]
+    docs: ["20260107143325-zbrtqup"]
+    paths: ["conf/**"]
+    endpoints: []
+
+  allowRawApi: []
+
+  approval:
+    mode: broker       # broker | exit | off
+    allowBypass: true  # whether --yes can skip confirmation
+
+  overrides: []
+    # - when:
+    #     endpoint: "system.getConf"
+    #   effect: allow

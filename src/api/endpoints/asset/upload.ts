@@ -20,7 +20,8 @@ export const schema: EndpointSchema = {
             }
         }
     },
-    multipart: { fileFields: ['file[]'] },
+    multipart: { fileFields: ['file[]'] },    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'storage',

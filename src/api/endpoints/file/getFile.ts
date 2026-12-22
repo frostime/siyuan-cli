@@ -19,7 +19,8 @@ export const schema: EndpointSchema = {
                 description: 'File path relative to workspace root, e.g. data/assets/foo.png'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',

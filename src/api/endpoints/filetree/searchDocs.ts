@@ -10,7 +10,9 @@ export const schema: EndpointSchema = {
         properties: {
             k: { type: 'string', description: 'Search keyword' }
         }
-    },
+    },    operation: 'read',
+    globalRead: true,
+
     classification: {
         action: 'read',
         domain: 'content',

@@ -27,7 +27,8 @@ export const schema: EndpointSchema = {
         if: { properties: { isDir: { enum: [false] } } },
         then: { required: ['file'] }
     },
-    multipart: { fileFields: ['file'] },
+    multipart: { fileFields: ['file'] },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'storage',

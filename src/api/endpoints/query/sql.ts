@@ -19,10 +19,18 @@ export const schema: EndpointSchema<Array<Record<string, unknown>>> = {
             }
         }
     },
+    operation: 'read',
+    globalRead: true,
     prepareRequest: (payload) => {
         const request = payload as { stmt: string; mode?: string };
         const mode = request.mode ?? 'readonly';
-        return { payload: { ...request, mode }, action: mode === 'readonly' ? 'read' : 'write' };
+        const isReadonly = mode === 'readonly';
+        return {
+            payload: { ...request, mode },
+            action: isReadonly ? 'read' : 'write',
+            operation: isReadonly ? 'read' : 'edit',
+            sqlWrite: !isReadonly
+        };
     },
     classification: {
         action: 'read',

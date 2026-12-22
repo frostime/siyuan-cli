@@ -45,7 +45,8 @@ export const tool: ToolSchema = {
     id: 'get-asset',
     summary: 'Download a workspace asset to a local file',
     description: 'Resolves global, notebook and document-local assets through the kernel. Text prints to stdout by default. Resolution can hydrate cloud placeholders, including during dry-run; dry-run skips the final file transfer. Encrypted notebook assets are not accessible through this tool.',
-    tags: ['read'],
+    tags: ['read'],    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',

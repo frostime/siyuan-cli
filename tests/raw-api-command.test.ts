@@ -32,7 +32,7 @@ test('raw endpoint normalization accepts id and kernel path', () => {
 
 test('raw allowlist rejects empty and unmatched patterns', () => {
     assert.throws(() => checkRawApiAllowed('system.version', []), (error) => {
-        assert.equal((error as CliError).errorType, 'RAW_API_ALLOW_REQUIRED');
+        assert.equal((error as CliError).errorType, 'RAW_API_DISABLED');
         return true;
     });
     assert.throws(() => checkRawApiAllowed('system.version', ['attr.*']), (error) => {
@@ -59,7 +59,7 @@ test('raw command uses config gate and keeps stdout pure JSON with stderr warnin
     const configPath = join(dir, 'config.yaml');
     await writeFile(
         configPath,
-        `schemaVersion: 1\ncurrent: dev\nworkspaces:\n  dev:\n    baseUrl: ${baseUrl}\n    behavior:\n      rawApi:\n        enabled: true\n        allow:\n          - "system.version"\n`,
+        `schemaVersion: 2\ncurrent: dev\nworkspaces:\n  dev:\n    baseUrl: ${baseUrl}\n    allowRawApi:\n      - "system.version"\n`,
         'utf8'
     );
 

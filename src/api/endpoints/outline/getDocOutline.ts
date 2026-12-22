@@ -20,6 +20,7 @@ export const schema: EndpointSchema<DocOutlineItem[]> = {
             }
         }
     },
+    operation: 'read',
     classification: {
         action: 'read',
         domain: 'content',

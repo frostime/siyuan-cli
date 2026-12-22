@@ -53,7 +53,8 @@ export const tool: ToolSchema = {
         guideline: `Confirm the notebook before writing. Use the document ID with tool get-block-content to read or api block.appendBlock --parentID to append.
 For today only, api block.appendDailyNoteBlock can append directly by notebook ID.`
     },
-    tags: ['read', 'aggregate'],
+    tags: ['read', 'aggregate'],    operation: 'read',
+
     classification: { action: 'read', domain: 'content' },
     guard: {
         payloadTargets: [

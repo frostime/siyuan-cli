@@ -216,7 +216,8 @@ test('history endpoint permission denial and dry-run stop before version or targ
         payload: { id: DOC_ID },
         wouldRequestApproval: true
     });
-    assert.deepEqual(dryRun.calls, ['/api/query/sql']);
+    // No resource-scoped rules exist, so SQL ID resolution is short-circuited too.
+    assert.deepEqual(dryRun.calls, []);
 });
 
 test('registry requires exact major.minor.patch authored minimum versions', () => {

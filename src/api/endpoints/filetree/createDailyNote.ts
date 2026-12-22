@@ -50,7 +50,8 @@ Copy time and targetRevision from the ambiguity. Each ancestorChoices entry uses
                 description: 'Replace index=0 with ambiguity.index and the placeholders with the values from the error. Retain any previous ancestorChoices entries.'
             }
         ]
-    },
+    },    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'content',

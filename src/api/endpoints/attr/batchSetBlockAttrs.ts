@@ -32,7 +32,8 @@ export const schema: EndpointSchema<BatchSetBlockAttrsData> = {
                 }
             }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'content',

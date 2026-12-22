@@ -34,6 +34,7 @@ export interface ToolSchemaCache {
     summary: string;
     description?: string;
     tags?: ToolTag[];
+    operation?: ToolSchema['operation'];
     classification?: ToolClassification;
     guard?: { payloadTargets?: PayloadTargetSpec[] };
     input: JSONSchema;
@@ -46,7 +47,9 @@ export interface EndpointSchemaCache {
     summary: string;
     description?: string;
     payload: JSONSchema;
-    classification: AuthoredEndpointClassification;
+    operation?: EndpointSchema['operation'];
+    globalRead?: boolean;
+    classification?: AuthoredEndpointClassification;
     minKernelVersion?: string;
     guard?: {
         payloadTargets?: PayloadTargetSpec[];
@@ -80,6 +83,7 @@ export function extractToolCacheData(tool: ToolSchema): ToolSchemaCache {
         summary: tool.summary,
         ...(tool.description ? { description: tool.description } : {}),
         ...(tool.tags ? { tags: [...tool.tags] } : {}),
+        ...(tool.operation ? { operation: tool.operation } : {}),
         ...(tool.classification ? { classification: tool.classification } : {}),
         ...(tool.guard?.payloadTargets ? { guard: { payloadTargets: tool.guard.payloadTargets } } : {}),
         input: tool.input,
@@ -96,7 +100,9 @@ export function extractEndpointCacheData(
         summary: schema.summary,
         ...(schema.description ? { description: schema.description } : {}),
         payload: schema.payload,
-        classification: schema.classification,
+        ...(schema.operation ? { operation: schema.operation } : {}),
+        ...(schema.globalRead ? { globalRead: schema.globalRead } : {}),
+        ...(schema.classification ? { classification: schema.classification } : {}),
         ...(schema.minKernelVersion
             ? { minKernelVersion: schema.minKernelVersion }
             : {}),
@@ -248,7 +254,9 @@ export function buildEndpointSchemaFromCache(
         summary: cache.summary,
         ...(cache.description ? { description: cache.description } : {}),
         payload: cache.payload,
-        classification: cache.classification,
+        ...(cache.operation ? { operation: cache.operation } : {}),
+        ...(cache.globalRead ? { globalRead: cache.globalRead } : {}),
+        ...(cache.classification ? { classification: cache.classification } : {}),
         ...(cache.minKernelVersion
             ? { minKernelVersion: cache.minKernelVersion }
             : {}),

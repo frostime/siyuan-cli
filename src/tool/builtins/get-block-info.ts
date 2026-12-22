@@ -221,7 +221,8 @@ function formatOutgoingRefs(rows: OutgoingRefRow[]): string[] {
 export const tool: ToolSchema = {
     id: 'get-block-info',
     summary: 'Get metadata for blocks; document output includes TOC, child count, and outgoing refs',
-    tags: ['read'],
+    tags: ['read'],    operation: 'read',
+
     classification: { action: 'read', domain: 'content' },
     input: {
         type: 'object',

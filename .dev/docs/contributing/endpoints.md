@@ -1,7 +1,7 @@
 ---
 name: contributing-endpoints
 summary: Workflow for adding documented and private SiYuan Kernel endpoints.
-updated: 2026-08-10
+updated: 2026-12-22
 scope:
   - /src/api/endpoints/**
   - /src/api/registry.ts
@@ -26,17 +26,14 @@ The authoritative endpoint contract is [EndpointSchema](../endpoint-schema.md). 
 2. **Create the schema** at `src/api/endpoints/<group>/<name>.ts`.
    - Define the JSON Schema with `additionalProperties: false`.
    - Add ID patterns and enums when the Kernel contract supports them.
-3. **Classify the endpoint** using the current authored model:
+3. **Declare the operation** (Config Schema v2):
 
    ```ts
-   classification: {
-       action: 'read' | 'write' | 'invoke',
-       domain: 'meta' | 'content' | 'config' | 'storage' | 'runtime' | 'network' | 'ui',
-       cardinality?: 'single' | 'batch' | 'global'
-   }
+   operation: 'read' | 'add' | 'edit' | 'delete',
+   globalRead?: true, // required when the endpoint returns global multi-notebook lists
    ```
 
-   Use [EndpointSchema §2](../endpoint-schema.md#2-classification-is-authored-endpoint-metadata) for field semantics and severity derivation. Do not copy a sibling classification without checking the endpoint's actual effect.
+   `classification` (`action`, `domain`, `concerns`, `cardinality`, `severity`) is now optional metadata for legacy compatibility and display; permission evaluation uses `operation` directly (and falls back to `edit` for legacy `write` extensions without `operation`). Do not copy a sibling label without checking the endpoint's actual effect.
 4. **Declare permission guards**.
    - Payload IDs, notebooks, and paths belong in `guard.payloadTargets`.
    - Global reads that return lists require `guard.response` or `guard.filterResponse`.

@@ -16,7 +16,8 @@ export const schema: EndpointSchema<string[]> = {
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: { action: 'read', domain: 'content', cardinality: 'batch' },
     guard: {
         payloadTargets: [{ path: 'id', kind: 'id', access: 'read' }]

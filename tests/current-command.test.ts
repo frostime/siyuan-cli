@@ -208,7 +208,7 @@ test('bind fails on project-file disagreement without creating pending state', (
     addWorkspace('home');
     writeFileSync(
         join(workDir, '.siyuan-cli.yaml'),
-        'schemaVersion: 1\nworkspace: home\n'
+        'schemaVersion: 2\nworkspace: home\n'
     );
 
     const conflict = runCli(['current', 'bind', 'dev']);
@@ -233,7 +233,7 @@ test('confirm rechecks the project file and fails if it changed after bind', () 
     // different workspace: confirm must exit with a configuration error.
     writeFileSync(
         join(workDir, '.siyuan-cli.yaml'),
-        'schemaVersion: 1\nworkspace: home\n'
+        'schemaVersion: 2\nworkspace: home\n'
     );
     const confirm = runCli(['current', 'confirm', bind.nonce]);
     assert.equal(confirm.status, 2, confirm.stdout);

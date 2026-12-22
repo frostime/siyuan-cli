@@ -1,7 +1,7 @@
 ---
 name: contributing-tools
 summary: Workflow and design rules for adding multi-step siyuan-cli workflow tools.
-updated: 2026-08-10
+updated: 2026-12-22
 scope:
   - /src/tool/**
   - /src/api/guard.ts
@@ -20,7 +20,7 @@ The current implementation is a useful reference: `src/tool/builtins/search-back
 2. **Define the input schema** in a new `ToolSchema` under `src/tool/builtins/`.
    - Pin ID patterns and other constrained values.
    - Add `cli.primary` only for the obvious positional field.
-   - Declare `classification`; built-in tools need the current `{ action, domain }` model.
+   - Declare `operation: 'read' | 'add' | 'edit' | 'delete'` (`classification` is optional legacy/display metadata in v2).
 3. **Declare the tool-level resource guard** when the input names a protected ID, notebook, or path. Use `guard.payloadTargets` for direct fields and an explicit `ctx.permission.checkContentRef()` for embedded or polymorphic references.
 4. **Implement `run()`**.
    - Use `ctx.callEndpoint()` for calls visible to the user's operation; this preserves payload validation, permission, approval, dry-run, and debug behavior.

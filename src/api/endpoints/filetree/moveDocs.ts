@@ -20,7 +20,8 @@ export const schema: EndpointSchema = {
             },
             toPath: { type: 'string', description: 'Target path' }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'content',

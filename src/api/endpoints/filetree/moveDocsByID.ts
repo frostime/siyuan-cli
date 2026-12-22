@@ -19,7 +19,8 @@ export const schema: EndpointSchema = {
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
             }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'content',

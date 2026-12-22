@@ -272,7 +272,7 @@ When multiple projects talk to different SiYuan instances, a global default caus
 
 ```yaml
 # .siyuan-cli.yaml — safe to commit (the CLI hard-errors if you put tokens or URLs here)
-schemaVersion: 1
+schemaVersion: 2
 workspace: prod   # must exist in the global config
 ```
 
@@ -292,37 +292,50 @@ Use `siyuan-cli current which` at any time to inspect how the current directory 
 
 Letting an agent freely operate on your personal notes is risky. SiYuan's kernel API includes endpoints that delete documents, close notebooks, or even shut down the kernel. The CLI enforces access control at two levels: **request interception** before requests reach the kernel, and **response filtering** that strips restricted items from query results.
 
-### Permission rules
+### Policy configuration (`schemaVersion: 2`)
 
-Rules are declared per workspace (or per project in `.siyuan-cli.yaml`) and evaluated top-to-bottom — first match wins:
+Global `defaults`, per-workspace entries under `workspaces.<name>`, and project `.siyuan-cli.yaml`'s `patch` share the exact same flat policy keys, ordered from broadest (lowest precedence) to most specific (highest precedence):
 
-```yaml
-permission:
-  default: allow
-  rules:
-    # Hard-block kernel shutdown
-    - endpoint: "system.exit"
-      effect: deny
-
-    # Destructive system operations require human approval
-    - endpoint: "system.*"
-      effect: approval
-
-    # Deny all access to a private notebook
-    - notebook: "20220305173526-4yjl33h"
-      effect: deny
-
-    # Block writes to a specific document subtree
-    - path: "/20260107143325-zbrtqup/**"
-      action: write
-      effect: deny
-
-    # Block a specific document by id (equivalent to path: "**/20260107143325-zbrtqup.sy")
-    - root_id: "20260107143325-zbrtqup"
-      effect: deny
+```text
+baseActions  <  builtin-default  <  readonly  <  deny  <  overrides
 ```
 
-Rules match on `endpoint`/`tool`/`action` (evaluated immediately from the request) and on `notebook`/`path` (resolved from block ids in the payload). Three effects: **deny** (hard block, exit code 5), **allow** (pass through), **approval** (pause for human sign-off).
+```yaml
+schemaVersion: 2
+current: home
+
+defaults:
+  baseActions:
+    read: allow
+    add: allow
+    edit: allow
+    delete: confirm
+  readonly:
+    notebooks: []
+    docs: []               # auto-includes descendants
+    paths: []              # workspace-relative globs, e.g. data/assets/**
+  deny:
+    notebooks: ["20220305173526-4yjl33h"]
+    docs: ["20260107143325-zbrtqup"]
+    paths: ["conf/**"]
+    endpoints: []
+  overrides: []
+    # - when: { endpoint: "system.getConf" }
+    #   effect: allow
+  allowRawApi: []          # standalone allowlist for `siyuan-cli api raw`
+  approval:
+    mode: broker           # broker | exit | off
+    allowBypass: true      # whether --yes skips confirmation
+```
+
+Eight high-impact / sensitive endpoints (such as `system.exit`, `system.getConf`, `block.transferBlockRef`, and non-readonly `query.sql`) are protected by a centralized `builtin-default` module instead of boilerplate YAML rules. Run `siyuan-cli config explain` to inspect every active rule, source, and project-level `[relaxed]` override.
+
+Existing `schemaVersion: 1` configs continue to work via in-memory compatibility migration; upgrade on disk with:
+
+```bash
+siyuan-cli config migrate --dry-run
+siyuan-cli config migrate   # backs up *.v1.bak and validates v2 output
+```
 
 ### What it looks like in practice
 

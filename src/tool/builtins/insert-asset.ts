@@ -89,7 +89,8 @@ export const tool: ToolSchema = {
     id: 'insert-asset',
     summary: 'Upload a local file to assets and insert it after a block',
     description: 'Embeds supported images, audio and video by default; other files become links. The kernel deduplicates identical uploads.',
-    tags: ['write'],
+    tags: ['write'],    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'storage',
@@ -182,11 +183,15 @@ export const tool: ToolSchema = {
         // Permission: the anchor block is both read (lookup) and write (insert) target.
         await ctx.permission.checkContentRef(
             { kind: 'id', value: afterBlockId, access: 'read' },
-            { tool: 'insert-asset' }
+            { tool: 'insert-asset' },
+            'read',
+            'read'
         );
         await ctx.permission.checkContentRef(
             { kind: 'id', value: afterBlockId, access: 'write' },
-            { tool: 'insert-asset' }
+            { tool: 'insert-asset' },
+            'write',
+            'add'
         );
 
         // Resolve the anchor block.

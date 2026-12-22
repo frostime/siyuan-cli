@@ -17,7 +17,8 @@ export const schema: EndpointSchema = {
             path: { type: 'string', description: 'Target SiYuan path' },
             markdown: { type: 'string', description: 'Markdown content' }
         }
-    },
+    },    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'content',

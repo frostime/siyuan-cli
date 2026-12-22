@@ -24,7 +24,8 @@ export const schema: EndpointSchema<GetBlockKramdownsData> = {
                 description: 'Kramdown export mode'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

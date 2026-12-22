@@ -63,7 +63,8 @@ export const tool: ToolSchema = {
     id: 'locate-block',
     summary: 'Find blocks by LIKE pattern with breadcrumb and sibling context',
     description: 'Searches Markdown by default, including formatting syntax. A block ID scopes the search to its entire document, not its subtree.',
-    tags: ['read'],
+    tags: ['read'],    operation: 'read',
+
     classification: { action: 'read', domain: 'content' },
     guard: {
         payloadTargets: [

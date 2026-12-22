@@ -130,52 +130,18 @@ const addCommand = defineCommand({
                 );
             }
 
-            const recommendedPermission: WorkspaceEntry['permission'] = {
-                default: 'allow',
-                rules: [
-                    {
-                        action: 'write',
-                        effect: 'approval',
-                        note: 'Confirm write operations'
-                    },
-                    {
-                        action: 'invoke',
-                        effect: 'approval',
-                        note: 'Confirm invoke operations'
-                    }
-                ]
-            };
+            const tokenValue =
+                args.token ? args.token
+                : args['token-env'] ? `@env:${args['token-env']}`
+                : args['token-file'] ? `@file:${args['token-file']}`
+                : args['token-command'] ? `@cmd:${args['token-command']}`
+                : undefined;
 
             const entry: WorkspaceEntry = {
                 ...(args['workspace-dir']
                     ? { workspaceDir: args['workspace-dir'] }
                     : { baseUrl: args.url }),
-                ...(args.token ? { token: args.token } : {}),
-                ...(args['token-env']
-                    ? {
-                          tokenSource: {
-                              type: 'env' as const,
-                              value: args['token-env']
-                          }
-                      }
-                    : {}),
-                ...(args['token-file']
-                    ? {
-                          tokenSource: {
-                              type: 'file' as const,
-                              value: args['token-file']
-                          }
-                      }
-                    : {}),
-                ...(args['token-command']
-                    ? {
-                          tokenSource: {
-                              type: 'command' as const,
-                              value: args['token-command']
-                          }
-                      }
-                    : {}),
-                permission: recommendedPermission
+                ...(tokenValue ? { token: tokenValue } : {})
             };
 
             // Verify connectivity unless skipped
@@ -223,13 +189,10 @@ const addCommand = defineCommand({
                 ...(args['workspace-dir']
                     ? { workspaceDir: args['workspace-dir'] }
                     : {}),
-                hasToken: !!args.token || !!entry.tokenSource,
-                tokenSource: entry.tokenSource ?? null,
+                hasToken: Boolean(entry.token),
                 isCurrent: config.current === args.name,
-                permission: {
-                    default: recommendedPermission.default,
-                    rules: recommendedPermission.rules,
-                    hint: 'Recommended approval rules were installed. Edit config.yaml to relax or tighten them.',
+                policy: {
+                    hint: 'Uses v2 defaults (read/add/edit=allow, delete=confirm; builtin-default guards active). Run \`siyuan-cli config explain\` to inspect.',
                     configPath: getConfigPath()
                 }
             });

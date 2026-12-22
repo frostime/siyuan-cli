@@ -117,7 +117,7 @@ test('schema without classification fails loud', () => {
             summary: 'Version',
             payload: { type: 'object', properties: {} }
         });
-    }, /must declare classification/);
+    }, /must declare (operation or )?classification/);
 });
 
 test('response.itemsAt must be terminal-filter compatible', () => {

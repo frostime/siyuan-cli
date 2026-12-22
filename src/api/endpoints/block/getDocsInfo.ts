@@ -27,7 +27,8 @@ export const schema: EndpointSchema<DocInfo[]> = {
                 description: 'Include database/attribute-view metadata'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

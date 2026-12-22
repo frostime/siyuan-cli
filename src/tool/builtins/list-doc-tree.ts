@@ -92,7 +92,8 @@ function render(nodes: Node[], prefix = '', isRoot = true): string[] {
 export const tool: ToolSchema = {
     id: 'list-doc-tree',
     summary: 'List the document tree under a notebook or document',
-    tags: ['read', 'aggregate'],
+    tags: ['read', 'aggregate'],    operation: 'read',
+
     classification: { action: 'read', domain: 'content' },
     input: {
         type: 'object',

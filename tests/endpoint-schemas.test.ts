@@ -354,7 +354,8 @@ test('file.putFile uses workspace.write and dry-run runs guard before preview', 
         dryRun: true,
         endpoint: '/api/file/putFile',
         payload: { path: '/allowed/file.txt', file: 'abc' },
-        wouldRequestApproval: false
+        wouldRequestApproval: false,
+        decisionSource: 'default'
     });
     assert.equal(uploadCalls, 0);
 });
@@ -420,7 +421,9 @@ test('network.forwardProxy leaves kernel defaults unset and respects approval ru
         dryRun: true,
         endpoint: '/api/network/forwardProxy',
         payload: { url },
-        wouldRequestApproval: true
+        wouldRequestApproval: true,
+        decisionSource: 'overrides',
+        decisionRuleId: 'rule #0'
     });
     await assert.rejects(
         () => executeEndpoint({ entry, payload, client, engine, config }),

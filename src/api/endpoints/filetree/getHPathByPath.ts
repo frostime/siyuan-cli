@@ -15,7 +15,8 @@ export const schema: EndpointSchema = {
             },
             path: { type: 'string', description: 'Document path' }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

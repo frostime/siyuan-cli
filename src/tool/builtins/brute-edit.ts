@@ -6,7 +6,8 @@ export const tool: ToolSchema = {
     summary:
         'Replace text or overwrite a document, regenerating child block IDs',
     description: 'Rejects rewrites if child blocks have custom attributes, bookmarks, names, aliases, memos, styles or inbound references. Each replacement must match the original text exactly once without overlapping another match.',
-    tags: ['write'],
+    tags: ['write'],    operation: 'edit',
+
     classification: { action: 'write', domain: 'content', severity: 'high' },
     guard: {
         payloadTargets: [

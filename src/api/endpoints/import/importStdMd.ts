@@ -41,7 +41,8 @@ export const schema: EndpointSchema = {
                 description: 'SiYuan internal path (e.g. /20251111144823-0lhpmav.sy). Use "/" for root.'
             }
         }
-    },
+    },    operation: 'add',
+
 
     classification: {
         action: 'write',

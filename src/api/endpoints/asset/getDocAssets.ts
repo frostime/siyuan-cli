@@ -21,7 +21,8 @@ export const schema: EndpointSchema<string[] | null> = {
                     'Keep the query string on each asset path; `?box=<notebook-id>` identifies encrypted notebooks'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',

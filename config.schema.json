@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/frostime/siyuan-cli/config.schema.json",
+  "title": "siyuan-cli configuration (schemaVersion 2)",
+  "type": "object",
+  "required": ["schemaVersion"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 2 },
+    "current": { "type": "string", "description": "Global default workspace name (global config only)." },
+    "defaults": { "$ref": "#/$defs/policy" },
+    "workspaces": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/workspace" }
+    },
+    "workspace": { "type": "string", "description": "Pinned workspace name (project .siyuan-cli.yaml only)." },
+    "patch": { "$ref": "#/$defs/policy", "description": "Project-level policy overrides (project .siyuan-cli.yaml only)." }
+  },
+  "$defs": {
+    "policyEffect": {
+      "type": "string",
+      "enum": ["allow", "confirm", "deny"]
+    },
+    "operationKind": {
+      "type": "string",
+      "enum": ["read", "add", "edit", "delete"]
+    },
+    "baseActions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "read": { "$ref": "#/$defs/policyEffect" },
+        "add": { "$ref": "#/$defs/policyEffect" },
+        "edit": { "$ref": "#/$defs/policyEffect" },
+        "delete": { "$ref": "#/$defs/policyEffect" }
+      }
+    },
+    "readonlyScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "notebooks": { "type": "array", "items": { "type": "string" } },
+        "docs": { "type": "array", "items": { "type": "string" } },
+        "paths": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "denyScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "notebooks": { "type": "array", "items": { "type": "string" } },
+        "docs": { "type": "array", "items": { "type": "string" } },
+        "paths": { "type": "array", "items": { "type": "string" } },
+        "endpoints": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "overrideRule": {
+      "type": "object",
+      "required": ["when", "effect"],
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "endpoint": { "type": "string" },
+            "tool": { "type": "string" },
+            "operation": { "$ref": "#/$defs/operationKind" },
+            "notebook": { "type": "string" },
+            "doc": { "type": "string" },
+            "path": { "type": "string" },
+            "workspacePath": { "type": "string" },
+            "sqlWrite": { "type": "boolean" }
+          }
+        },
+        "effect": { "$ref": "#/$defs/policyEffect" },
+        "note": { "type": "string" }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["broker", "exit", "off"] },
+        "allowBypass": { "type": "boolean" },
+        "timeout": { "type": "integer", "minimum": 1 },
+        "autoOpen": { "type": "boolean" },
+        "openDebounceMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "baseActions": { "$ref": "#/$defs/baseActions" },
+        "readonly": { "$ref": "#/$defs/readonlyScope" },
+        "deny": { "$ref": "#/$defs/denyScope" },
+        "overrides": { "type": "array", "items": { "$ref": "#/$defs/overrideRule" } },
+        "allowRawApi": { "type": "array", "items": { "type": "string" } },
+        "approval": { "$ref": "#/$defs/approval" }
+      }
+    },
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": { "type": "string" },
+        "workspaceDir": { "type": "string" },
+        "token": { "type": "string", "description": "Literal token or @env:VAR / @file:PATH / @cmd:CMD." },
+        "baseActions": { "$ref": "#/$defs/baseActions" },
+        "readonly": { "$ref": "#/$defs/readonlyScope" },
+        "deny": { "$ref": "#/$defs/denyScope" },
+        "overrides": { "type": "array", "items": { "$ref": "#/$defs/overrideRule" } },
+        "allowRawApi": { "type": "array", "items": { "type": "string" } },
+        "approval": { "$ref": "#/$defs/approval" }
+      }
+    }
+  }
+}
