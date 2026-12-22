@@ -147,7 +147,7 @@ siyuan-cli tool update-block --blocks @file:./updates.json --yes
 echo "SELECT id FROM blocks WHERE type='d' LIMIT 3" | siyuan-cli api query.sql @stdin
 
 # Read token from environment at runtime
-siyuan-cli workspace add ci --url http://ci-host:6806 --token @env:SIYUAN_TOKEN
+siyuan-cli workspace add ci --url http://ci-host:6806 --token-env SIYUAN_TOKEN
 ```
 
 For agents, `@file:` is especially valuable — the agent can write content to a temporary file first, then pass it to the CLI, avoiding shell escaping issues entirely. Agent guidance recommends using the system temp directory and cleaning temporary files afterwards.
@@ -394,9 +394,9 @@ siyuan-cli approval approve <id>     # approve from terminal
 siyuan-cli approval reject <id>      # reject from terminal
 ```
 
-Independent of user-configured rules, endpoints classified as `destructive` or `critical` risk — batch deletes, system-level writes, runtime invocations — **automatically require approval even if your rules say `allow`**. This is a built-in safety net that cannot be bypassed by permission rules alone; only `--yes` (or `behavior.allowYes: false` to disable `--yes` entirely) controls it.
+In addition to your configured policy, eight sensitive or high-impact endpoints (such as `system.exit`, `system.getConf`, `block.transferBlockRef`, and non-readonly `query.sql`) are enforced by the centralized `builtin-default` module unless explicitly overridden in `overrides`. `--yes` bypasses confirmation only when `approval.allowBypass` is `true` (the default).
 
-Use `siyuan-cli current which` to confirm the resolved workspace and source, inspect the applicable `permission` blocks in `config.yaml` or `.siyuan-cli.yaml`, or use `--dry-run` on any command to preview whether it would be blocked or gated. For the complete rule reference: `siyuan-cli skill read cli-usage/permission.md`.
+Use `siyuan-cli current which` to confirm the resolved workspace and source, run `siyuan-cli config explain` to inspect effective policy and active `builtin-default` rules, or use `--dry-run` on any command to preview whether it would be blocked or gated. For the complete rule reference: `siyuan-cli skill read cli-usage/permission.md`.
 
 ---
 

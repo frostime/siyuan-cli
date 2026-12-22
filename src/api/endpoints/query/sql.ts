@@ -53,9 +53,34 @@ For text matches with context or backlinks, try tool locate-block or tool search
         ]
     },
     guard: {
-        response: {
-            itemsAt: '[*]',
-            fieldMap: { id: 'id', path: 'path', notebook: 'box' }
+        filterResponse: async (response, engine, context) => {
+            // SiYuan v3.8.0 native SQL modes can return success with data: null.
+            if (response === null || response === undefined) return [];
+            if (!Array.isArray(response)) return response;
+            const { kept, removed, reasons } = await engine.filterItems(
+                response,
+                (item) => {
+                    const row = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+                    return {
+                        id: typeof row['id'] === 'string' ? row['id'] : undefined,
+                        path: typeof row['path'] === 'string' ? row['path'] : undefined,
+                        notebook: typeof row['box'] === 'string' ? row['box'] : undefined
+                    };
+                },
+                context?.caller,
+                'read'
+            );
+            if (removed > 0) {
+                const summary = Object.entries(reasons)
+                    .map(([r, n]) => `${n}x: ${r}`)
+                    .join('; ');
+                context?.emitWarning?.({
+                    warning: 'CONTENT_FILTERED',
+                    removed,
+                    reasons: summary
+                });
+            }
+            return kept;
         }
     },
     format: ({ responseData }) => {

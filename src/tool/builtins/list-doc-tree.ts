@@ -163,15 +163,31 @@ export const tool: ToolSchema = {
                 stmt: `SELECT ${columns} FROM blocks WHERE type='d' AND box = '${escapeSqliteLiteral(entry)}' ORDER BY path ASC LIMIT -1`
             }, { bypassPermission: true });
         }
-        const tree = buildTree(rows, rootKey, depth ?? 2, includeMeta);
+        const filtered = await ctx.permission.filterItems(
+            rows,
+            (row) => ({ id: row.id, notebook: row.box, path: row.path }),
+            { tool: 'list-doc-tree' },
+            'read'
+        );
+        const visibleRows = filtered.kept;
+        const warnings: string[] = [];
+        if (filtered.removed > 0) {
+            const summary = Object.entries(filtered.reasons)
+                .map(([reason, count]) => `${count}x: ${reason}`)
+                .join('; ');
+            warnings.push(`CONTENT_FILTERED: removed ${filtered.removed} restricted document(s) (${summary})`);
+        }
+        const tree = buildTree(visibleRows, rootKey, depth ?? 2, includeMeta);
         const content = `# Document tree: ${rootTitle}\n\n` + render(tree).join('\n');
         return {
             content,
             details: {
                 root: { id: entry, path: rootPath, title: rootTitle },
                 tree,
-                stats: { nodeCount: rows.length }
-            }
+                stats: { nodeCount: visibleRows.length }
+            },
+            ...(warnings.length ? { warnings } : {}),
+            ...(filtered.removed > 0 ? { meta: { filteredCount: filtered.removed } } : {})
         };
     }
 };

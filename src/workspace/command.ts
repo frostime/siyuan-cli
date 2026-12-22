@@ -153,6 +153,7 @@ const addCommand = defineCommand({
                 };
                 const resolved = resolveWorkspace(verifyConfig, {
                     workspace: args.name,
+                    skipAuthFile: true,
                     ...(args.token ? { token: args.token } : {})
                 });
                 const materialized = await materializeWorkspace(resolved);
@@ -186,6 +187,9 @@ const addCommand = defineCommand({
             let authFile: string | undefined;
             if (args.token) {
                 authFile = saveAuthToken(args.name, args.token, config.loadedFromPath);
+            } else if (args.force) {
+                // Remove any stale token left over from the replaced workspace.
+                removeAuthToken(args.name, config.loadedFromPath);
             }
 
             out({

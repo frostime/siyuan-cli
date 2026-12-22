@@ -301,6 +301,7 @@ export function convertRawV1ConfigToV2(
     const report: MigrationReportEntry[] = [];
     const rawDefaults = parsed['defaults'] as { permission?: PermissionConfig; behavior?: BehaviorConfig } | undefined;
     const defaultsMig = migrateV1PolicyToV2(rawDefaults?.permission, rawDefaults?.behavior, 'defaults', false);
+    const defaultsHasOverrides = Boolean(defaultsMig.policy.overrides?.length);
     report.push(...defaultsMig.report);
 
     const workspaces: Record<string, WorkspaceEntry> = {};
@@ -309,7 +310,8 @@ export function convertRawV1ConfigToV2(
         if (!ws || typeof ws !== 'object') continue;
         const perm = ws['permission'] as PermissionConfig | undefined;
         const beh = ws['behavior'] as BehaviorConfig | undefined;
-        const wsMig = migrateV1PolicyToV2(perm, beh, `workspaces.${name}`, false);
+        // If defaults produced overrides, do not fold workspace rules into lower-precedence layers.
+        const wsMig = migrateV1PolicyToV2(perm, beh, `workspaces.${name}`, false, defaultsHasOverrides);
         report.push(...wsMig.report);
         const tokenSource = ws['tokenSource'] as TokenSource | undefined;
         const literalToken = typeof ws['token'] === 'string' ? ws['token'] : undefined;
@@ -318,7 +320,7 @@ export function convertRawV1ConfigToV2(
             report.push({
                 kind: 'folded',
                 scope: `workspaces.${name}`,
-                message: `tokenSource (${tokenSource.type}) -> token: "${token}"`
+                message: `tokenSource (${tokenSource.type}) -> token (${tokenSource.type === 'command' ? '@cmd:<REDACTED>' : tokenSource.type})`
             });
         }
         workspaces[name] = {
@@ -464,6 +466,24 @@ export function loadConfig(configPath?: string): AppConfig {
 export function saveConfig(config: AppConfig, configPath?: string): void {
     const path = configPath ?? getConfigPath();
     migrateLegacyWindowsConfig(path);
+    // Refuse to silently rewrite a v1 config file as v2 without a .v1.bak backup.
+    if (existsSync(path)) {
+        let diskSchemaVersion: unknown;
+        try {
+            const existing = parse(readFileSync(path, 'utf-8')) as Record<string, unknown> | null;
+            diskSchemaVersion = existing?.['schemaVersion'];
+        } catch {
+            diskSchemaVersion = undefined;
+        }
+        if (diskSchemaVersion === LEGACY_SCHEMA_VERSION) {
+            throw new CliError(
+                ExitCode.CONFIG,
+                'CONFIG_MIGRATION_REQUIRED',
+                `Refusing to overwrite schemaVersion 1 config at ${path} with schemaVersion 2 without a backup.`,
+                'Run `siyuan-cli config migrate --global` first (creates a .v1.bak backup), then retry.'
+            );
+        }
+    }
     const dir = dirname(path);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path, renderConfigYaml(config), 'utf-8');

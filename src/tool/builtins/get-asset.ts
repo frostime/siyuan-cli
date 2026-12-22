@@ -44,7 +44,7 @@ export function assetWorkspacePath(workspaceDir: string, absoluteAssetPath: stri
 export const tool: ToolSchema = {
     id: 'get-asset',
     summary: 'Download a workspace asset to a local file',
-    description: 'Resolves global, notebook and document-local assets through the kernel. Text prints to stdout by default. Resolution can hydrate cloud placeholders, including during dry-run; dry-run skips the final file transfer. Encrypted notebook assets are not accessible through this tool.',
+    description: 'Resolves global, notebook and document-local assets through the kernel. Text prints to stdout by default. Plain assets/... paths read data/assets/... directly; ?box= and non-global asset paths require system.getWorkspaceInfo on a writable kernel. Resolution can hydrate cloud placeholders, including during dry-run; dry-run skips the final file transfer. Encrypted notebook assets are not accessible through this tool.',
     tags: ['read'],    operation: 'read',
 
     classification: {
@@ -110,10 +110,33 @@ export const tool: ToolSchema = {
             assertOutFileWritable(outFile, ctx.args.yes === true);
         }
 
-        const absolutePath = await ctx.callEndpoint<string>('asset.resolveAssetPath', { path: assetPath });
-        const workspaceDir = ctx.workspaceDir ?? (await ctx.callEndpoint<{ workspaceDir: string }>('system.getWorkspaceInfo', {})).workspaceDir;
-        const kernelPath = assetWorkspacePath(workspaceDir, absolutePath);
-        const result = await ctx.callEndpoint('file.getFile', { path: kernelPath });
+        let kernelPath: string;
+        let result: unknown;
+        if (!assetPath.includes('?')) {
+            const directPath = `data/${assetPath}`;
+            try {
+                result = await ctx.callEndpoint('file.getFile', { path: directPath });
+                kernelPath = directPath;
+            } catch (error) {
+                const isFileNotFound =
+                    isRecord(error) &&
+                    error['errorType'] === 'KERNEL_ERROR' &&
+                    ((isRecord(error['details']) && error['details']['kernelCode'] === 404) ||
+                        /no such file|not found|does not exist/i.test(
+                            typeof error['message'] === 'string' ? error['message'] : ''
+                        ));
+                if (!isFileNotFound) throw error;
+                const absolutePath = await ctx.callEndpoint<string>('asset.resolveAssetPath', { path: assetPath });
+                const workspaceDir = ctx.workspaceDir ?? (await ctx.callEndpoint<{ workspaceDir: string }>('system.getWorkspaceInfo', {})).workspaceDir;
+                kernelPath = assetWorkspacePath(workspaceDir, absolutePath);
+                result = await ctx.callEndpoint('file.getFile', { path: kernelPath });
+            }
+        } else {
+            const absolutePath = await ctx.callEndpoint<string>('asset.resolveAssetPath', { path: assetPath });
+            const workspaceDir = ctx.workspaceDir ?? (await ctx.callEndpoint<{ workspaceDir: string }>('system.getWorkspaceInfo', {})).workspaceDir;
+            kernelPath = assetWorkspacePath(workspaceDir, absolutePath);
+            result = await ctx.callEndpoint('file.getFile', { path: kernelPath });
+        }
 
         if (isRecord(result) && result['dryRun'] === true) {
             return {

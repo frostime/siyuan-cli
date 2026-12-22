@@ -124,7 +124,8 @@ export function migrateV1PolicyToV2(
     permission: PermissionConfig | undefined,
     behavior: BehaviorConfig | undefined,
     scope: string,
-    isProject: boolean
+    isProject: boolean,
+    forcePreserveAsOverrides = false
 ): { policy: PolicyConfig; report: MigrationReportEntry[] } {
     const report: MigrationReportEntry[] = [];
     const baseActions: BaseActions = {};
@@ -230,27 +231,58 @@ export function migrateV1PolicyToV2(
 
         // Recognize the v1 `workspace add` default template without silently relaxing it.
         if (isPureDefaultTemplate(rules)) {
-            baseActions.add = 'confirm';
-            baseActions.edit = 'confirm';
-            baseActions.delete = 'confirm';
-            report.push({
-                kind: 'semantic-note',
-                scope,
-                message:
-                    'Recognized v1 default [action: write/invoke -> approval] template. Preserved safely as baseActions { add/edit/delete: confirm }; you may relax to { add: allow, edit: allow, delete: confirm }.'
-            });
+            if (forcePreserveAsOverrides || isProject) {
+                // Keep above lower-layer overrides (e.g. defaults.overrides: allow)
+                // without turning `action: invoke` into an overly broad wildcard on reads.
+                for (const op of ['add', 'edit', 'delete'] as const) {
+                    overrides.push({ when: { operation: op }, effect: 'confirm' });
+                }
+                report.push({
+                    kind: 'semantic-note',
+                    scope,
+                    message:
+                        'Recognized v1 default [action: write/invoke -> approval] template. Preserved as overrides for add/edit/delete -> confirm so it stays above lower-layer overrides; invoke items are covered by builtin-default.'
+                });
+            } else {
+                baseActions.add = 'confirm';
+                baseActions.edit = 'confirm';
+                baseActions.delete = 'confirm';
+                report.push({
+                    kind: 'semantic-note',
+                    scope,
+                    message:
+                        'Recognized v1 default [action: write/invoke -> approval] template. Preserved safely as baseActions { add/edit/delete: confirm }; you may relax to { add: allow, edit: allow, delete: confirm }.'
+                });
+            }
         } else {
-            // Track root_id + "/<id>/**" pairs to fold cleanly into docs lists.
+            // Only fold rules into lower-precedence `deny`/`readonly`/`baseActions` when
+            // no rule in this list can conflict via v1 first-match-wins ordering.
+            // If any rule is `allow` or `confirm` (or mixes caller/resource conditions),
+            // preserve ALL rules in reversed order inside `overrides` so v2's
+            // last-match-wins reproduces v1's exact first-match-wins verdict.
+            const hasAllowRule = rules.some((r) => mapV1Effect(r.effect) === 'allow');
+            const hasConfirmRule = rules.some((r) => mapV1Effect(r.effect) === 'confirm');
+            const canFoldSafely =
+                !forcePreserveAsOverrides &&
+                !isProject &&
+                !hasAllowRule &&
+                !hasConfirmRule;
+
+            // Track root_id + "/<id>/**" (or "**/<id>/**") pairs to fold cleanly into docs lists.
             const consumed = new Set<number>();
             const subtreeByDoc = new Map<string, number[]>();
-            rules.forEach((r, i) => {
-                const m = /^(?:\*\*\/|\/)(\d{14}-[0-9a-z]{7})\/\*\*$/.exec(r.path ?? '');
-                if (m && !r.root_id && !r.endpoint && !r.tool && !r.notebook) {
-                    const arr = subtreeByDoc.get(m[1]!) ?? [];
-                    arr.push(i);
-                    subtreeByDoc.set(m[1]!, arr);
-                }
-            });
+            if (canFoldSafely) {
+                rules.forEach((r, i) => {
+                    const m = /^(?:\*\*\/|\/)(\d{14}-[0-9a-z]{7})\/\*\*$/.exec(r.path ?? '');
+                    if (m && !r.root_id && !r.endpoint && !r.tool && !r.notebook) {
+                        const arr = subtreeByDoc.get(m[1]!) ?? [];
+                        arr.push(i);
+                        subtreeByDoc.set(m[1]!, arr);
+                    }
+                });
+            }
+
+            const preservedInV1Order: Array<{ rule: OverrideRule; note?: MigrationReportEntry }> = [];
 
             rules.forEach((r, i) => {
                 if (consumed.has(i)) return;
@@ -258,101 +290,104 @@ export function migrateV1PolicyToV2(
                 const hasCaller = Boolean(r.endpoint || r.tool);
                 const hasResource = Boolean(r.notebook || r.path || r.root_id);
 
-                // Paired root_id + "/<id>/**" with same action/effect -> fold into docs
-                if (r.root_id && !hasCaller && !r.notebook) {
-                    const pairs = subtreeByDoc.get(r.root_id) ?? [];
-                    for (const pi of pairs) {
-                        const pr = rules[pi]!;
-                        if (pr.action === r.action && mapV1Effect(pr.effect) === eff) {
-                            consumed.add(pi);
+                if (canFoldSafely) {
+                    // Paired root_id + "/<id>/**" with same action/effect -> fold into docs
+                    if (r.root_id && !hasCaller && !r.notebook) {
+                        const pairs = subtreeByDoc.get(r.root_id) ?? [];
+                        for (const pi of pairs) {
+                            const pr = rules[pi]!;
+                            if (pr.action === r.action && mapV1Effect(pr.effect) === eff) {
+                                consumed.add(pi);
+                            }
+                        }
+                        if (!r.action && eff === 'deny') {
+                            addUnique(deny.docs, r.root_id);
+                            report.push({
+                                kind: 'folded',
+                                scope,
+                                message: `root_id "${r.root_id}" (deny) -> deny.docs`
+                            });
+                            return;
+                        }
+                        if (r.action === 'write' && eff === 'deny') {
+                            addUnique(readonly.docs, r.root_id);
+                            report.push({
+                                kind: 'folded',
+                                scope,
+                                message: `root_id "${r.root_id}" (write deny) -> readonly.docs`
+                            });
+                            return;
                         }
                     }
-                    if (!r.action && eff === 'deny') {
-                        addUnique(deny.docs, r.root_id);
+
+                    // Pure notebook deny / write-deny
+                    if (r.notebook && !hasCaller && !r.path && !r.root_id) {
+                        if (!r.action && eff === 'deny') {
+                            addUnique(deny.notebooks, r.notebook);
+                            report.push({
+                                kind: 'folded',
+                                scope,
+                                message: `notebook "${r.notebook}" (deny) -> deny.notebooks`
+                            });
+                            return;
+                        }
+                        if (r.action === 'write' && eff === 'deny') {
+                            addUnique(readonly.notebooks, r.notebook);
+                            report.push({
+                                kind: 'folded',
+                                scope,
+                                message: `notebook "${r.notebook}" (write deny) -> readonly.notebooks`
+                            });
+                            return;
+                        }
+                    }
+
+                    // Pure endpoint deny
+                    if (r.endpoint && !r.tool && !r.action && !hasResource && eff === 'deny') {
+                        addUnique(deny.endpoints, r.endpoint);
                         report.push({
                             kind: 'folded',
                             scope,
-                            message: `root_id "${r.root_id}" (deny) -> deny.docs`
+                            message: `endpoint "${r.endpoint}" (deny) -> deny.endpoints`
                         });
                         return;
                     }
-                    if (r.action === 'write' && eff === 'deny') {
-                        addUnique(readonly.docs, r.root_id);
-                        report.push({
-                            kind: 'folded',
-                            scope,
-                            message: `root_id "${r.root_id}" (write deny) -> readonly.docs`
-                        });
-                        return;
+
+                    // Pure action rule -> fold into baseActions
+                    if (!hasCaller && !hasResource && r.action) {
+                        if (r.action === 'read') {
+                            baseActions.read = eff;
+                            report.push({
+                                kind: 'folded',
+                                scope,
+                                message: `action: read -> ${eff} folded into baseActions.read`
+                            });
+                            return;
+                        }
+                        if (r.action === 'write') {
+                            baseActions.add = eff;
+                            baseActions.edit = eff;
+                            baseActions.delete = eff;
+                            report.push({
+                                kind: 'folded',
+                                scope,
+                                message: `action: write -> ${eff} folded into baseActions.{add,edit,delete}`
+                            });
+                            return;
+                        }
+                        if (r.action === 'invoke') {
+                            report.push({
+                                kind: 'semantic-note',
+                                scope,
+                                message: `v1 rule action: invoke -> ${r.effect} is covered by builtin-default rules in v2; review via \`siyuan-cli config explain\`.`
+                            });
+                            return;
+                        }
                     }
                 }
 
-                // Pure notebook deny / write-deny
-                if (r.notebook && !hasCaller && !r.path && !r.root_id) {
-                    if (!r.action && eff === 'deny') {
-                        addUnique(deny.notebooks, r.notebook);
-                        report.push({
-                            kind: 'folded',
-                            scope,
-                            message: `notebook "${r.notebook}" (deny) -> deny.notebooks`
-                        });
-                        return;
-                    }
-                    if (r.action === 'write' && eff === 'deny') {
-                        addUnique(readonly.notebooks, r.notebook);
-                        report.push({
-                            kind: 'folded',
-                            scope,
-                            message: `notebook "${r.notebook}" (write deny) -> readonly.notebooks`
-                        });
-                        return;
-                    }
-                }
-
-                // Pure endpoint deny
-                if (r.endpoint && !r.tool && !r.action && !hasResource && eff === 'deny') {
-                    addUnique(deny.endpoints, r.endpoint);
-                    report.push({
-                        kind: 'folded',
-                        scope,
-                        message: `endpoint "${r.endpoint}" (deny) -> deny.endpoints`
-                    });
-                    return;
-                }
-
-                // Pure action rule -> fold into baseActions when no earlier overrides compete.
-                if (!hasCaller && !hasResource && r.action) {
-                    if (r.action === 'read') {
-                        baseActions.read = eff;
-                        report.push({
-                            kind: 'folded',
-                            scope,
-                            message: `action: read -> ${eff} folded into baseActions.read`
-                        });
-                        return;
-                    }
-                    if (r.action === 'write') {
-                        baseActions.add = eff;
-                        baseActions.edit = eff;
-                        baseActions.delete = eff;
-                        report.push({
-                            kind: 'folded',
-                            scope,
-                            message: `action: write -> ${eff} folded into baseActions.{add,edit,delete}`
-                        });
-                        return;
-                    }
-                    if (r.action === 'invoke') {
-                        report.push({
-                            kind: 'semantic-note',
-                            scope,
-                            message: `v1 rule action: invoke -> ${r.effect} is covered by builtin-default rules in v2; review via \`siyuan-cli config explain\`.`
-                        });
-                        return;
-                    }
-                }
-
-                // Fallback: preserve verbatim as an override rule.
+                // Fallback: preserve verbatim as an override rule (collected in v1 order,
+                // reversed below so v2 last-match-wins equals v1 first-match-wins).
                 const when: OverrideWhen = {};
                 if (r.endpoint) when.endpoint = r.endpoint;
                 if (r.tool) when.tool = r.tool;
@@ -365,12 +400,13 @@ export function migrateV1PolicyToV2(
                 if (r.action === 'read') {
                     when.operation = 'read';
                 } else if (r.action === 'write') {
-                    // Expand write into add/edit/delete overrides to stay lossless.
                     for (const op of ['add', 'edit', 'delete'] as const) {
-                        overrides.push({
-                            when: { ...when, operation: op },
-                            effect: eff,
-                            ...(r.note ? { note: r.note } : {})
+                        preservedInV1Order.push({
+                            rule: {
+                                when: { ...when, operation: op },
+                                effect: eff,
+                                ...(r.note ? { note: r.note } : {})
+                            }
                         });
                     }
                     report.push({
@@ -393,12 +429,28 @@ export function migrateV1PolicyToV2(
                         message: `rules[${i}] preserved in overrides`
                     });
                 }
-                overrides.push({
-                    when,
-                    effect: eff,
-                    ...(r.note ? { note: r.note } : {})
+                preservedInV1Order.push({
+                    rule: {
+                        when,
+                        effect: eff,
+                        ...(r.note ? { note: r.note } : {})
+                    }
                 });
             });
+
+            // Reverse so v2 last-match-wins preserves v1 first-match-wins precedence.
+            if (preservedInV1Order.length > 0) {
+                if (preservedInV1Order.length > 1) {
+                    report.push({
+                        kind: 'semantic-note',
+                        scope,
+                        message: `Reversed ${preservedInV1Order.length} override(s) so v2 last-match-wins matches v1 first-match-wins.`
+                    });
+                }
+                for (let i = preservedInV1Order.length - 1; i >= 0; i--) {
+                    overrides.push(preservedInV1Order[i]!.rule);
+                }
+            }
         }
     }
 

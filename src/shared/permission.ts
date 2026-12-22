@@ -686,7 +686,11 @@ export class PermissionEngine implements PermissionEngineLike {
             const decision = this.evaluateDecision(ctx);
             if (decision.effect === 'deny') {
                 removed++;
-                const reason = decision.ruleId ?? decision.reason;
+                // Strip specific doc/notebook IDs or path globs from filter summaries.
+                const rawReason = decision.ruleId ?? decision.reason;
+                const reason = /^(deny|readonly)\.(docs|notebooks|paths):/.test(rawReason)
+                    ? rawReason.slice(0, rawReason.indexOf(':'))
+                    : rawReason;
                 reasons[reason] = (reasons[reason] ?? 0) + 1;
             } else {
                 kept.push(items[i]!);

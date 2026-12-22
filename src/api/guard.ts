@@ -357,12 +357,16 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
     if (debug) debugPreview(schema, payload, jsonExtra);
 
     // Combine approval signal cleanly:
-    // - When payloadTargets exist, resource-aware Phase 2 decides baseActions/resource effects,
-    //   and builtin-default / caller-only rules (no resource condition) still apply via callerDecision.
-    const hasTargets = Boolean(schema.guard?.payloadTargets?.length);
+    // - When write payloadTargets exist, resource-aware Phase 2 decides baseActions/resource effects,
+    //   and builtin-default / caller-only overrides still apply via callerDecision.
+    // - When there are no write targets (e.g. template.render has only read targets, or no targets),
+    //   the endpoint's own operation decision (including baseActions.add: confirm) applies.
+    const hasWriteTarget = Boolean(
+        schema.guard?.payloadTargets?.some((t) => t.access === 'write')
+    );
     const wouldRequestApproval = bypassPermission
         ? false
-        : hasTargets
+        : hasWriteTarget
           ? phase2NeedsApproval ||
             (callerDecision.effect === 'confirm' &&
                 (callerDecision.source === 'builtin-default' ||

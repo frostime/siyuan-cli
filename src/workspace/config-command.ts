@@ -83,13 +83,33 @@ function serializeProjectV2(workspace?: string, patch?: PolicyConfig): string {
     return header + stringify(obj);
 }
 
+/**
+ * Redact credential values on the JS config object BEFORE YAML serialization
+ * so multiline scalars and @cmd: arguments can never leak into previews.
+ */
+function redactConfigForPreview(config: AppConfig): AppConfig {
+    const workspaces = Object.fromEntries(
+        Object.entries(config.workspaces).map(([name, ws]) => {
+            if (!ws.token) return [name, ws];
+            const redacted = ws.token.startsWith('@cmd:')
+                ? '@cmd:<REDACTED>'
+                : /^@(env|file):/.test(ws.token)
+                  ? ws.token
+                  : '<REDACTED>';
+            return [name, { ...ws, token: redacted }];
+        })
+    );
+    return { ...config, workspaces };
+}
+
 interface SingleMigrationResult {
     file: string;
     kind: 'global' | 'project';
     status: 'migrated' | 'dry-run' | 'already-v2' | 'missing';
     backup?: string;
     report: MigrationReportEntry[];
-    outputYaml?: string;
+    /** Redacted preview YAML, populated only for --dry-run. */
+    previewYaml?: string;
 }
 
 function migrateOneFile(
@@ -121,10 +141,14 @@ function migrateOneFile(
     }
 
     let outputYaml: string;
+    let previewYaml: string | undefined;
     let report: MigrationReportEntry[];
     if (kind === 'global') {
         const res = convertRawV1ConfigToV2(parsed);
         outputYaml = serializeGlobalV2(res.config);
+        if (dryRun) {
+            previewYaml = serializeGlobalV2(redactConfigForPreview(res.config));
+        }
         report = res.report;
         // Self-validate serialized v2 output
         const reparsed = parse(outputYaml) as Record<string, unknown>;
@@ -135,6 +159,9 @@ function migrateOneFile(
     } else {
         const res = convertRawV1ProjectConfigToV2(parsed, filePath);
         outputYaml = serializeProjectV2(res.config.workspace, res.config.patch);
+        if (dryRun) {
+            previewYaml = outputYaml;
+        }
         report = res.report;
         const reparsed = parse(outputYaml) as Record<string, unknown>;
         const errs = validatePolicyConfigRaw(reparsed['patch'], 'patch');
@@ -144,7 +171,13 @@ function migrateOneFile(
     }
 
     if (dryRun) {
-        return { file: filePath, kind, status: 'dry-run', report, outputYaml };
+        return {
+            file: filePath,
+            kind,
+            status: 'dry-run',
+            report,
+            previewYaml
+        };
     }
 
     const backup = `${filePath}.v1.bak`;
@@ -165,7 +198,8 @@ function migrateOneFile(
         loadProjectConfig({ path: filePath, directory: filePath.replace(/[\\/][^\\/]+$/, '') }, cfg);
     }
 
-    return { file: filePath, kind, status: 'migrated', backup, report, outputYaml };
+    // Never return raw migrated YAML (may carry literal tokens) in JSON or stdout.
+    return { file: filePath, kind, status: 'migrated', backup, report };
 }
 
 const migrateCommand = defineCommand({
@@ -211,10 +245,10 @@ const migrateCommand = defineCommand({
                         for (const entry of r.report) {
                             lines.push(`  - [${entry.kind}] (${entry.scope}) ${entry.message}`);
                         }
-                        if (r.status === 'dry-run' && r.outputYaml) {
-                            lines.push('--- preview ---');
-                            lines.push(r.outputYaml.trimEnd());
-                            lines.push('---------------');
+                        if (r.status === 'dry-run' && r.previewYaml) {
+                            lines.push('--- preview (tokens redacted) ---');
+                            lines.push(r.previewYaml.trimEnd());
+                            lines.push('---------------------------------');
                         }
                     }
                     return lines.join('\n');
