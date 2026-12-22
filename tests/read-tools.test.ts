@@ -21,10 +21,10 @@ test('get-block-info keeps headings nested through both outline response fields'
             if (endpoint === 'block.getChildBlocks') return [];
             assert.equal(endpoint, 'outline.getDocOutline');
             return [{
-                id: 'heading-a', name: 'Top', subType: 'h1',
+                id: 'heading-a', name: '<span style="color: red;">Top &amp; More</span>', subType: 'h1',
                 blocks: [{
-                    id: 'heading-b', content: 'Middle', subType: 'h2',
-                    children: [{ id: 'heading-c', content: 'Deep', subType: 'h4', children: [] }]
+                    id: 'heading-b', content: '<span style="font-weight: bold;">Middle</span> \u200b<span data-type="code">\u2060code</span>\u200b', subType: 'h2',
+                    children: [{ id: 'heading-c', content: '<span data-type="a" data-title="a > b">Deep</span> &lt;keep&gt;', subType: 'h4', children: [] }]
                 }]
             }];
         },
@@ -32,13 +32,49 @@ test('get-block-info keeps headings nested through both outline response fields'
     } as any, { id: root.id });
     const { toc } = result.details as { toc: any[] };
     assert.deepEqual(toc, [{
-        blockId: 'heading-a', content: 'Top', level: 1,
+        blockId: 'heading-a', content: 'Top & More', level: 1,
         children: [{
-            blockId: 'heading-b', content: 'Middle', level: 2,
-            children: [{ blockId: 'heading-c', content: 'Deep', level: 4, children: [] }]
+            blockId: 'heading-b', content: 'Middle code', level: 2,
+            children: [{ blockId: 'heading-c', content: 'Deep <keep>', level: 4, children: [] }]
         }]
     }]);
     assert.match(result.content, /Deep/);
+});
+
+test('get-block-info outline fallback uses document order without the kernel SQL row cap', async () => {
+    const headers = Array.from({ length: 70 }, (_, index) => ({
+        id: `h${index}`, content: `H${index}`, subtype: 'h2'
+    }));
+    const documentOrder = [...headers].reverse().map(header => header.id);
+    let sawOrderQuery = false;
+    const result = await getBlockInfo.run({
+        callEndpoint: async (endpoint: string, payload: { stmt?: string; id?: string }) => {
+            if (endpoint === 'query.sql') {
+                const stmt = payload.stmt ?? '';
+                if (stmt.includes('WHERE id IN')) return [root];
+                if (stmt.includes("type = 'h'")) {
+                    assert.doesNotMatch(stmt, /ORDER BY rowid/i);
+                    assert.match(stmt, /LIMIT -1/);
+                    return headers;
+                }
+                if (stmt.includes('COUNT(*)')) return [{ cnt: 0 }];
+                return [];
+            }
+            if (endpoint === 'block.getChildBlocks') return [];
+            if (endpoint === 'outline.getDocOutline') throw new Error('outline unavailable');
+            if (endpoint === 'block.getDocBlocksOrders') {
+                sawOrderQuery = true;
+                return documentOrder;
+            }
+            throw new Error(`Unexpected endpoint: ${endpoint}`);
+        },
+        callEndpointRaw: async () => []
+    } as any, { id: root.id });
+    assert.equal(sawOrderQuery, true);
+    const toc = (result.details as { toc: Array<{ blockId: string }> }).toc;
+    assert.equal(toc.length, 70);
+    assert.equal(toc[0]?.blockId, 'h69');
+    assert.equal(toc[69]?.blockId, 'h0');
 });
 
 test('list-doc-tree keeps slashes in document titles without changing ID-based hierarchy', async () => {

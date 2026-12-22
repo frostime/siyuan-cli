@@ -80,6 +80,12 @@ function decodeHtmlEntities(input: string): string {
         .replace(/&amp;/g, '&');
 }
 
+/** Outline heading text is kernel-rendered HTML; convert it to plain text for the CLI TOC. */
+function outlineText(input: string): string {
+    return decodeHtmlEntities(input.replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, ''))
+        .replace(/[\u200b\u2060]/g, '');
+}
+
 /**
  * Build a heading TOC from a flat header list (ordered by row position).
  * Uses a stack to maintain parent tracking.
@@ -118,7 +124,7 @@ function buildTocFromOutline(nodes: OutlineNode[]): HeaderNode[] {
         const level = parseHeadingLevel(node.subType);
         if (!level) return null;
 
-        const content = decodeHtmlEntities(node.content ?? node.name ?? '');
+        const content = outlineText(node.content ?? node.name ?? '');
         const children: HeaderNode[] = [];
         // Top-level paths use blocks; nested headings use children.
         for (const child of node.blocks ?? node.children ?? []) {
@@ -411,9 +417,22 @@ export const tool: ToolSchema = {
                         >('query.sql', {
                             stmt: `SELECT id, content, subtype FROM blocks
   WHERE root_id = '${escapeSqliteLiteral(row.id)}' AND type = 'h'
-  ORDER BY rowid`
+  LIMIT -1`
                         });
-                        if (headers.length > 0) entry.toc = buildTocFromFlatHeaders(headers);
+                        if (headers.length > 0) {
+                            let ordered = headers;
+                            try {
+                                const order = await ctx.callEndpoint<string[]>('block.getDocBlocksOrders', { id: row.id });
+                                const position = new Map(order.map((id, index) => [id, index]));
+                                ordered = [...headers].sort((a, b) =>
+                                    (position.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+                                    (position.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+                                );
+                            } catch {
+                                // Document order is unavailable; keep the SQL result order.
+                            }
+                            entry.toc = buildTocFromFlatHeaders(ordered);
+                        }
                     } catch {
                         // TOC is best-effort
                     }

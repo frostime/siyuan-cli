@@ -89,12 +89,15 @@ export class ContentDeniedError extends CliError {
 }
 
 export class BlockNotFoundError extends CliError {
+    public readonly ids: readonly string[];
+
     constructor(ids: string[]) {
         super(
             ExitCode.GENERAL,
             'BLOCK_NOT_FOUND',
             `Block id not found: ${ids.join(', ')}`
         );
+        this.ids = [...ids];
     }
 }
 

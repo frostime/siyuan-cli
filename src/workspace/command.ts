@@ -362,6 +362,7 @@ const verifyCommand = defineCommand({
                             ok: false,
                             message: err.message,
                             error: err.errorType,
+                            ...(err.details !== undefined ? { details: err.details } : {}),
                             elapsedMs: Date.now() - t0
                         });
                     }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { SiyuanClient } from '../src/shared/client.ts';
+import { KernelError, SiyuanClient } from '../src/shared/client.ts';
 import { executeEndpoint } from '../src/api/guard.ts';
 import { EndpointRegistry } from '../src/api/registry.ts';
 import { PermissionEngine } from '../src/shared/permission.ts';
@@ -59,6 +59,80 @@ test('known document error data keeps only allowed candidates and excludes unrel
         return true;
     });
 }));
+
+test('document error filtering preserves visible IDs without masking the kernel error when another ID cannot be resolved', async () => {
+    const visible = '20241220120000-abcdefg';
+    const denied = '20241220120002-abcdefg';
+    const missing = '20241220120001-abcdefg';
+    const missingTwo = '20241220120003-abcdefg';
+    let sqlCalls = 0;
+    const client = {
+        call: async (endpoint: string, payload: { stmt?: string }) => {
+            if (endpoint === '/api/query/sql') {
+                sqlCalls++;
+                const stmt = payload.stmt ?? '';
+                const rows = [];
+                if (stmt.includes(`'${visible}'`)) rows.push({ id: visible, box: 'nb', path: '/ok.sy' });
+                if (stmt.includes(`'${denied}'`)) rows.push({ id: denied, box: 'nb', path: '/secret/no.sy' });
+                return rows;
+            }
+            throw new KernelError(-1, 'ambiguous', {
+                reason: 'pathAmbiguous',
+                cleanIDs: [visible, denied, missing],
+                unsupportedIDs: [missing, missingTwo]
+            });
+        }
+    } as any;
+    const opts = options(legacyPath, client);
+    opts.engine = new PermissionEngine([{ action: 'read', path: '/secret/**', effect: 'deny' }], 'allow', client);
+    await assert.rejects(
+        () => executeEndpoint({
+            ...opts,
+            payload: { notebook: 'nb', path: '/Parent' }
+        }),
+        (error: any) => {
+            assert.equal(error.errorType, 'KERNEL_ERROR');
+            assert.equal(error.details.kernelCode, -1);
+            assert.equal(error.details.data.reason, 'pathAmbiguous');
+            assert.deepEqual(error.details.data.cleanIDs, [visible]);
+            assert.deepEqual(error.details.data.unsupportedIDs, []);
+            return true;
+        }
+    );
+    // One batch query per list (cleanIDs and unsupportedIDs); no per-item SQL re-querying.
+    assert.equal(sqlCalls, 2);
+});
+
+test('document error filtering fails closed without retrying per item on SQL transport errors', async () => {
+    let sqlCalls = 0;
+    const client = {
+        call: async (endpoint: string) => {
+            if (endpoint === '/api/query/sql') {
+                sqlCalls++;
+                throw new Error('sql timed out');
+            }
+            throw new KernelError(-1, 'ambiguous', {
+                reason: 'pathAmbiguous',
+                cleanIDs: ['20241220120000-abcdefg', '20241220120001-abcdefg'],
+                unsupportedIDs: []
+            });
+        }
+    } as any;
+    await assert.rejects(
+        () => executeEndpoint({
+            ...options(legacyPath, client),
+            payload: { notebook: 'nb', path: '/Parent' }
+        }),
+        (error: any) => {
+            assert.equal(error.errorType, 'KERNEL_ERROR');
+            assert.equal(error.details.data.reason, 'pathAmbiguous');
+            assert.deepEqual(error.details.data.cleanIDs, []);
+            assert.deepEqual(error.details.data.unsupportedIDs, []);
+            return true;
+        }
+    );
+    assert.equal(sqlCalls, 1);
+});
 
 test('daily-note field version gates never send unsupported fields to old kernels', async () => {
     const id = '20241220120000-abcdefg';
