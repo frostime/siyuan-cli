@@ -124,7 +124,8 @@ export function migrateV1PolicyToV2(
     permission: PermissionConfig | undefined,
     behavior: BehaviorConfig | undefined,
     scope: string,
-    isProject: boolean
+    isProject: boolean,
+    forcePreserveAsOverrides = false
 ): { policy: PolicyConfig; report: MigrationReportEntry[] } {
     const report: MigrationReportEntry[] = [];
     const baseActions: BaseActions = {};
@@ -247,7 +248,11 @@ export function migrateV1PolicyToV2(
             // last-match-wins reproduces v1's exact first-match-wins verdict.
             const hasAllowRule = rules.some((r) => mapV1Effect(r.effect) === 'allow');
             const hasConfirmRule = rules.some((r) => mapV1Effect(r.effect) === 'confirm');
-            const canFoldSafely = !hasAllowRule && !hasConfirmRule;
+            const canFoldSafely =
+                !forcePreserveAsOverrides &&
+                !isProject &&
+                !hasAllowRule &&
+                !hasConfirmRule;
 
             // Track root_id + "/<id>/**" (or "**/<id>/**") pairs to fold cleanly into docs lists.
             const consumed = new Set<number>();

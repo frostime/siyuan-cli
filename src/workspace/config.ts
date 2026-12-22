@@ -301,6 +301,7 @@ export function convertRawV1ConfigToV2(
     const report: MigrationReportEntry[] = [];
     const rawDefaults = parsed['defaults'] as { permission?: PermissionConfig; behavior?: BehaviorConfig } | undefined;
     const defaultsMig = migrateV1PolicyToV2(rawDefaults?.permission, rawDefaults?.behavior, 'defaults', false);
+    const defaultsHasOverrides = Boolean(defaultsMig.policy.overrides?.length);
     report.push(...defaultsMig.report);
 
     const workspaces: Record<string, WorkspaceEntry> = {};
@@ -309,7 +310,8 @@ export function convertRawV1ConfigToV2(
         if (!ws || typeof ws !== 'object') continue;
         const perm = ws['permission'] as PermissionConfig | undefined;
         const beh = ws['behavior'] as BehaviorConfig | undefined;
-        const wsMig = migrateV1PolicyToV2(perm, beh, `workspaces.${name}`, false);
+        // If defaults produced overrides, do not fold workspace rules into lower-precedence layers.
+        const wsMig = migrateV1PolicyToV2(perm, beh, `workspaces.${name}`, false, defaultsHasOverrides);
         report.push(...wsMig.report);
         const tokenSource = ws['tokenSource'] as TokenSource | undefined;
         const literalToken = typeof ws['token'] === 'string' ? ws['token'] : undefined;
@@ -318,7 +320,7 @@ export function convertRawV1ConfigToV2(
             report.push({
                 kind: 'folded',
                 scope: `workspaces.${name}`,
-                message: `tokenSource (${tokenSource.type}) -> token: "${token}"`
+                message: `tokenSource (${tokenSource.type}) -> token (${tokenSource.type === 'command' ? '@cmd:<REDACTED>' : tokenSource.type})`
             });
         }
         workspaces[name] = {

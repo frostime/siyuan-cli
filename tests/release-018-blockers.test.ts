@@ -7,7 +7,8 @@ import { join } from 'pathe';
 import { execFileSync, spawn } from 'node:child_process';
 import { migrateV1PolicyToV2, resolveEffectivePolicy } from '../src/workspace/migrate.js';
 import { PermissionEngine } from '../src/shared/permission.js';
-import { loadConfig, resolveWorkspace, saveConfig } from '../src/workspace/config.js';
+import { loadConfig, convertRawV1ConfigToV2, resolveWorkspace, saveConfig } from '../src/workspace/config.js';
+import { convertRawV1ProjectConfigToV2 } from '../src/workspace/project-config.js';
 import { getAuthToken, saveAuthToken } from '../src/workspace/auth.js';
 import { tool as listDocTreeTool } from '../src/tool/builtins/list-doc-tree.js';
 import { tool as getAssetTool } from '../src/tool/builtins/get-asset.js';
@@ -148,9 +149,103 @@ describe('Release 0.18.0 review blocker regressions', () => {
         );
         assert.doesNotMatch(result.content, /Secret Title/);
         assert.doesNotMatch(JSON.stringify(result.details), new RegExp(deniedId));
+        assert.doesNotMatch((result.warnings ?? []).join('\n'), new RegExp(deniedId));
         assert.equal((result.details as any).stats.nodeCount, 1);
         assert.equal(result.meta?.filteredCount, 1);
         assert.ok(result.warnings?.some((w) => w.includes('CONTENT_FILTERED')));
+    });
+
+    it('Round-2: cross-layer v1 migration keeps workspace/project deny above defaults allow', () => {
+        const nb = '20240101000000-nb12345';
+        const doc = '20240101000000-doc1234';
+        const { config } = convertRawV1ConfigToV2({
+            schemaVersion: 1,
+            current: 'local',
+            defaults: {
+                permission: {
+                    default: 'allow',
+                    rules: [{ endpoint: 'block.getBlockKramdown', effect: 'allow' }]
+                }
+            },
+            workspaces: {
+                local: {
+                    baseUrl: 'http://127.0.0.1:6806',
+                    permission: {
+                        default: 'allow',
+                        rules: [{ notebook: nb, effect: 'deny' }]
+                    }
+                }
+            }
+        });
+        const proj = convertRawV1ProjectConfigToV2(
+            {
+                schemaVersion: 1,
+                workspace: 'local',
+                permission: {
+                    default: 'allow',
+                    rules: [{ root_id: doc, effect: 'deny' }]
+                }
+            },
+            '/tmp/.siyuan-cli.yaml'
+        );
+        const engine = PermissionEngine.fromPolicy(
+            resolveEffectivePolicy(config.defaults, config.workspaces['local'], proj.config.patch),
+            dummyClient
+        );
+        // Workspace deny must beat defaults allow.
+        assert.equal(engine.evaluateDecision({ endpoint: 'block.getBlockKramdown', operation: 'read', notebook: nb }).effect, 'deny');
+        // Project deny must beat defaults allow.
+        assert.equal(engine.evaluateDecision({ endpoint: 'block.getBlockKramdown', operation: 'read', path: `/${doc}.sy` }).effect, 'deny');
+        // Non-restricted doc still hits defaults allow.
+        assert.equal(engine.evaluateDecision({ endpoint: 'block.getBlockKramdown', operation: 'read', path: '/20240102000000-pub1111.sy' }).effect, 'allow');
+    });
+
+    it('Round-2: config migrate redacts multiline YAML tokens and @cmd: secrets', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'sy-mig-multiline-'));
+        try {
+            const cfgPath = join(dir, 'config.yaml');
+            writeFileSync(
+                cfgPath,
+                [
+                    'schemaVersion: 1',
+                    'current: multi',
+                    'workspaces:',
+                    '  multi:',
+                    '    baseUrl: http://127.0.0.1:6806',
+                    '    token: >',
+                    '      multiline-secret-token-999',
+                    '  cmdws:',
+                    '    baseUrl: http://127.0.0.1:6806',
+                    '    tokenSource:',
+                    '      type: command',
+                    '      value: \'curl -H "X-Key: cmd-secret-888" https://vault.local\''
+                ].join('\n'),
+                'utf-8'
+            );
+            const dryText = execFileSync('node', ['bin/siyuan.mjs', 'config', 'migrate', '--file', cfgPath, '--dry-run'], { encoding: 'utf-8' });
+            assert.doesNotMatch(dryText, /multiline-secret-token-999/);
+            assert.doesNotMatch(dryText, /cmd-secret-888/);
+            assert.match(dryText, /@cmd:<REDACTED>/);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('Round-2: get-asset does not fall back on unrelated KERNEL_ERROR or generic exit code 1', async () => {
+        await assert.rejects(
+            () =>
+                getAssetTool.run(
+                    {
+                        args: {},
+                        callEndpoint: async (ep: string) => {
+                            if (ep === 'asset.resolveAssetPath') assert.fail('must not fall back on permission/auth error');
+                            throw { errorType: 'KERNEL_ERROR', message: 'permission denied', details: { kernelCode: 403 } };
+                        }
+                    } as any,
+                    { assetPath: 'assets/plain.png' }
+                ),
+            { errorType: 'KERNEL_ERROR', message: 'permission denied' }
+        );
     });
 
     it('Major 5: saveConfig refuses to overwrite a v1 config file without backup', () => {
