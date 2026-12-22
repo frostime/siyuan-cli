@@ -214,8 +214,8 @@ describe('workspace-path support', () => {
 });
 
 describe('v1 -> v2 migration', () => {
-    it('folds tokenSource, rawApi, allowYes, root_id+subtree pair, and preserves complex overrides without injecting builtin-default', () => {
-        const v1 = {
+    it('folds tokenSource, rawApi, allowYes, root_id+subtree pair when safe, and reverses mixed overrides without injecting builtin-default', () => {
+        const v1PureDeny = {
             schemaVersion: 1,
             current: 'dev',
             workspaces: {
@@ -230,25 +230,46 @@ describe('v1 -> v2 migration', () => {
                         default: 'allow',
                         rules: [
                             { root_id: '20240101000000-abcdefg', effect: 'deny' },
-                            { path: '**/20240101000000-abcdefg/**', effect: 'deny' },
-                            { tool: 'daily-helper', notebook: '20240102000000-nb12345', effect: 'approval' }
+                            { path: '**/20240101000000-abcdefg/**', effect: 'deny' }
                         ]
                     }
                 }
             }
         };
-        const { config, report } = convertRawV1ConfigToV2(v1);
+        const { config, report } = convertRawV1ConfigToV2(v1PureDeny);
         assert.equal(config.schemaVersion, 2);
         const ws = config.workspaces['dev']!;
         assert.equal(ws.token, '@env:SIYUAN_TOKEN');
         assert.equal(ws.approval?.allowBypass, false);
         assert.deepEqual(ws.allowRawApi, []);
         assert.deepEqual(ws.deny?.docs, ['20240101000000-abcdefg']);
-        assert.equal(ws.overrides?.length, 1);
-        assert.equal(ws.overrides?.[0]?.effect, 'confirm');
-        assert.ok(!ws.overrides?.some((ov) => ov.when.endpoint === 'system.exit'));
         assert.ok(report.some((r) => r.kind === 'folded'));
-        assert.ok(report.some((r) => r.kind === 'kept-as-override'));
+
+        const v1Mixed = {
+            schemaVersion: 1,
+            current: 'dev',
+            workspaces: {
+                dev: {
+                    baseUrl: 'http://127.0.0.1:6806',
+                    permission: {
+                        default: 'allow',
+                        rules: [
+                            { root_id: '20240101000000-abcdefg', effect: 'deny' },
+                            { tool: 'daily-helper', notebook: '20240102000000-nb12345', effect: 'approval' }
+                        ]
+                    }
+                }
+            }
+        };
+        const mixedRes = convertRawV1ConfigToV2(v1Mixed);
+        const mws = mixedRes.config.workspaces['dev']!;
+        assert.equal(mws.overrides?.length, 2);
+        // Reversed so v2 last-match-wins equals v1 first-match-wins (doc deny beats later approval).
+        assert.equal(mws.overrides?.[0]?.effect, 'confirm');
+        assert.equal(mws.overrides?.[1]?.effect, 'deny');
+        assert.equal(mws.overrides?.[1]?.when.doc, '20240101000000-abcdefg');
+        assert.ok(!mws.overrides?.some((ov) => ov.when.endpoint === 'system.exit'));
+        assert.ok(mixedRes.report.some((r) => r.kind === 'kept-as-override'));
     });
 
     it('emits semantic-note for v1 empty project permission', () => {

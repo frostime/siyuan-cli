@@ -464,6 +464,24 @@ export function loadConfig(configPath?: string): AppConfig {
 export function saveConfig(config: AppConfig, configPath?: string): void {
     const path = configPath ?? getConfigPath();
     migrateLegacyWindowsConfig(path);
+    // Refuse to silently rewrite a v1 config file as v2 without a .v1.bak backup.
+    if (existsSync(path)) {
+        let diskSchemaVersion: unknown;
+        try {
+            const existing = parse(readFileSync(path, 'utf-8')) as Record<string, unknown> | null;
+            diskSchemaVersion = existing?.['schemaVersion'];
+        } catch {
+            diskSchemaVersion = undefined;
+        }
+        if (diskSchemaVersion === LEGACY_SCHEMA_VERSION) {
+            throw new CliError(
+                ExitCode.CONFIG,
+                'CONFIG_MIGRATION_REQUIRED',
+                `Refusing to overwrite schemaVersion 1 config at ${path} with schemaVersion 2 without a backup.`,
+                'Run `siyuan-cli config migrate --global` first (creates a .v1.bak backup), then retry.'
+            );
+        }
+    }
     const dir = dirname(path);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path, renderConfigYaml(config), 'utf-8');

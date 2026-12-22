@@ -110,10 +110,29 @@ export const tool: ToolSchema = {
             assertOutFileWritable(outFile, ctx.args.yes === true);
         }
 
-        const absolutePath = await ctx.callEndpoint<string>('asset.resolveAssetPath', { path: assetPath });
-        const workspaceDir = ctx.workspaceDir ?? (await ctx.callEndpoint<{ workspaceDir: string }>('system.getWorkspaceInfo', {})).workspaceDir;
-        const kernelPath = assetWorkspacePath(workspaceDir, absolutePath);
-        const result = await ctx.callEndpoint('file.getFile', { path: kernelPath });
+        let kernelPath: string;
+        let result: unknown;
+        if (!assetPath.includes('?')) {
+            const directPath = `data/${assetPath}`;
+            try {
+                result = await ctx.callEndpoint('file.getFile', { path: directPath });
+                kernelPath = directPath;
+            } catch (error) {
+                const isKernelNotFound =
+                    isRecord(error) &&
+                    (error['errorType'] === 'KERNEL_ERROR' || error['code'] === 1);
+                if (!isKernelNotFound) throw error;
+                const absolutePath = await ctx.callEndpoint<string>('asset.resolveAssetPath', { path: assetPath });
+                const workspaceDir = ctx.workspaceDir ?? (await ctx.callEndpoint<{ workspaceDir: string }>('system.getWorkspaceInfo', {})).workspaceDir;
+                kernelPath = assetWorkspacePath(workspaceDir, absolutePath);
+                result = await ctx.callEndpoint('file.getFile', { path: kernelPath });
+            }
+        } else {
+            const absolutePath = await ctx.callEndpoint<string>('asset.resolveAssetPath', { path: assetPath });
+            const workspaceDir = ctx.workspaceDir ?? (await ctx.callEndpoint<{ workspaceDir: string }>('system.getWorkspaceInfo', {})).workspaceDir;
+            kernelPath = assetWorkspacePath(workspaceDir, absolutePath);
+            result = await ctx.callEndpoint('file.getFile', { path: kernelPath });
+        }
 
         if (isRecord(result) && result['dryRun'] === true) {
             return {

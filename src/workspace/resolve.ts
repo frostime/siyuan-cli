@@ -75,6 +75,8 @@ export interface WorkspaceOverrides {
     workspace?: string;
     baseUrl?: string;
     token?: string;
+    /** When true, ignore sibling auth.json (used when verifying a replacement workspace). */
+    skipAuthFile?: boolean;
 }
 
 // ─── Internal helpers ────────────────────────────────────────────────────────
@@ -152,12 +154,17 @@ export function resolveWorkspace(
         );
     }
 
+    // When config.yaml explicitly sets `token` or `tokenSource`, do not silently
+    // fall back to an older sibling auth.json entry if the reference resolves empty.
+    const hasConfigToken = entry.token !== undefined || entry.tokenSource !== undefined;
     const token =
         overrides.token ??
         process.env['SIYUAN_CLI_TOKEN'] ??
-        resolveTokenSource(entry.tokenSource) ??
-        resolveTokenString(entry.token) ??
-        getAuthToken(name, config.loadedFromPath);
+        (hasConfigToken
+            ? (resolveTokenSource(entry.tokenSource) ?? resolveTokenString(entry.token))
+            : overrides.skipAuthFile
+              ? undefined
+              : getAuthToken(name, config.loadedFromPath));
     return {
         name,
         ...(entry.baseUrl ? { baseUrl: entry.baseUrl } : {}),

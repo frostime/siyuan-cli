@@ -84,7 +84,10 @@ test('list-doc-tree keeps slashes in document titles without changing ID-based h
         hpath: '/Research/Notes/API/CLI', content: 'API/CLI'
     };
     const result = await listDocTree.run({
-        permission: { checkContentRef: async () => 'allow' },
+        permission: {
+            checkContentRef: async () => 'allow',
+            filterItems: async (items: unknown[]) => ({ kept: items, removed: 0, reasons: {} })
+        },
         callEndpoint: async (endpoint: string, payload: { stmt: string }) => {
             assert.equal(endpoint, 'query.sql');
             return payload.stmt.includes('WHERE id =') ? [root] : [root, child];
@@ -102,7 +105,10 @@ test('list-doc-tree keeps slashes in document titles without changing ID-based h
     assert.match(result.content, /Research\/Notes/);
 
     const withMeta = await listDocTree.run({
-        permission: { checkContentRef: async () => 'allow' },
+        permission: {
+            checkContentRef: async () => 'allow',
+            filterItems: async (items: unknown[]) => ({ kept: items, removed: 0, reasons: {} })
+        },
         callEndpoint: async (endpoint: string, payload: { stmt: string }) => {
             assert.equal(endpoint, 'query.sql');
             assert.match(payload.stmt, /created, updated/);

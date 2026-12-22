@@ -83,13 +83,29 @@ function serializeProjectV2(workspace?: string, patch?: PolicyConfig): string {
     return header + stringify(obj);
 }
 
+/**
+ * Redact literal token values before printing migration previews.
+ * Reference forms (@env:, @file:, @cmd:) contain no secret and stay readable.
+ */
+function redactYamlTokens(yamlText: string): string {
+    return yamlText.replace(
+        /^(\s*token:\s*)(.+)$/gm,
+        (_match, prefix: string, rawValue: string) => {
+            const unquoted = rawValue.trim().replace(/^(['"])(.*)\1$/, '$2');
+            if (/^@(env|file|cmd):/.test(unquoted)) return `${prefix}${rawValue}`;
+            return `${prefix}<REDACTED>`;
+        }
+    );
+}
+
 interface SingleMigrationResult {
     file: string;
     kind: 'global' | 'project';
     status: 'migrated' | 'dry-run' | 'already-v2' | 'missing';
     backup?: string;
     report: MigrationReportEntry[];
-    outputYaml?: string;
+    /** Redacted preview YAML, populated only for --dry-run. */
+    previewYaml?: string;
 }
 
 function migrateOneFile(
@@ -144,7 +160,13 @@ function migrateOneFile(
     }
 
     if (dryRun) {
-        return { file: filePath, kind, status: 'dry-run', report, outputYaml };
+        return {
+            file: filePath,
+            kind,
+            status: 'dry-run',
+            report,
+            previewYaml: redactYamlTokens(outputYaml)
+        };
     }
 
     const backup = `${filePath}.v1.bak`;
@@ -165,7 +187,8 @@ function migrateOneFile(
         loadProjectConfig({ path: filePath, directory: filePath.replace(/[\\/][^\\/]+$/, '') }, cfg);
     }
 
-    return { file: filePath, kind, status: 'migrated', backup, report, outputYaml };
+    // Never return raw migrated YAML (may carry literal tokens) in JSON or stdout.
+    return { file: filePath, kind, status: 'migrated', backup, report };
 }
 
 const migrateCommand = defineCommand({
@@ -211,10 +234,10 @@ const migrateCommand = defineCommand({
                         for (const entry of r.report) {
                             lines.push(`  - [${entry.kind}] (${entry.scope}) ${entry.message}`);
                         }
-                        if (r.status === 'dry-run' && r.outputYaml) {
-                            lines.push('--- preview ---');
-                            lines.push(r.outputYaml.trimEnd());
-                            lines.push('---------------');
+                        if (r.status === 'dry-run' && r.previewYaml) {
+                            lines.push('--- preview (tokens redacted) ---');
+                            lines.push(r.previewYaml.trimEnd());
+                            lines.push('---------------------------------');
                         }
                     }
                     return lines.join('\n');

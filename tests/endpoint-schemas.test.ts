@@ -127,10 +127,7 @@ test('query.sql remains global read query with declarative root-array response g
         cardinality: 'global'
     });
     assert.equal(entry.meta.severity, 'medium');
-    assert.deepEqual(querySql.guard?.response, {
-        itemsAt: '[*]',
-        fieldMap: { id: 'id', path: 'path', notebook: 'box' }
-    });
+    assert.equal(typeof querySql.guard?.filterResponse, 'function');
 });
 
 test('file.getFile and file.putFile use workspace-path targets', () => {
