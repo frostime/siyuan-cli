@@ -7,48 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-22
+
 ### Added
 
-- `api filetree.createDailyNote` accepts explicit `date` (SiYuan >=3.8.7) and ambiguity `selection` (>=3.8.10), rejecting unsupported fields before sending a write.
-- `api system.getWorkspaceInfo` exposes the kernel-host workspace directory and version.
-- `api block.getDocBlocksOrders` returns body block IDs in kernel document-tree order.
-- `api block.getBlockKramdown` accepts `--mode md|textmark`, matching the batch endpoint; omission keeps the kernel default.
-- Endpoint and tool authors can use `cli.guideline` to suggest alternatives, next steps and related skill resources in `--help`.
+- `api system.getWorkspaceInfo` and `api block.getDocBlocksOrders` endpoints for runtime workspace metadata and kernel document-tree block ordering.
+- `api filetree.createDailyNote` `--date` (SiYuan >=3.8.7) and ambiguity `--selection` (>=3.8.10) options, with pre-write kernel version gating.
+- `api block.getBlockKramdown` `--mode md|textmark` option, matching the batch endpoint.
+- `api filetree.listDocsByPath` `--showHidden` and `--ignoreMaxListHint` options.
+- `api query.sql` JSON notices for kernel `limit`/`truncated` metadata, with `SQL_TRUNCATED` warnings when results are capped.
+- Filtered structured error details on document endpoints (`reason`, `cleanIDs`, `unsupportedIDs`, `ambiguity`), read-filtered before display without masking kernel errors.
+- Compatibility warnings when connected to SiYuan kernels older than `3.8.0`.
+- `cli.guideline` schema field for custom endpoints and tools to surface workflow advice in `--help`.
 
 ### Changed
 
-- **Breaking:** `query.sql` defaults to `readonly` for direct calls and built-in tools. Explicit empty-string and `multiple` modes retain kernel behavior but use write permissions and write dry-run handling; non-readonly modes are discouraged.
-- **Breaking:** `brute-edit --maxSize` and its 50 KiB limit are removed. Rewrites are also blocked for child bookmarks, names, aliases, memos and styles; byte lengths remain informational.
-- API and tool help now presents the summary, optional description and workflow guidance before `USAGE` and parameter details.
-- **Breaking:** `skill read` no longer accepts `siyuan-guide/siyuan-block.md` or `siyuan-guide/sql-query-guide.md`. Use `siyuan-guide/data-model.md` for block hierarchy and SQL, and `siyuan-guide/markdown.md` for SiYuan markup.
-- The bundled skill now focuses on task selection and safety checks, directing agents to command help for parameter syntax.
+- **Breaking:** `api query.sql` now defaults to `readonly` mode. Explicit `""` or `multiple` modes require write permissions and support `--dry-run`.
+- **Breaking:** `tool checkpoint-doc` now reports accepted kernel history requests as `kernelHistory.status: "accepted"` (previously `"created"`), keeping local recovery status independent.
+- **Breaking:** `api template.render` now requires a document `id` and write permissions even with `--preview true`.
+- **Breaking:** `api network.forwardProxy` now uses kernel method and timeout defaults, `--payload` instead of `--body`, header object arrays, and millisecond timeouts.
+- `tool brute-edit` now blocks rewrites when child blocks have `bookmark`, `name`, `alias`, `memo`, or `style` attributes and lists all blocking reasons in compact output.
+- `tool update-block` now preserves built-in block attributes (`bookmark`, `name`, `alias`, `memo`, `style`) alongside `custom-*` attributes.
+- API and tool `--help` now places the summary, description, and workflow guidelines ahead of `USAGE` and parameters.
+- Workspace verification now reports structured failure reasons (`connection`, `timeout`, `authentication`, `access-denied`, `http-error`, `kernel-error`, `invalid-response`, `workspace-mismatch`) in single-workspace checks and `workspace verify --all`.
+- Bundled agent skill streamlined around task routing and safety rules, delegating parameter syntax to `--help`.
+
+### Removed
+
+- **Breaking:** `tool brute-edit --maxSize` and its 50 KiB document cap; byte lengths remain informational.
+- **Breaking:** `siyuan-guide/siyuan-block.md` and `siyuan-guide/sql-query-guide.md` from `skill read`; use `siyuan-guide/data-model.md` and `siyuan-guide/markdown.md` instead.
 
 ### Fixed
 
-- SQL responses preserve kernel `limit`/`truncated` information in JSON notices and warn on actual truncation, without changing result rows.
-- Structured document errors retain the kernel code/message and known failure details; candidate documents are read-permission filtered before display.
-- Attribute setters reject non-string/non-null values before sending requests. `block.moveBlock` accepts a destination supplied by `previousID` alone and declares the actual null response.
-- `tool get-asset` resolves global, notebook and document asset locations through the kernel, retaining `?box=`; verified local workspace metadata is reused, remote hosts are not accessed through the CLI filesystem.
-- `tool insert-asset` creates audio/video blocks using media HTML instead of Markdown image syntax.
-- Existing workspace/version probes warn without blocking when SiYuan is below 3.8.0; version strings are correctly recognized by connection verification.
-- `tool get-block-content` sibling ranges and `tool locate-block` fallback context use kernel document order instead of index row IDs, preserving heading-section and container groups after edits. Context with `--limit 1` returns only the anchor; unlimited sibling reads no longer inherit the kernel SQL row cap.
-- Workspace verification distinguishes connection, authentication, access, response and identity failures instead of reporting every failure as a mismatched workspace.
-- Workspace identity checks preserve case differences in POSIX paths while normalizing Windows drive and UNC paths.
-- **Breaking:** `tool checkpoint-doc` reports successful kernel history requests as `kernelHistory.status: "accepted"`, not `"created"`; local recovery status remains separate.
-- History commands clarify that a successful kernel response does not verify history was saved to disk.
-- Write tools now honor `--dry-run`; the flag previously failed to reach tool execution, allowing real writes instead of a preview.
-- `tool get-block-info` includes deeply nested headings in the document outline.
-- `tool list-doc-tree` preserves `/` in document titles and no longer inherits the kernel's default SQL row limit.
-- Batch block lookups and update existence checks no longer misreport IDs beyond the kernel's default SQL row limit as missing.
-- `tool list-dailynote` keeps explicit calendar dates unchanged in western time zones and rejects invalid dates.
-- `api filetree.listDocsByPath` exposes `showHidden` and `ignoreMaxListHint`, with help distinguishing count limits from hidden-document filtering.
-- `api block.insertBlock` rejects a missing `data` field before sending the request.
-- `api file.putFile` uploads the local file passed as a positional argument (or JSON `file`) and supports `--isDir true` without a file.
-- **Breaking:** `api template.render` requires the document `id` and uses write permissions, including previews. `--preview true` avoids saving database copies; omitted or false preserves normal rendering.
-- **Breaking:** `api network.forwardProxy` now uses the kernel's method and timeout defaults. Use `--payload` instead of `--body`, an array of header objects, and milliseconds for `--timeout`.
-- `api filetree.getPathByID` displays the notebook and storage path in compact output instead of `[object Object]`.
-- `tool brute-edit` help and recovery hints now recommend `tool update-block` for local edits to preserve custom attributes.
-- The bundled skill now directs agents to `tool list-dailynote` for other dates instead of passing unsupported `--atDate` to `block.appendDailyNoteBlock`.
+- Write tools ignored `--dry-run` and executed real writes instead of returning a preview.
+- `api filetree.moveDocsByID` rejected notebook IDs in `--toID` with `BLOCK_NOT_FOUND`.
+- `api filetree.duplicateDoc` failed with `BLOCK_NOT_FOUND` on newly created documents before SQL indexing caught up.
+- `tool get-block-info` dropped deeply nested outline headings, leaked HTML tags and zero-width editor markers in TOC text, and fell back to `rowid` ordering capped at 64 rows.
+- `tool list-doc-tree` ignored `--includeMeta true`, split document titles containing `/`, and inherited the default SQL row cap.
+- `tool get-block-content` and `tool locate-block` used SQL index order instead of document order, returned extra siblings for `--range context --limit 1`, and capped unlimited sibling reads.
+- `tool get-asset` failed on non-global assets or attempted local filesystem reads for remote workspaces.
+- `tool insert-asset` embedded audio and video files with Markdown image syntax instead of media HTML.
+- `tool list-dailynote` shifted explicit calendar dates in western time zones and accepted invalid dates.
+- Batch block lookups and `tool update-block` existence checks misreported IDs past the default SQL row cap as missing.
+- `api block.moveBlock` rejected moves specified by `previousID` alone, and `api block.insertBlock` allowed missing `data`.
+- `api attr.setBlockAttrs` and `api attr.batchSetBlockAttrs` forwarded non-string/non-null attribute values to the kernel.
+- `api file.putFile` failed to upload positional/`file` inputs and required a file for `--isDir true`.
+- `api filetree.getPathByID` printed `[object Object]` in compact output instead of the notebook and storage path.
+- Workspace verification misclassified POSIX path casing, plain kernel version strings, and unreachable ports.
 
 ## [0.17.1] - 2026-11-08
 
@@ -180,7 +185,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial feature set: workspace management, Kernel API proxying, workflow tools, and Agent SKILL installation.
 
-[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/frostime/siyuan-cli/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/frostime/siyuan-cli/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/frostime/siyuan-cli/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/frostime/siyuan-cli/compare/v0.15.4...v0.16.0
