@@ -231,15 +231,29 @@ export function migrateV1PolicyToV2(
 
         // Recognize the v1 `workspace add` default template without silently relaxing it.
         if (isPureDefaultTemplate(rules)) {
-            baseActions.add = 'confirm';
-            baseActions.edit = 'confirm';
-            baseActions.delete = 'confirm';
-            report.push({
-                kind: 'semantic-note',
-                scope,
-                message:
-                    'Recognized v1 default [action: write/invoke -> approval] template. Preserved safely as baseActions { add/edit/delete: confirm }; you may relax to { add: allow, edit: allow, delete: confirm }.'
-            });
+            if (forcePreserveAsOverrides || isProject) {
+                // Keep above lower-layer overrides (e.g. defaults.overrides: allow)
+                // without turning `action: invoke` into an overly broad wildcard on reads.
+                for (const op of ['add', 'edit', 'delete'] as const) {
+                    overrides.push({ when: { operation: op }, effect: 'confirm' });
+                }
+                report.push({
+                    kind: 'semantic-note',
+                    scope,
+                    message:
+                        'Recognized v1 default [action: write/invoke -> approval] template. Preserved as overrides for add/edit/delete -> confirm so it stays above lower-layer overrides; invoke items are covered by builtin-default.'
+                });
+            } else {
+                baseActions.add = 'confirm';
+                baseActions.edit = 'confirm';
+                baseActions.delete = 'confirm';
+                report.push({
+                    kind: 'semantic-note',
+                    scope,
+                    message:
+                        'Recognized v1 default [action: write/invoke -> approval] template. Preserved safely as baseActions { add/edit/delete: confirm }; you may relax to { add: allow, edit: allow, delete: confirm }.'
+                });
+            }
         } else {
             // Only fold rules into lower-precedence `deny`/`readonly`/`baseActions` when
             // no rule in this list can conflict via v1 first-match-wins ordering.

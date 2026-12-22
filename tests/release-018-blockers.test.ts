@@ -200,6 +200,43 @@ describe('Release 0.18.0 review blocker regressions', () => {
         assert.equal(engine.evaluateDecision({ endpoint: 'block.getBlockKramdown', operation: 'read', path: '/20240102000000-pub1111.sy' }).effect, 'allow');
     });
 
+    it('Round-3: v1 default approval template preserves workspace confirm above defaults allow', () => {
+        const { config } = convertRawV1ConfigToV2({
+            schemaVersion: 1,
+            current: 'local',
+            defaults: {
+                permission: {
+                    default: 'allow',
+                    rules: [{ endpoint: 'block.updateBlock', effect: 'allow' }]
+                }
+            },
+            workspaces: {
+                local: {
+                    baseUrl: 'http://127.0.0.1:6806',
+                    permission: {
+                        default: 'allow',
+                        rules: [
+                            { action: 'write', effect: 'approval' },
+                            { action: 'invoke', effect: 'approval' }
+                        ]
+                    }
+                }
+            }
+        });
+        const engine = PermissionEngine.fromPolicy(
+            resolveEffectivePolicy(config.defaults, config.workspaces['local'], undefined),
+            dummyClient
+        );
+        assert.equal(
+            engine.evaluateDecision({ endpoint: 'block.updateBlock', operation: 'edit' }).effect,
+            'confirm'
+        );
+        assert.equal(
+            engine.evaluateDecision({ endpoint: 'block.getBlockKramdown', operation: 'read' }).effect,
+            'allow'
+        );
+    });
+
     it('Round-2: config migrate redacts multiline YAML tokens and @cmd: secrets', () => {
         const dir = mkdtempSync(join(tmpdir(), 'sy-mig-multiline-'));
         try {
