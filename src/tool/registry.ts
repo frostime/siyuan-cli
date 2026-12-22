@@ -126,6 +126,8 @@ export async function createToolContext(
     };
 
     return {
+        // A configured baseUrl wins over workspaceDir; only directory discovery verifies it.
+        workspaceDir: workspace.baseUrl ? undefined : materialized.workspaceDir,
         client,
         registry: endpointRegistry,
         permission,

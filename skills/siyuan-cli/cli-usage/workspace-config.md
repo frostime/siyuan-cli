@@ -167,4 +167,4 @@ siyuan-cli current verify                    # verify effective selection (cwd/b
 siyuan-cli workspace verify <name>|--all     # verify named catalog entries
 ```
 
-`current which` reports workspace, `source` (`flag`, `env`, `project-file`, `process-binding`, `global-current`, or `ad-hoc`), connection fields, `projectConfigPath`, and binding diagnostics. It does not contact the kernel or resolve permission rules. `current verify` uses the same effective selection for this call; a failed check reports `VERIFY_FAILED` with exit 3.
+`current which` reports workspace, `source` (`flag`, `env`, `project-file`, `process-binding`, `global-current`, or `ad-hoc`), connection fields, `projectConfigPath`, and binding diagnostics. It does not contact the kernel or resolve permission rules. `current verify` uses the same effective selection for this call; a failed check reports `VERIFY_FAILED` with exit 3. If `UNSUPPORTED_KERNEL` is reported, recommend upgrading SiYuan to 3.8.0 or later.

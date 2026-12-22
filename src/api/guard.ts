@@ -18,7 +18,7 @@ import {
     ContentDeniedError,
     type PermissionEngine
 } from '../shared/permission.js';
-import type { SiyuanClient } from '../shared/client.js';
+import { KernelError, type SiyuanClient } from '../shared/client.js';
 import { resolveEffectiveBehavior, type AppConfig, type ResolvedWorkspace } from '../workspace/config.js';
 import type { JsonPrintExtra } from '../shared/output.js';
 import { CliError, ExitCode } from '../shared/errors.js';
@@ -54,12 +54,13 @@ function emitDebug(jsonExtra: JsonPrintExtra | undefined, debug: Record<string, 
 function maybeWarnImplicitWorkspace(
     entry: RegisteredEndpoint,
     workspace: ResolvedWorkspace | undefined,
-    jsonExtra?: JsonPrintExtra
+    jsonExtra?: JsonPrintExtra,
+    action = entry.meta.classification.action
 ): void {
     if (!workspace) return;
     if (workspace.source !== 'global-current') return;
     if (
-        entry.meta.classification.action === 'read' &&
+        action === 'read' &&
         entry.meta.severity !== 'high'
     ) {
         return;
@@ -141,15 +142,12 @@ export async function applyResponseGuard(
             (item) => {
                 const i = item as Record<string, unknown>;
                 return {
-                    id: fieldMap.id
-                        ? (i[fieldMap.id] as string | undefined)
-                        : undefined,
-                    path: fieldMap.path
-                        ? (i[fieldMap.path] as string | undefined)
-                        : undefined,
-                    notebook: fieldMap.notebook
-                        ? (i[fieldMap.notebook] as string | undefined)
-                        : undefined
+                    id: fieldMap.id && typeof i[fieldMap.id] === 'string'
+                        ? i[fieldMap.id] as string : undefined,
+                    path: fieldMap.path && typeof i[fieldMap.path] === 'string'
+                        ? i[fieldMap.path] as string : undefined,
+                    notebook: fieldMap.notebook && typeof i[fieldMap.notebook] === 'string'
+                        ? i[fieldMap.notebook] as string : undefined
                 };
             },
             caller,
@@ -194,6 +192,10 @@ export interface ExecuteOptions {
 }
 
 function debugPreview(schema: EndpointSchema, payload: unknown, jsonExtra?: JsonPrintExtra): void {
+    if (schema.multipart) {
+        emitDebug(jsonExtra, { endpoint: schema.endpoint, payload, transport: 'multipart/form-data' });
+        return;
+    }
     const body = JSON.stringify(payload);
     const curl = `curl -X POST <baseUrl>${schema.endpoint} -H "Content-Type: application/json" --data ${JSON.stringify(body)}`;
     emitDebug(jsonExtra, {
@@ -203,15 +205,14 @@ function debugPreview(schema: EndpointSchema, payload: unknown, jsonExtra?: Json
     });
 }
 
-function isWriteLike(entry: RegisteredEndpoint): boolean {
-    return entry.meta.classification.action !== 'read';
-}
-
 async function assertSupportedKernelVersion(
     schema: EndpointSchema,
-    client: SiyuanClient
+    client: SiyuanClient,
+    payload: unknown
 ): Promise<void> {
-    const requiredVersion = schema.minKernelVersion;
+    const fieldVersion = schema.requiredKernelVersion?.(payload);
+    const requiredVersion = fieldVersion && (!schema.minKernelVersion || compareKernelVersions(fieldVersion, schema.minKernelVersion) > 0)
+        ? fieldVersion : schema.minKernelVersion;
     if (!requiredVersion) return;
 
     const responseData = await client.call<unknown>('/api/system/version', {});
@@ -248,7 +249,7 @@ async function assertSupportedKernelVersion(
 export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
     const {
         entry,
-        payload,
+        payload: originalPayload,
         client,
         engine,
         config,
@@ -261,19 +262,21 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
         bypassPermission
     } = opts;
     const { schema } = entry;
+    const prepared = schema.prepareRequest?.(originalPayload);
+    const payload = prepared ? prepared.payload : originalPayload;
     const { id } = deriveEndpointId(schema.endpoint);
     const caller: CallerContext = {
         endpoint: id,
         ...(callerTool ? { tool: callerTool } : {})
     };
-    const endpointAction = entry.meta.classification.action;
+    const endpointAction = prepared?.action ?? entry.meta.classification.action;
 
-    maybeWarnImplicitWorkspace(entry, workspace, jsonExtra);
+    maybeWarnImplicitWorkspace(entry, workspace, jsonExtra, endpointAction);
 
     let phase2NeedsApproval = false;
     if (!bypassPermission) {
         // Phase 1: caller-level gate
-        engine.checkEndpoint(id);
+        engine.checkEndpoint(id, endpointAction);
 
         // Phase 2: resource-level gate (payload targets)
         ({ needsApproval: phase2NeedsApproval } = await applyPayloadGuard(schema, payload, engine, endpointAction, caller));
@@ -287,7 +290,11 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
         ruleEffect === 'approval' ||
         phase2NeedsApproval;
 
-    if (dryRun && (isWriteLike(entry) || schema.transport)) {
+    if (!bypassPermission && endpointAction !== 'read' && !schema.guard?.payloadTargets?.length && ruleEffect === 'deny') {
+        throw new ContentDeniedError(`Endpoint "${id}" (action: ${endpointAction}) denied by policy.`);
+    }
+
+    if (dryRun && (endpointAction !== 'read' || schema.transport)) {
         return {
             dryRun: true,
             endpoint: schema.endpoint,
@@ -296,7 +303,7 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
         };
     }
 
-    await assertSupportedKernelVersion(schema, client);
+    await assertSupportedKernelVersion(schema, client, payload);
 
     // Resolve effective behavior: Project > Workspace > Defaults > Built-in
     const behavior = resolveEffectiveBehavior(
@@ -349,37 +356,51 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
     }
 
     let response: unknown;
-    if (schema.transport) {
-        // Custom transport declared by the endpoint (e.g. raw-byte download):
-        // replaces the default JSON-envelope call step; everything else in the
-        // pipeline (permission, approval, dry-run, filters) stays shared.
-        response = await schema.transport({
-            endpoint: entry,
-            client,
-            payload,
-            effectiveYes,
-            jsonExtra
-        });
-    } else if (schema.multipart) {
-        const files = (schema.multipart.fileFields || []).flatMap((field) => {
-            const val = (payload as Record<string, unknown>)[field];
-            const paths = Array.isArray(val) ? val : [val];
-            return (paths as string[]).map((p) => ({ field, path: p }));
-        });
-        const fields: Record<string, string> = {};
-        for (const [k, v] of Object.entries(
-            payload as Record<string, unknown>
-        )) {
-            if (
-                !schema.multipart.fileFields.includes(k) &&
-                typeof v === 'string'
-            ) {
-                fields[k] = v;
+    try {
+        if (schema.transport) {
+            // Custom transport declared by the endpoint (e.g. raw-byte download):
+            // replaces the default JSON-envelope call step; everything else in the
+            // pipeline (permission, approval, dry-run, filters) stays shared.
+            response = await schema.transport({
+                endpoint: entry,
+                client,
+                payload,
+                effectiveYes,
+                jsonExtra
+            });
+        } else if (schema.multipart) {
+            const files = schema.multipart.fileFields.flatMap((field) => {
+                const val = (payload as Record<string, string | string[] | undefined>)[field];
+                if (val === undefined) return [];
+                const paths = Array.isArray(val) ? val : [val];
+                return paths.map((path) => ({ field, path }));
+            });
+            const fields: Record<string, string> = {};
+            for (const [k, v] of Object.entries(
+                payload as Record<string, unknown>
+            )) {
+                if (
+                    !schema.multipart.fileFields.includes(k) &&
+                    (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+                ) {
+                    fields[k] = String(v);
+                }
             }
+            response = await client.upload(schema.endpoint, files, fields);
+        } else {
+            response = await client.call(schema.endpoint, payload, {
+                onQueryLimit: (info) => {
+                    if (jsonExtra) emitNotice(jsonExtra, { notice: 'SQL_LIMIT', endpoint: id, ...(callerTool ? { tool: callerTool } : {}), ...info });
+                    if (info.truncated) emitWarning(jsonExtra, { warning: 'SQL_TRUNCATED', endpoint: id, limit: info.limit, hint: 'Use an explicit LIMIT or narrow the query before treating these rows as complete.' });
+                }
+            });
         }
-        response = await client.upload(schema.endpoint, files, fields);
-    } else {
-        response = await client.call(schema.endpoint, payload);
+    } catch (error) {
+        if (error instanceof KernelError && schema.filterError) {
+            const data = await schema.filterError(error.kernelData, engine, { caller, emitWarning: warning => emitWarning(jsonExtra, warning) });
+            throw new CliError(error.code, error.errorType, error.message, error.hint, { kernelCode: error.kernelCode, kernelMessage: error.kernelMessage, ...(data !== undefined ? { data } : {}) });
+        }
+        throw error;
     }
 
     if (bypassPermission) return response;

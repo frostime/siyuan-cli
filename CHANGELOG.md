@@ -9,16 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `api filetree.createDailyNote` accepts explicit `date` (SiYuan >=3.8.7) and ambiguity `selection` (>=3.8.10), rejecting unsupported fields before sending a write.
+- `api system.getWorkspaceInfo` exposes the kernel-host workspace directory and version.
+- `api block.getDocBlocksOrders` returns body block IDs in kernel document-tree order.
+- `api block.getBlockKramdown` accepts `--mode md|textmark`, matching the batch endpoint; omission keeps the kernel default.
 - Endpoint and tool authors can use `cli.guideline` to suggest alternatives, next steps and related skill resources in `--help`.
 
 ### Changed
 
+- **Breaking:** `query.sql` defaults to `readonly` for direct calls and built-in tools. Explicit empty-string and `multiple` modes retain kernel behavior but use write permissions and write dry-run handling; non-readonly modes are discouraged.
+- **Breaking:** `brute-edit --maxSize` and its 50 KiB limit are removed. Rewrites are also blocked for child bookmarks, names, aliases, memos and styles; byte lengths remain informational.
 - API and tool help now presents the summary, optional description and workflow guidance before `USAGE` and parameter details.
 - **Breaking:** `skill read` no longer accepts `siyuan-guide/siyuan-block.md` or `siyuan-guide/sql-query-guide.md`. Use `siyuan-guide/data-model.md` for block hierarchy and SQL, and `siyuan-guide/markdown.md` for SiYuan markup.
 - The bundled skill now focuses on task selection and safety checks, directing agents to command help for parameter syntax.
 
 ### Fixed
 
+- SQL responses preserve kernel `limit`/`truncated` information in JSON notices and warn on actual truncation, without changing result rows.
+- Structured document errors retain the kernel code/message and known failure details; candidate documents are read-permission filtered before display.
+- Attribute setters reject non-string/non-null values before sending requests. `block.moveBlock` accepts a destination supplied by `previousID` alone and declares the actual null response.
+- `tool get-asset` resolves global, notebook and document asset locations through the kernel, retaining `?box=`; verified local workspace metadata is reused, remote hosts are not accessed through the CLI filesystem.
+- `tool insert-asset` creates audio/video blocks using media HTML instead of Markdown image syntax.
+- Existing workspace/version probes warn without blocking when SiYuan is below 3.8.0; version strings are correctly recognized by connection verification.
+- `tool get-block-content` sibling ranges and `tool locate-block` fallback context use kernel document order instead of index row IDs, preserving heading-section and container groups after edits. Context with `--limit 1` returns only the anchor; unlimited sibling reads no longer inherit the kernel SQL row cap.
+- Workspace verification distinguishes connection, authentication, access, response and identity failures instead of reporting every failure as a mismatched workspace.
+- Workspace identity checks preserve case differences in POSIX paths while normalizing Windows drive and UNC paths.
+- **Breaking:** `tool checkpoint-doc` reports successful kernel history requests as `kernelHistory.status: "accepted"`, not `"created"`; local recovery status remains separate.
+- History commands clarify that a successful kernel response does not verify history was saved to disk.
+- Write tools now honor `--dry-run`; the flag previously failed to reach tool execution, allowing real writes instead of a preview.
+- `tool get-block-info` includes deeply nested headings in the document outline.
+- `tool list-doc-tree` preserves `/` in document titles and no longer inherits the kernel's default SQL row limit.
+- Batch block lookups and update existence checks no longer misreport IDs beyond the kernel's default SQL row limit as missing.
+- `tool list-dailynote` keeps explicit calendar dates unchanged in western time zones and rejects invalid dates.
+- `api filetree.listDocsByPath` exposes `showHidden` and `ignoreMaxListHint`, with help distinguishing count limits from hidden-document filtering.
+- `api block.insertBlock` rejects a missing `data` field before sending the request.
+- `api file.putFile` uploads the local file passed as a positional argument (or JSON `file`) and supports `--isDir true` without a file.
+- **Breaking:** `api template.render` requires the document `id` and uses write permissions, including previews. `--preview true` avoids saving database copies; omitted or false preserves normal rendering.
+- **Breaking:** `api network.forwardProxy` now uses the kernel's method and timeout defaults. Use `--payload` instead of `--body`, an array of header objects, and milliseconds for `--timeout`.
+- `api filetree.getPathByID` displays the notebook and storage path in compact output instead of `[object Object]`.
 - `tool brute-edit` help and recovery hints now recommend `tool update-block` for local edits to preserve custom attributes.
 - The bundled skill now directs agents to `tool list-dailynote` for other dates instead of passing unsupported `--atDate` to `block.appendDailyNoteBlock`.
 

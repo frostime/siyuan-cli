@@ -13,7 +13,8 @@ export const schema: EndpointSchema = {
     summary: 'Move a block',
     payload: {
         type: 'object',
-        required: ['id', 'parentID'],
+        required: ['id'],
+        anyOf: [{ required: ['parentID'] }, { required: ['previousID'] }],
         additionalProperties: false,
         properties: {
             id: {
@@ -24,13 +25,13 @@ export const schema: EndpointSchema = {
             previousID: {
                 type: 'string',
                 description:
-                    'Insert after this sibling. Omit to move to the first position. Empty strings are rejected.',
+                    'Insert after this sibling; its parent is used when parentID is omitted. Omit to move to the first position under parentID. Empty strings are rejected.',
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
             },
             parentID: {
                 type: 'string',
                 description:
-                    'Destination parent block ID.',
+                    'Destination parent block ID. Required unless previousID supplies the destination.',
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
             }
         }
@@ -53,31 +54,9 @@ export const schema: EndpointSchema = {
     formatStrategy: 'transaction'
 };
 
-/**
- * Move operation
- */
-export interface MoveOperation {
-    action: string;
-    data: null;
-    id: string;
-    previousID: string;
-    parentID: string;
-}
-
-/**
- * Move transaction
- */
-export interface MoveTransaction {
-    timestamp: number;
-    doOperations: MoveOperation[];
-    undoOperations: null;
-}
-
-/**
- * Response data type for moveBlock
- */
+/** The kernel returns null on success, not a transaction list. */
 export interface MoveBlockResponse {
     code: number;
     msg: string;
-    data: MoveTransaction[];
+    data: null;
 }

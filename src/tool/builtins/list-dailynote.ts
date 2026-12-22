@@ -15,10 +15,22 @@ type NotebookInfo = {
     closed: boolean;
 };
 
-function normalizeDate(dateStr: string): Date {
-    const d = new Date(dateStr);
-    if (Number.isNaN(d.getTime())) throw new Error(`Invalid date: ${dateStr}`);
-    return d;
+function parseLocalDate(dateStr: string): Date {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+    if (match) {
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+        const d = new Date(year, month - 1, day);
+        if (
+            d.getFullYear() === year &&
+            d.getMonth() === month - 1 &&
+            d.getDate() === day
+        ) {
+            return d;
+        }
+    }
+    throw new Error(`Invalid date: ${dateStr} (expected yyyy-MM-dd)`);
 }
 
 function startOfDay(d: Date): Date {
@@ -84,17 +96,19 @@ For today only, api block.appendDailyNoteBlock can append directly by notebook I
         let before: Date | undefined;
         let after: Date | undefined;
         if (atDate) {
-            const d = normalizeDate(atDate);
+            const d = parseLocalDate(atDate);
             before = endOfDay(d);
             after = startOfDay(d);
         } else {
             before = beforeDate
-                ? endOfDay(normalizeDate(beforeDate))
+                ? endOfDay(parseLocalDate(beforeDate))
                 : undefined;
             after = afterDate
-                ? startOfDay(normalizeDate(afterDate))
+                ? startOfDay(parseLocalDate(afterDate))
                 : undefined;
             if (!before && !after) {
+                // Assume the CLI and SiYuan kernel use the same time zone.
+                // The kernel's daily-note write endpoints use its own local date.
                 const today = new Date();
                 before = endOfDay(today);
                 after = startOfDay(today);

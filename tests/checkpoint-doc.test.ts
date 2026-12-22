@@ -95,7 +95,7 @@ test('checkpoint-doc schema exposes its write side effects and read/write docume
     ]);
 });
 
-test('checkpoint-doc creates kernel history and the existing local package on supported kernels', async () => {
+test('checkpoint-doc reports history request acceptance separately from the written local package', async () => {
     const outDir = mkdtempSync(join(tmpdir(), 'siyuan-checkpoint-supported-'));
     const { ctx, calls } = makeContext({ version: '3.7.0' });
 
@@ -108,7 +108,7 @@ test('checkpoint-doc creates kernel history and the existing local package on su
                 .length,
             1
         );
-        assert.equal(details.kernelHistory.status, 'created');
+        assert.equal(details.kernelHistory.status, 'accepted');
         assert.equal(details.localRecovery.status, 'created');
         assert.equal(details.stats.blockCount, 0);
         assert.equal(
@@ -261,7 +261,7 @@ test('checkpoint-doc preserves the local package and reports layer status when h
     }
 });
 
-test('checkpoint-doc still preserves kernel history when local package preparation fails', async () => {
+test('checkpoint-doc preserves history acceptance when local package preparation fails', async () => {
     const outDir = mkdtempSync(
         join(tmpdir(), 'siyuan-checkpoint-local-read-fail-')
     );
@@ -283,7 +283,7 @@ test('checkpoint-doc still preserves kernel history when local package preparati
                         error: { message: string };
                     };
                 };
-                assert.equal(details.kernelHistory.status, 'created');
+                assert.equal(details.kernelHistory.status, 'accepted');
                 assert.equal(details.localRecovery.status, 'failed');
                 assert.equal(
                     details.localRecovery.error.message,
@@ -320,7 +320,7 @@ test('checkpoint-doc preserves kernel history status when local package writing 
                     kernelHistory: { status: string };
                     localRecovery: { status: string; dir: string };
                 };
-                assert.equal(details.kernelHistory.status, 'created');
+                assert.equal(details.kernelHistory.status, 'accepted');
                 assert.equal(details.localRecovery.status, 'failed');
                 assert.match(details.localRecovery.dir, /not-a-directory/);
                 return true;

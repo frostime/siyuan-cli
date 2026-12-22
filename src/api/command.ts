@@ -191,7 +191,10 @@ export function describeEndpoint(id: string): void {
               }
             : undefined,
         ...(schema.format ? { format: '[Function]' } : {}),
-        ...(schema.transport ? { transport: '[Function]' } : {})
+        ...(schema.transport ? { transport: '[Function]' } : {}),
+        ...(schema.prepareRequest ? { prepareRequest: '[Function]' } : {}),
+        ...(schema.requiredKernelVersion ? { requiredKernelVersion: '[Function]' } : {}),
+        ...(schema.filterError ? { filterError: '[Function]' } : {})
     };
     out({ ...entry, schema: serializable });
 }
@@ -444,7 +447,7 @@ function buildEndpointSubCommand(entry: RegisteredEndpoint) {
             },
             debug: {
                 type: 'boolean',
-                description: 'Show debug info (curl equivalent)',
+                description: 'Show request debug info',
                 default: false
             },
             print: {

@@ -306,13 +306,16 @@ export type JSONSchemaProperty = {
     items?: JSONSchemaProperty;
     properties?: Record<string, JSONSchemaProperty>;
     required?: readonly string[];
-    additionalProperties?: boolean;
+    additionalProperties?: boolean | JSONSchemaProperty;
+    anyOf?: readonly JSONSchemaProperty[];
     format?: string;
 };
 
 export type JSONSchema = JSONSchemaProperty & {
     type: 'object';
     properties: Record<string, JSONSchemaProperty>;
+    if?: JSONSchemaProperty;
+    then?: JSONSchemaProperty;
 };
 
 // ————— CLI behavior —————
@@ -408,7 +411,7 @@ export interface CallerContext {
 }
 
 export interface PermissionEngineLike {
-    checkEndpoint(id: string): void;
+    checkEndpoint(id: string, action?: PermissionAction): void;
     checkTool(id: string): void;
     checkContentRef(
         ref: { kind: ResourceKind; value: string; access: 'read' | 'write' },
@@ -450,7 +453,13 @@ export interface EndpointSchema<TResponseData = unknown> {
     /** Authored endpoint classification. */
     classification: AuthoredEndpointClassification;
 
+    /** Prepare runtime payload/defaults and action before permission and dry-run checks. */
+    prepareRequest?: (payload: unknown) => { payload: unknown; action: PermissionAction };
     minKernelVersion?: string;
+    /** Additional field-specific minimum, evaluated only when those fields are used. */
+    requiredKernelVersion?: (payload: unknown) => string | undefined;
+    /** Whitelist and permission-filter structured kernel error data before display. */
+    filterError?: (data: unknown, engine: PermissionEngineLike, context: ResponseFilterContext) => Promise<unknown>;
     deprecated?: { replacement?: string; removeAt?: string; reason?: string };
     /** For endpoints that use multipart/form-data instead of JSON body. */
     multipart?: { fileFields: string[] };
@@ -501,6 +510,8 @@ export interface CallEndpointOptions {
 }
 
 export interface ToolContext {
+    /** Verified kernel-host workspace directory, when local materialization supplied it. */
+    workspaceDir?: string;
     client: unknown;
     registry: unknown;
     permission: PermissionEngineLike;

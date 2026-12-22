@@ -49,8 +49,8 @@ test('link text: strips markdown-breaking characters', () => {
 
 test('markdown: image/audio/video extensions become embedded media', () => {
     assert.equal(buildAssetMarkdown('assets/a-1.png', 'a.png'), '![a.png](assets/a-1.png)');
-    assert.equal(buildAssetMarkdown('assets/b-2.mp3', 'b.mp3'), '![b.mp3](assets/b-2.mp3)');
-    assert.equal(buildAssetMarkdown('assets/c-3.mp4', 'c.mp4'), '![c.mp4](assets/c-3.mp4)');
+    assert.equal(buildAssetMarkdown('assets/b-2.mp3', 'b.mp3'), '<audio controls="controls" src="assets/b-2.mp3"></audio>');
+    assert.equal(buildAssetMarkdown('assets/c-3.mp4', 'c.mp4'), '<video controls="controls" src="assets/c-3.mp4"></video>');
     assert.equal(buildAssetMarkdown('assets/d-4.SVG', 'd.SVG'), '![d.SVG](assets/d-4.SVG)');
 });
 

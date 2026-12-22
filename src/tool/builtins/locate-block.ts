@@ -1,8 +1,8 @@
 import type { ToolSchema } from '@/shared/schema.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
+import { getOrderedSiblingIds } from '@/shared/block-order.js';
 
 interface BlockRow {
-    rowid: number;
     id: string;
     parent_id: string;
     root_id: string;
@@ -225,7 +225,7 @@ If several targets fit, see: siyuan-cli skill read recipes/find-target.md`,
             };
         }
 
-        const sql = `SELECT rowid, id, parent_id, root_id, box, type, subtype, content, markdown, sort
+        const sql = `SELECT id, parent_id, root_id, box, type, subtype, content, markdown, sort
             FROM blocks
             WHERE ${conditions.join(' AND ')}
             ORDER BY sort ASC
@@ -281,36 +281,16 @@ If several targets fit, see: siyuan-cli skill read recipes/find-target.md`,
                     // sibling context is best-effort
                 }
 
-                // Some SiYuan block types return empty previous/next from getBlockSiblingID.
-                // Fall back to SQL sibling lookup so context mode remains useful for edit targeting.
-                if (!prevId) {
+                // Preserve native navigation neighbors; fill missing sides from the
+                // indexed parent group in document order, never from SQLite rowids.
+                if (!prevId || !nextId) {
                     try {
-                        const siblingRows = await ctx.callEndpoint<Array<{ id: string }>>('query.sql', {
-                            stmt: `SELECT id FROM blocks
-                                WHERE parent_id = '${escapeSqliteLiteral(row.parent_id)}'
-                                  AND id != '${escapeSqliteLiteral(row.id)}'
-                                  AND rowid < ${row.rowid}
-                                ORDER BY rowid DESC
-                                LIMIT 1`
-                        });
-                        prevId = siblingRows[0]?.id ?? '';
+                        const siblings = await getOrderedSiblingIds(ctx, row);
+                        const index = siblings.indexOf(row.id);
+                        if (!prevId) prevId = siblings[index - 1] ?? '';
+                        if (!nextId) nextId = siblings[index + 1] ?? '';
                     } catch {
-                        // SQL sibling fallback is best-effort
-                    }
-                }
-                if (!nextId) {
-                    try {
-                        const siblingRows = await ctx.callEndpoint<Array<{ id: string }>>('query.sql', {
-                            stmt: `SELECT id FROM blocks
-                                WHERE parent_id = '${escapeSqliteLiteral(row.parent_id)}'
-                                  AND id != '${escapeSqliteLiteral(row.id)}'
-                                  AND rowid > ${row.rowid}
-                                ORDER BY rowid ASC
-                                LIMIT 1`
-                        });
-                        nextId = siblingRows[0]?.id ?? '';
-                    } catch {
-                        // SQL sibling fallback is best-effort
+                        // Neighbor previews are best-effort; do not invent an order.
                     }
                 }
 

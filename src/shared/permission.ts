@@ -89,12 +89,15 @@ export class ContentDeniedError extends CliError {
 }
 
 export class BlockNotFoundError extends CliError {
+    public readonly ids: readonly string[];
+
     constructor(ids: string[]) {
         super(
             ExitCode.GENERAL,
             'BLOCK_NOT_FOUND',
             `Block id not found: ${ids.join(', ')}`
         );
+        this.ids = [...ids];
     }
 }
 
@@ -228,8 +231,8 @@ export class PermissionEngine implements PermissionEngineLike {
      *  - Resource-qualified rules exist for this caller → defer (return void)
      *  - No rules match → apply default
      */
-    checkEndpoint(id: string): void {
-        this._checkCaller({ endpoint: id }, `endpoint "${id}"`);
+    checkEndpoint(id: string, action?: PermissionAction): void {
+        this._checkCaller({ endpoint: id, ...(action ? { action } : {}) }, `endpoint "${id}"`);
     }
 
     checkTool(id: string): void {
@@ -345,7 +348,8 @@ export class PermissionEngine implements PermissionEngineLike {
             const rows = await this.client.call<
                 Array<{ id: string; box: string; path: string }>
             >('/api/query/sql', {
-                stmt: `SELECT id, box, path FROM blocks WHERE id IN (${quoted})`
+                stmt: `SELECT id, box, path FROM blocks WHERE id IN (${quoted}) LIMIT ${missing.length}`,
+                mode: 'readonly'
             });
             for (const row of rows) {
                 const value = { notebook: row.box, path: row.path };

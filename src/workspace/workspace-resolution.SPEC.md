@@ -94,7 +94,11 @@ workspaceDir/conf/conf.json
   → return http://127.0.0.1:<port>
 ```
 
-The verification request carries the resolved workspace token. Path comparison is normalized and case-insensitive on Windows. The resolver does not start SiYuan and does not use a default seed Kernel; a missing configuration, missing port, unreachable Kernel, or mismatched runtime workspace is a resolution failure.
+The verification request carries the resolved workspace token. Windows drive and UNC paths compare without case sensitivity; POSIX paths preserve case even when inspected on Windows. The resolver does not start SiYuan and does not use a default seed Kernel; a missing configuration, missing port, unreachable Kernel, or mismatched runtime workspace is a resolution failure.
+
+When an existing directory verification returns `siyuanVer`, kernels below the maintained minimum 3.8.0 emit a non-blocking `UNSUPPORTED_KERNEL` warning. Named/current connection verification uses its existing version ping and includes compatibility warnings in results. No extra per-request version probe is added.
+
+Verification failures retain `WORKSPACE_VERIFY_FAILED` and exit 2. `details.reason` distinguishes `connection`, `timeout`, `authentication`, `access-denied`, `http-error`, `kernel-error`, `invalid-response`, and `workspace-mismatch`; status/code details are preserved when available. Only a successful response with a different runtime path is a workspace mismatch. Authentication, access and malformed-response failures must not suggest that identity was checked and found different.
 
 The verification step is required even though the port comes from `conf.json`: a stale or reused port must not silently connect a command to another workspace.
 

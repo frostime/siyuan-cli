@@ -2,7 +2,8 @@ import type { EndpointSchema } from '@/shared/schema.js';
 
 export const schema: EndpointSchema = {
     endpoint: '/api/history/createDocHistory',
-    summary: 'Create kernel history for a document',
+    summary: 'Request kernel history for a document',
+    description: 'A successful response means the kernel accepted the request; it does not verify that the history was saved to disk.',
     payload: {
         type: 'object',
         required: ['id'],
@@ -33,5 +34,5 @@ export const schema: EndpointSchema = {
     guard: {
         payloadTargets: [{ path: 'id', kind: 'id', access: 'write' }]
     },
-    format: () => 'Document history created.'
+    format: () => 'Kernel accepted the document history request; disk persistence is not verified.'
 };

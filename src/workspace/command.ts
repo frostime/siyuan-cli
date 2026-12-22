@@ -191,6 +191,7 @@ const addCommand = defineCommand({
                 const materialized = await materializeWorkspace(resolved);
                 const client = new SiyuanClient(materialized);
                 const ping = await client.ping();
+                for (const warning of ping.warnings ?? []) process.stderr.write(JSON.stringify({ warning: 'UNSUPPORTED_KERNEL', message: warning }) + '\n');
                 if (!ping.ok) {
                     const diagnosis = await diagnoseConnection(materialized.baseUrl);
                     const hint =
@@ -349,6 +350,7 @@ const verifyCommand = defineCommand({
                             baseUrl: materialized.baseUrl,
                             ok: ping.ok,
                             version: ping.version,
+                            ...(ping.warnings ? { warnings: ping.warnings } : {}),
                             message: ping.message,
                             elapsedMs: Date.now() - t0,
                             ...(diagnosis ? { diagnosis } : {})
@@ -360,6 +362,7 @@ const verifyCommand = defineCommand({
                             ok: false,
                             message: err.message,
                             error: err.errorType,
+                            ...(err.details !== undefined ? { details: err.details } : {}),
                             elapsedMs: Date.now() - t0
                         });
                     }
@@ -377,6 +380,7 @@ const verifyCommand = defineCommand({
             const diagnosis = ping.ok
                 ? undefined
                 : await diagnoseConnection(materialized.baseUrl);
+            for (const warning of ping.warnings ?? []) process.stderr.write(JSON.stringify({ warning: 'UNSUPPORTED_KERNEL', message: warning }) + '\n');
             const result = {
                 ok: ping.ok,
                 workspace: resolved.name,
@@ -384,6 +388,7 @@ const verifyCommand = defineCommand({
                 projectConfigPath: resolved.projectConfigPath ?? null,
                 baseUrl: materialized.baseUrl,
                 version: ping.version,
+                ...(ping.warnings ? { warnings: ping.warnings } : {}),
                 message: ping.message,
                 elapsedMs: Date.now() - t0,
                 ...(diagnosis ? { diagnosis } : {})

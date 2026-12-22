@@ -3,6 +3,7 @@ import type { EndpointSchema } from '@/shared/schema.js';
 
 // System APIs
 import { schema as systemVersion } from './system/version.js';
+import { schema as systemGetWorkspaceInfo } from './system/getWorkspaceInfo.js';
 import { schema as systemBootProgress } from './system/bootProgress.js';
 import { schema as systemCurrentTime } from './system/currentTime.js';
 import { schema as systemGetConf } from './system/getConf.js';
@@ -47,6 +48,7 @@ import { schema as filetreeSearchDocs } from './filetree/searchDocs.js';
 import { schema as blockGetBlockKramdown } from './block/getBlockKramdown.js';
 import { schema as blockGetBlockKramdowns } from './block/getBlockKramdowns.js';
 import { schema as blockGetChildBlocks } from './block/getChildBlocks.js';
+import { schema as blockGetDocBlocksOrders } from './block/getDocBlocksOrders.js';
 import { schema as blockGetDocInfo } from './block/getDocInfo.js';
 import { schema as blockGetDocsInfo } from './block/getDocsInfo.js';
 import { schema as blockGetTailChildBlocks } from './block/getTailChildBlocks.js';
@@ -124,6 +126,7 @@ import { schema as networkForwardProxy } from './network/forwardProxy.js';
 const schemas: EndpointSchema<any>[] = [
     // System
     systemVersion,
+    systemGetWorkspaceInfo,
     systemBootProgress,
     systemCurrentTime,
     systemGetConf,
@@ -163,6 +166,7 @@ const schemas: EndpointSchema<any>[] = [
     blockGetBlockKramdown,
     blockGetBlockKramdowns,
     blockGetChildBlocks,
+    blockGetDocBlocksOrders,
     blockGetDocInfo,
     blockGetDocsInfo,
     blockGetTailChildBlocks,

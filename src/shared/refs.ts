@@ -86,7 +86,8 @@ export function buildOutgoingRefsSql(docId: string): string {
 FROM refs AS R
 LEFT JOIN blocks AS B ON B.id = R.block_id
 WHERE R.root_id = '${escapedDocId}'
-ORDER BY B.rowid ASC`;
+ORDER BY B.rowid ASC
+LIMIT -1`;
 }
 
 export function buildBacklinksSql(id: string, limit: number): string {
@@ -118,7 +119,7 @@ export function buildBlocksByIdsSql(ids: string[]): string {
     const unique = [...new Set(ids)].filter(Boolean);
     if (unique.length === 0) return 'SELECT id, type, subtype, content, markdown FROM blocks WHERE 1=0';
     const escaped = unique.map((id) => `'${escapeSqliteLiteral(id)}'`).join(', ');
-    return `SELECT id, type, subtype, content, markdown FROM blocks WHERE id IN (${escaped})`;
+    return `SELECT id, type, subtype, content, markdown FROM blocks WHERE id IN (${escaped}) LIMIT ${unique.length}`;
 }
 
 export function resolveFirstBlockRedirect(sourceBlockId: string, info: BlockTreeInfo | undefined): RedirectTarget {

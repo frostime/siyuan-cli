@@ -8,6 +8,8 @@ export const schema: EndpointSchema<{
 }> = {
     endpoint: '/api/filetree/listDocsByPath',
     summary: 'List documents by path',
+    description:
+        'Omitted sort and maxListCount follow SiYuan file tree settings, so the returned list is not guaranteed exhaustive. maxListCount 0 or less removes only the count limit; hidden documents remain excluded unless showHidden is true.',
     payload: {
         type: 'object',
         required: ['notebook', 'path'],
@@ -25,11 +27,20 @@ export const schema: EndpointSchema<{
             sort: { type: 'integer', description: 'Sort method' },
             maxListCount: {
                 type: 'integer',
-                description: 'Maximum items to return'
+                description:
+                    'Maximum items to return; omit to use the SiYuan file tree limit, 0 or less for no count limit'
             },
             flashcard: {
                 type: 'boolean',
                 description: 'Include flashcard-related information'
+            },
+            showHidden: {
+                type: 'boolean',
+                description: 'Include documents hidden in the file tree; omitted excludes hidden documents'
+            },
+            ignoreMaxListHint: {
+                type: 'boolean',
+                description: 'Suppress the SiYuan notification hint when maxListCount truncates the list'
             }
         }
     },

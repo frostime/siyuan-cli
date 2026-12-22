@@ -434,6 +434,7 @@ const verifyCommand = defineCommand({
                 projectConfigPath: resolved.projectConfigPath ?? null,
                 baseUrl: materialized.baseUrl,
                 version: ping.version,
+                ...(ping.warnings ? { warnings: ping.warnings } : {}),
                 message: ping.message,
                 elapsedMs: Date.now() - startedAt,
                 ...(diagnosis ? { diagnosis } : {})
@@ -445,6 +446,7 @@ const verifyCommand = defineCommand({
                 process.exitCode = ExitCode.NETWORK;
                 return;
             }
+            for (const warning of ping.warnings ?? []) process.stderr.write(JSON.stringify({ warning: 'UNSUPPORTED_KERNEL', message: warning }) + '\n');
             printSuccess(
                 print,
                 result,
