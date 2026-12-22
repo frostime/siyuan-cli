@@ -63,6 +63,7 @@ Run `siyuan-cli skill read <path>` for the matching resource. Without a path it 
 | Write block refs, tags, IAL or embedded queries | `siyuan-guide/markdown.md` |
 | CLI flags, streams, input sources or errors | `cli-usage/cli-overview.md` |
 | Configuration, precedence or project files | `cli-usage/workspace-config.md` |
+| Configure, migrate or explain policy with the user | `recipes/configure-policy.md` |
 | Permissions, approval or raw API boundaries | `cli-usage/permission.md` |
 | Reusable missing endpoint or multi-call workflow | `cli-usage/extension.md` (use a downstream skill for policy or templates) |
 

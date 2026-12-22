@@ -14,6 +14,7 @@ import {
 } from './project-config.js';
 import { CliError, ExitCode } from '../shared/errors.js';
 import { resolveWorkspaceDirToBaseUrl } from './resolver.js';
+import { getAuthToken } from './auth.js';
 import { findActiveBinding } from './binding/protocol.js';
 import type { ProcessObserver } from './binding/observation.js';
 import type {
@@ -155,7 +156,8 @@ export function resolveWorkspace(
         overrides.token ??
         process.env['SIYUAN_CLI_TOKEN'] ??
         resolveTokenSource(entry.tokenSource) ??
-        resolveTokenString(entry.token);
+        resolveTokenString(entry.token) ??
+        getAuthToken(name, config.loadedFromPath);
     return {
         name,
         ...(entry.baseUrl ? { baseUrl: entry.baseUrl } : {}),

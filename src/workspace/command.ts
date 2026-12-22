@@ -17,6 +17,7 @@ import { SiyuanClient } from '../shared/client.js';
 import { CliError, ExitCode, fatalError, toCliError } from '../shared/errors.js';
 import { diagnoseConnection } from './diagnostics.js';
 import { getConfigPath } from './paths.js';
+import { getAuthToken, removeAuthToken, saveAuthToken } from './auth.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -130,9 +131,8 @@ const addCommand = defineCommand({
                 );
             }
 
-            const tokenValue =
-                args.token ? args.token
-                : args['token-env'] ? `@env:${args['token-env']}`
+            const refToken =
+                args['token-env'] ? `@env:${args['token-env']}`
                 : args['token-file'] ? `@file:${args['token-file']}`
                 : args['token-command'] ? `@cmd:${args['token-command']}`
                 : undefined;
@@ -141,7 +141,7 @@ const addCommand = defineCommand({
                 ...(args['workspace-dir']
                     ? { workspaceDir: args['workspace-dir'] }
                     : { baseUrl: args.url }),
-                ...(tokenValue ? { token: tokenValue } : {})
+                ...(refToken ? { token: refToken } : {})
             };
 
             // Verify connectivity unless skipped
@@ -152,7 +152,8 @@ const addCommand = defineCommand({
                     current: args.name
                 };
                 const resolved = resolveWorkspace(verifyConfig, {
-                    workspace: args.name
+                    workspace: args.name,
+                    ...(args.token ? { token: args.token } : {})
                 });
                 const materialized = await materializeWorkspace(resolved);
                 const client = new SiyuanClient(materialized);
@@ -182,6 +183,10 @@ const addCommand = defineCommand({
             }
 
             saveConfig(config);
+            let authFile: string | undefined;
+            if (args.token) {
+                authFile = saveAuthToken(args.name, args.token, config.loadedFromPath);
+            }
 
             out({
                 added: args.name,
@@ -189,7 +194,8 @@ const addCommand = defineCommand({
                 ...(args['workspace-dir']
                     ? { workspaceDir: args['workspace-dir'] }
                     : {}),
-                hasToken: Boolean(entry.token),
+                hasToken: Boolean(args.token || refToken),
+                ...(authFile ? { tokenStoredIn: authFile } : {}),
                 isCurrent: config.current === args.name,
                 policy: {
                     hint: 'Uses v2 defaults (read/add/edit=allow, delete=confirm; builtin-default guards active). Run \`siyuan-cli config explain\` to inspect.',
@@ -394,6 +400,8 @@ const showCommand = defineCommand({
             const resolved = resolveWorkspace(config, { workspace: args.name });
             const ws = config.workspaces[resolved.name]!;
 
+            const authToken = getAuthToken(resolved.name, config.loadedFromPath);
+            const hasStoredToken = Boolean(ws.token || ws.tokenSource || authToken);
             out({
                 name: resolved.name,
                 baseUrl: resolved.baseUrl ?? null,
@@ -401,9 +409,16 @@ const showCommand = defineCommand({
                 isCurrent: resolved.name === config.current,
                 token: args['reveal-token']
                     ? (resolved.token ?? null)
-                    : ws.token || ws.tokenSource
+                    : hasStoredToken
                       ? '[hidden]'
                       : null,
+                tokenLocation: ws.token
+                    ? 'config.yaml'
+                    : ws.tokenSource
+                      ? 'config.yaml (legacy tokenSource)'
+                      : authToken
+                        ? 'auth.json'
+                        : null,
                 tokenSource: ws.tokenSource ?? null
             });
         })
@@ -448,7 +463,8 @@ const removeCommand = defineCommand({
             }
 
             saveConfig(config);
-            out({ removed: args.name });
+            const removedAuth = removeAuthToken(args.name, config.loadedFromPath);
+            out({ removed: args.name, ...(removedAuth ? { authRemoved: true } : {}) });
         })
 });
 

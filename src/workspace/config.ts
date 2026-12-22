@@ -74,6 +74,8 @@ export interface AppConfig {
     };
     /** Original schemaVersion read from disk (1 or 2). */
     sourceSchemaVersion?: number;
+    /** Path this config was loaded from (used to locate sibling auth.json). */
+    loadedFromPath?: string;
 }
 
 const SCHEMA_VERSION = 2;
@@ -417,7 +419,8 @@ export function loadConfig(configPath?: string): AppConfig {
                 current: (parsed['current'] as string | undefined) ?? '',
                 workspaces,
                 defaults,
-                sourceSchemaVersion: SCHEMA_VERSION
+                sourceSchemaVersion: SCHEMA_VERSION,
+                loadedFromPath: path
             };
         }
 
@@ -438,7 +441,7 @@ export function loadConfig(configPath?: string): AppConfig {
             }
             warnRulesSmoke('defaults', rawDefaults?.['permission'] as PermissionConfig | undefined);
             emitLegacySchemaNotice(path);
-            return convertRawV1ConfigToV2(parsed).config;
+            return { ...convertRawV1ConfigToV2(parsed).config, loadedFromPath: path };
         }
 
         throw new CliError(

@@ -244,15 +244,13 @@ siyuan-cli workspace list                # list all configured workspaces
 siyuan-cli workspace verify local       # test connection and auth
 ```
 
-Tokens can be stored literally or sourced from environment variables at runtime:
+Tokens can be stored in the sibling `auth.json` (`{ "prod": "<token>" }`, written automatically by `workspace add --token` so `config.yaml` stays credential-free) or referenced in `config.yaml` via `@env:VAR`, `@file:PATH`, or `@cmd:CMD`:
 
 ```yaml
 workspaces:
   prod:
     baseUrl: http://192.168.1.100:6806
-    tokenSource:
-      type: env
-      value: SIYUAN_TOKEN       # resolved at call time, never written to config
+    token: "@env:SIYUAN_TOKEN"       # resolved at call time, never written to disk
 ```
 
 ### Workspace selection
