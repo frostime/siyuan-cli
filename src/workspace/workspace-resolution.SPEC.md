@@ -76,6 +76,7 @@ For a named workspace, token priority is:
   → $SIYUAN_CLI_TOKEN
   → legacy tokenSource (env | file | command)
   → workspace token (literal or @env:VAR / @file:PATH / @cmd:CMD; @@ escapes literal @)
+  → sibling auth.json[workspaceName] ({ "<workspace>": "<token>" }, mode 0600 on POSIX)
 ```
 
 Credentials belong to global workspace configuration, not project files.

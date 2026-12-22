@@ -78,9 +78,10 @@ Runtime token priority (highest first):
 1. `--token <value>`
 2. `$SIYUAN_CLI_TOKEN`
 3. Legacy `tokenSource` (if present in a v1 config)
-4. Workspace `token` (supports plain literal, `@env:VAR`, `@file:PATH`, `@cmd:CMD`; prefix `@@` escapes a literal `@`)
+4. Workspace `token` in `config.yaml` (plain literal, `@env:VAR`, `@file:PATH`, `@cmd:CMD`; prefix `@@` escapes a literal `@`)
+5. Sibling `auth.json` next to `config.yaml` (`{ "<workspaceName>": "<token>" }`, mode `0600` on POSIX)
 
-Credentials belong only to global config; project files hard-reject them.
+`siyuan-cli workspace add <name> --token <token>` stores literal tokens in `auth.json` so `config.yaml` stays credential-free (safe to share or let Agents edit). Never read or print `auth.json`. Credentials belong only to global config; project files hard-reject them.
 
 ## Project config (`.siyuan-cli.yaml`)
 
