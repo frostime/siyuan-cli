@@ -148,6 +148,7 @@ test('unsupported or mistyped options fail before the selected command runs', ()
         { args: ['current', 'which', '--workspace', 'local'], option: '--workspace' },
         { args: ['api', 'list', '--workspace=local'], option: '--workspace' },
         { args: ['api', 'notebook.createNotebook', '--name', 'never-create', '--dry-rnu'], option: '--dry-rnu' },
+        { args: ['api', 'notebook.createNotebook', '--name', 'never-create', '--dryRun'], option: '--dryRun' },
         { args: ['api', 'raw', 'system.version', '--dry-run'], option: '--dry-run' }
     ];
     for (const { args, option } of cases) {

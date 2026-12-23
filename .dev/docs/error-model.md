@@ -42,6 +42,8 @@ Approval and warning events may also be emitted as JSON lines on stderr during a
 
 The CLI checks options against the selected command's argument definitions before it runs the command. An invalid option fails with empty stdout and an actionable stderr error; it must not silently default to a different workspace or skip a requested operation mode. `src/cli.ts` owns command selection, and `src/shared/cli-options.ts` owns option validation. Workspace resolution and payload validation remain separate.
 
+Option names and explicitly declared aliases are case-sensitive and matched exactly; no camelCase, hyphen, or underscore variants are inferred. Boolean options retain the explicit `--no-<name>` syntax, using the exact declared name or alias. Undeclared spellings fail with `UNKNOWN_OPTION` before citty parses values.
+
 ## Exit mechanics
 
 The CLI main process terminates only by event-loop drain: code that needs a specific exit status sets `process.exitCode` and returns. `process.exit()` is restricted to standalone helper processes that must terminate immediately regardless of open connections (currently the approval broker); every such call must carry a comment justifying the forced exit.

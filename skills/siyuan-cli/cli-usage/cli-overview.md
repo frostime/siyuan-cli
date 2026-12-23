@@ -38,7 +38,9 @@ Use `--print json` to automate calls to registered API endpoints and workflow to
 
 ## Endpoint and tool options
 
-Place command options after the full command name, as in `siyuan-cli api notebook.lsNotebooks --workspace local`. Registered `api <endpoint>` and `tool <id>` accept:
+Place command options after the full command name, as in `siyuan-cli api notebook.lsNotebooks --workspace local`. Use the exact, case-sensitive option names and explicitly listed aliases from `--help`; do not convert between camelCase, hyphens, or underscores. For example, use `--baseUrl`, not `--base-url`. Boolean options also accept `--no-<name>` to disable them, with the name or alias spelled exactly as declared.
+
+Registered `api <endpoint>` and `tool <id>` accept:
 
 | Flag | Short | Meaning |
 |------|-------|---------|

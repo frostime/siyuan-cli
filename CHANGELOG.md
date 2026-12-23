@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.18.1] - 2026-12-23
 
+### Changed
+
+- Command options now require exact, case-sensitive names or explicitly declared aliases; camelCase, hyphen, and underscore variants are no longer inferred.
+
 ### Fixed
 
 - Misplaced, unsupported, and valueless command options now fail before execution instead of silently selecting defaults or dropping requested operation modes.
