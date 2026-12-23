@@ -11,11 +11,15 @@ const configRoot = mkdtempSync(join(tmpdir(), 'siyuan-cli-entry-'));
 function runCli(...args: string[]) {
     return spawnSync(
         process.execPath,
-        ['--import', 'tsx', join(repoRoot, 'src', 'cli.ts'), ...args],
+        ['--import', import.meta.resolve('tsx'), join(repoRoot, 'src', 'cli.ts'), ...args],
         {
-            cwd: repoRoot,
+            cwd: configRoot,
             encoding: 'utf-8',
-            env: { ...process.env, SIYUAN_CLI_CONFIG: configRoot }
+            env: {
+                ...process.env,
+                SIYUAN_CLI_CONFIG: configRoot,
+                TSX_TSCONFIG_PATH: join(repoRoot, 'tsconfig.json')
+            }
         }
     );
 }
@@ -75,11 +79,11 @@ test('custom API, tool, extension, endpoint, and tool help use the canonical com
     const cases = [
         {
             args: ['api', '-h'],
-            expected: /siyuan-cli api \[OPTIONS\] <command>/
+            expected: /siyuan-cli api <command> \[OPTIONS\]/
         },
         {
             args: ['tool', '-h'],
-            expected: /siyuan-cli tool \[OPTIONS\] <command>/
+            expected: /siyuan-cli tool <command> \[OPTIONS\]/
         },
         {
             args: ['extension', '-h'],
@@ -118,4 +122,86 @@ test('skill install rejects bad agent ids, removed flags, and conflicting scopes
 
     // Nothing was installed, so no install registry was created.
     assert.ok(!existsSync(join(configRoot, 'skill-installs.json')));
+});
+
+test('options misplaced before a command cannot fall back to the default workspace or execute', () => {
+    const cases = [
+        { args: ['--workspace', 'local', 'api', 'notebook.lsNotebooks'], option: '--workspace' },
+        { args: ['api', '--workspace=local', 'notebook.lsNotebooks'], option: '--workspace' },
+        { args: ['tool', '-w', 'local', 'get-block-info', 'block-id'], option: '-w' },
+        { args: ['api', '--dry-run', 'notebook.createNotebook', '--name', 'never-create'], option: '--dry-run' },
+        { args: ['api', '--', 'list', '--group', 'notebook'], option: '--' }
+    ];
+    for (const { args, option } of cases) {
+        const result = runCli(...args);
+        assert.equal(result.status, 1, result.stderr);
+        assert.equal(result.stdout, '');
+        const error = JSON.parse(result.stderr);
+        assert.equal(error.error, 'OPTION_MISPLACED', result.stderr);
+        assert.ok(error.message.includes(option));
+        assert.match(error.hint, /after/i);
+    }
+});
+
+test('unsupported or mistyped options fail before the selected command runs', () => {
+    const cases = [
+        { args: ['current', 'which', '--workspace', 'local'], option: '--workspace' },
+        { args: ['api', 'list', '--workspace=local'], option: '--workspace' },
+        { args: ['api', 'notebook.createNotebook', '--name', 'never-create', '--dry-rnu'], option: '--dry-rnu' },
+        { args: ['api', 'raw', 'system.version', '--dry-run'], option: '--dry-run' }
+    ];
+    for (const { args, option } of cases) {
+        const result = runCli(...args);
+        assert.equal(result.status, 1, result.stderr);
+        assert.equal(result.stdout, '');
+        const error = JSON.parse(result.stderr);
+        assert.equal(error.error, 'UNKNOWN_OPTION', result.stderr);
+        assert.ok(error.message.includes(option));
+        assert.match(error.hint, /--help|--workspace/);
+    }
+});
+
+test('a workspace lookup error requires a workspace name, not just the presence of the flag', () => {
+    const command = ['api', 'notebook.lsNotebooks'];
+    for (const args of [['--workspace'], ['--workspace='], ['-w', '--print', 'json', 'not-a-value']]) {
+        const result = runCli(...command, ...args);
+        assert.equal(result.status, 1, result.stderr);
+        assert.equal(result.stdout, '');
+        const error = JSON.parse(result.stderr);
+        assert.equal(error.error, 'OPTION_VALUE_REQUIRED', result.stderr);
+        assert.match(error.hint, /--workspace\s+<name>/);
+    }
+    for (const args of [['--workspace=not-configured'], ['-w', 'not-configured']]) {
+        const result = runCli(...command, ...args);
+        assert.equal(result.status, 2, result.stderr);
+        const error = JSON.parse(result.stderr);
+        assert.equal(error.error, 'WORKSPACE_NOT_FOUND', result.stderr);
+        assert.match(error.message, /not-configured/);
+    }
+});
+
+test('an empty option cannot select default migration targets', () => {
+    const result = runCli('config', 'migrate', '--file=', '--dry-run');
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, '');
+    const error = JSON.parse(result.stderr);
+    assert.equal(error.error, 'OPTION_VALUE_REQUIRED');
+    assert.match(error.message, /--file/);
+});
+
+test('a later boolean negation is honored rather than treated as truthy', () => {
+    const result = runCli('skill', 'install', '--global', '--no-global', '--project', '--dry-run', '--agent', 'pi');
+    assert.equal(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.dryRun, true);
+    assert.equal(output.targets[0].scope, 'project');
+});
+
+test('an empty shell variable cannot enable a boolean option', () => {
+    const result = runCli('api', 'notebook.createNotebook', '--name', 'never-create', '--dry-run', '--yes', '');
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, '');
+    const error = JSON.parse(result.stderr);
+    assert.equal(error.error, 'OPTION_VALUE_INVALID');
+    assert.match(error.message, /--yes/);
 });

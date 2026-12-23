@@ -264,7 +264,7 @@ const explainCommand = defineCommand({
         description: 'Show effective v2 policy, sources, builtin-default rules, and project relaxations.'
     },
     args: {
-        workspace: { type: 'string', description: 'Workspace override', alias: 'w' },
+        workspace: { type: 'string', description: 'Workspace override', alias: 'w', valueHint: 'name' },
         config: { type: 'string', description: 'Config file path override' }
     },
     run: ({ args }) =>

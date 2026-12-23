@@ -4,7 +4,8 @@
  * - `--print json` never yields text on stdout, and failures never yield
  *   anything on stdout;
  * - typo'd print modes fail instead of silently downgrading to compact;
- * - commands whose shape is fixed reject `--print` instead of ignoring it.
+ * - fixed JSON commands keep their output, and commands that do not accept
+ *   `--print` reject it rather than falling back to a different format.
  *
  * All cases here are kernel-free: they fail at argument parsing or print-mode
  * validation, before any Kernel request.
@@ -89,12 +90,22 @@ test('commands with fixed output reject --print instead of ignoring it', () => {
     }
 });
 
-test('plain-JSON commands accept --print and keep their shape', () => {
-    const result = runCli('api', 'list', '--print', 'json');
-    assert.equal(result.status, 0, result.stderr);
-    const parsed = JSON.parse(result.stdout) as unknown;
+test('fixed JSON commands keep their output with either print mode', () => {
+    const command = ['api', 'list', '--group', 'notebook'];
+    const defaultOutput = runCli(...command);
+    assert.equal(defaultOutput.status, 0, defaultOutput.stderr);
+    const parsed = JSON.parse(defaultOutput.stdout) as unknown;
     assert.ok(Array.isArray(parsed));
     assert.ok((parsed as unknown[]).length > 0);
+    for (const [placement, args] of [
+        ['root', ['--print', 'json', ...command]],
+        ['group', ['api', '--print', 'json', ...command.slice(1)]],
+        ['command', [...command, '--print', 'compact']]
+    ] as const) {
+        const result = runCli(...args);
+        assert.equal(result.status, 0, `${placement}: ${result.stderr}`);
+        assert.equal(result.stdout, defaultOutput.stdout);
+    }
 });
 
 test('--print placement does not change a dual-mode command result', () => {
@@ -127,8 +138,10 @@ test('--print placement does not change a dual-mode command result', () => {
 });
 
 test('tokens after -- are positional and never read as --print', () => {
-    const result = runCli('skill', 'read', '--', '--print=json');
-    assert.notEqual(stderrError(result).error, 'PRINT_MODE_UNSUPPORTED');
+    for (const literal of ['--print=json', '--help']) {
+        const result = runCli('skill', 'read', '--', literal);
+        assert.equal(stderrError(result).error, 'SKILL_RESOURCE_NOT_FOUND');
+    }
 });
 
 test('same command without --print still writes its text output', () => {

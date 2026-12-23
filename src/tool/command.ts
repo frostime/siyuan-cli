@@ -1,7 +1,7 @@
 import { defineCommand } from 'citty';
 import { colors } from 'consola/utils';
 import { join } from 'pathe';
-import { parsePayload } from '../shared/argv.js';
+import { parsePayload, workspaceOverrideArgs } from '../shared/argv.js';
 import { createJsonPrintExtra, resolvePrintMode } from '../shared/output.js';
 import { applyPayloadGuard } from '../api/guard.js';
 import { loadConfig, resolveEffectiveWorkspace } from '../workspace/config.js';
@@ -142,11 +142,6 @@ async function runTool(
             `Tool "${id}" not found.`,
             'Run `siyuan-cli tool list` to see all tools.'
         );
-    }
-
-    // Do not silently discard the removed limit from scripts that relied on it.
-    if (id === 'brute-edit' && args['maxSize'] !== undefined) {
-        throw new CliError(ExitCode.GENERAL, 'OPTION_REMOVED', '--maxSize has been removed; brute-edit no longer imposes a byte-size limit.');
     }
 
     const input = parsePayload({
@@ -294,14 +289,20 @@ function buildToolSubCommand(tool: ToolSchema) {
         );
     }
 
+    const removedLimit = () => new CliError(
+        ExitCode.GENERAL,
+        'OPTION_REMOVED',
+        '--maxSize has been removed; brute-edit no longer imposes a byte-size limit.',
+        'Check the document size separately if your workflow requires a byte-size limit.'
+    );
     return defineCommand({
-        meta: { name: tool.id, description: tool.summary },
+        meta: {
+            name: tool.id,
+            description: tool.summary,
+            ...(tool.id === 'brute-edit' ? { removedOptions: { maxSize: removedLimit, 'max-size': removedLimit } } : {})
+        },
         args: {
-            workspace: {
-                type: 'string',
-                description: 'Workspace to use',
-                alias: 'w'
-            },
+            ...workspaceOverrideArgs,
             debug: {
                 type: 'boolean',
                 description: 'Debug output',
@@ -343,7 +344,7 @@ function buildToolSubCommand(tool: ToolSchema) {
                     field,
                     prop.type === 'boolean'
                         ? { type: 'boolean', description: prop.description ?? field, default: false }
-                        : { type: 'string', description: prop.description ?? field }
+                        : { type: 'string', allowEmpty: true, description: prop.description ?? field }
                 ])
             )
         },
@@ -424,7 +425,7 @@ export function renderGroupedToolHelp(version?: string): string {
     const title = `Run built-in and user workflow tools. (siyuan-cli tool${version ? ` v${version}` : ''})`;
     lines.push(colors.gray(title));
     lines.push('');
-    lines.push(`${colors.underline(colors.bold('USAGE'))} ${colors.cyan('siyuan-cli tool [OPTIONS] <command>')}`);
+    lines.push(`${colors.underline(colors.bold('USAGE'))} ${colors.cyan('siyuan-cli tool <command> [OPTIONS]')}`);
     lines.push('');
 
     const all = toolRegistry.list();

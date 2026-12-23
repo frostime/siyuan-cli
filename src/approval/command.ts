@@ -188,6 +188,7 @@ const rejectCommand = defineCommand({
         },
         reason: {
             type: 'string',
+            allowEmpty: true,
             description: 'Optional reject reason shown to the caller'
         }
     },

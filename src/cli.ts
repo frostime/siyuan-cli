@@ -1,4 +1,4 @@
-import { defineCommand, runCommand, showUsage } from 'citty';
+import { defineCommand, runCommand, showUsage, type CommandDef } from 'citty';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'pathe';
@@ -16,10 +16,12 @@ import {
     renderExtensionHelp
 } from './extension/command.js';
 import { buildEndpointHelp, formatHelpGuideline } from './shared/argv.js';
-import { CliError, fatalError, toCliError } from './shared/errors.js';
+import { validateCommandOptions } from './shared/cli-options.js';
+import { CliError, ExitCode, fatalError, toCliError } from './shared/errors.js';
 import { assertPrintModeSupported, readPrintRequest, setPrintRequest } from './shared/output.js';
 
 const CLI_NAME = 'siyuan-cli';
+type CliCommand = CommandDef<any>;
 
 // Keep workflow advice out of the descriptions citty reuses in parent listings.
 declare module 'citty' {
@@ -56,9 +58,9 @@ const main = defineCommand({
     }
 });
 
-async function customShowUsage<T extends Record<string, unknown>>(
-    cmd: any,
-    parent?: any
+async function customShowUsage(
+    cmd: CliCommand,
+    parent?: CliCommand
 ): Promise<void> {
     const meta =
         typeof cmd.meta === 'function' ? await cmd.meta() : await cmd.meta;
@@ -134,82 +136,70 @@ function resolveValue<T>(input: T | Promise<T> | (() => T) | (() => Promise<T>))
         : Promise.resolve(input as T | Promise<T>);
 }
 
-async function resolveCommandForArgs(
-    cmd: any,
-    rawArgs: string[],
-    parent?: any
-): Promise<[any, any?]> {
-    const subCommands = await resolveValue(cmd.subCommands);
-    if (subCommands && Object.keys(subCommands).length > 0) {
-        const subCommandArgIndex = rawArgs.findIndex((arg) => !arg.startsWith('-'));
-        const subCommandName = rawArgs[subCommandArgIndex];
-        if (subCommandName && subCommands[subCommandName]) {
-            const subCommand = await resolveValue(subCommands[subCommandName]);
-            if (subCommand) {
-                return resolveCommandForArgs(
-                    subCommand,
-                    rawArgs.slice(subCommandArgIndex + 1),
-                    cmd
-                );
-            }
-        }
-    }
-    return [cmd, parent];
+function isHelp(arg?: string): boolean {
+    return arg === '--help' || arg === '-h';
 }
 
-/** Longest leading command path in rawArgs that resolves to a real subcommand. */
-async function resolveCommandPath(rawArgs: string[]): Promise<string[]> {
-    try {
-        const path: string[] = [];
-        let cmd: any = main;
-        for (const arg of rawArgs) {
-            if (arg.startsWith('-')) continue;
-            const subCommands = await resolveValue(cmd.subCommands);
-            const next = subCommands?.[arg];
-            if (!next) break;
-            cmd = await resolveValue(next);
-            path.push(arg);
+/** Follow the command path without skipping options the command has not accepted. */
+async function selectCommand(args: string[], path: string[]) {
+    let cmd: CliCommand = main;
+    let parent: CliCommand | undefined;
+    let index = 0;
+    while (true) {
+        const subCommands = await resolveValue(cmd.subCommands);
+        if (!subCommands || Object.keys(subCommands).length === 0) {
+            return { cmd, parent, args: args.slice(index), group: false };
         }
-        return path;
-    } catch {
-        // A broken command definition (e.g. an invalid cached extension) must not
-        // break error reporting itself; fall back to the root usage hint.
-        return [];
+        while (isHelp(args[index]) || args[index]?.startsWith('--print=')) index++;
+        const name = args[index];
+        if (!name || !Object.hasOwn(subCommands, name)) {
+            return { cmd, parent, args: args.slice(index), group: true };
+        }
+        parent = cmd;
+        cmd = await resolveValue(subCommands[name]!);
+        path.push(name);
+        index++;
     }
 }
 
-function getUnknownCommandHint(rawArgs: string[], error: unknown): string | undefined {
-    if (!error || typeof error !== 'object' || (error as { code?: string }).code !== 'E_UNKNOWN_COMMAND') {
-        return undefined;
+function unresolvedCommand(path: string[], next?: string): CliError {
+    const command = [CLI_NAME, ...path].join(' ');
+    if (next === '--') {
+        return new CliError(
+            ExitCode.GENERAL,
+            'OPTION_MISPLACED',
+            `The \`--\` separator cannot appear before a subcommand of \`${command}\`.`,
+            'Omit `--` before the command name. Use it after the complete command path and its options to pass literal positional values.'
+        );
     }
-    const command = rawArgs.find((arg) => !arg.startsWith('-'));
-    if (command !== 'api' && command !== 'tool') {
-        return undefined;
+    if (next?.startsWith('-')) {
+        const name = next.split('=', 1)[0];
+        return new CliError(
+            ExitCode.GENERAL,
+            'OPTION_MISPLACED',
+            `Option \`${name}\` cannot appear before a subcommand of \`${command}\`.`,
+            `Place options after the specific command that accepts them. Run \`${command} --help\` to see its subcommands.`
+        );
     }
-    const pending = getPendingExtensionCount(command);
-    if (pending === 0) {
-        return undefined;
+    const group = path[0];
+    let hint: string | undefined;
+    if (next && (group === 'api' || group === 'tool')) {
+        const pending = getPendingExtensionCount(group);
+        if (pending > 0) {
+            const label = group === 'api' ? 'API' : 'tool';
+            hint = `Found ${pending} uncached or stale ${label} extension(s). Run \`siyuan-cli extension cache\` and retry.`;
+        }
     }
-    const label = command === 'api' ? 'API' : 'tool';
-    return `Found ${pending} uncached or stale ${label} extension(s). Run \`siyuan-cli extension cache\` and retry.`;
+    return new CliError(ExitCode.GENERAL, 'ERROR', next ? `Unknown command \`${next}\`` : 'No command specified.', hint);
 }
 
 async function runCli(): Promise<void> {
     const rawArgs = process.argv.slice(2);
+    const path: string[] = [];
 
     try {
-        // `--print` is invocation-scoped: citty only forwards options that follow
-        // the leaf command name, so parse it here once for every command.
-        setPrintRequest(readPrintRequest(rawArgs));
-
-        if (rawArgs.includes('--help') || rawArgs.includes('-h')) {
-            // Help is text; a JSON request here can only be a caller mistake.
-            assertPrintModeSupported(
-                `siyuan-cli ${[...(await resolveCommandPath(rawArgs)), '--help'].join(' ')}`
-            );
-            await customShowUsage(...(await resolveCommandForArgs(main, rawArgs)));
-            return;
-        }
+        const { request, args } = readPrintRequest(rawArgs);
+        setPrintRequest(request);
 
         if (rawArgs.length === 1 && rawArgs[0] === '--version') {
             const meta =
@@ -221,14 +211,25 @@ async function runCli(): Promise<void> {
             return;
         }
 
-        await runCommand(main, { rawArgs });
+        const selected = await selectCommand(args, path);
+        const command = [CLI_NAME, ...path].join(' ');
+        const separator = args.indexOf('--');
+        if ((separator < 0 ? args : args.slice(0, separator)).some(isHelp)) {
+            assertPrintModeSupported(`${command} --help`);
+            await customShowUsage(selected.cmd, selected.parent);
+            return;
+        }
+        if (selected.group) throw unresolvedCommand(path, selected.args[0]);
+
+        const definitions = await resolveValue(selected.cmd.args ?? {});
+        const meta = await resolveValue(selected.cmd.meta);
+        const validatedArgs = validateCommandOptions(command, selected.args, definitions, meta?.removedOptions);
+        await runCommand(selected.cmd, { rawArgs: validatedArgs });
     } catch (error) {
         // Failure keeps stdout empty: usage hints belong on stderr, and callers
         // parse stdout as the command result.
         const cliError = toCliError(error);
-        const hint =
-            getUnknownCommandHint(rawArgs, error) ??
-            `Run \`siyuan-cli ${[...(await resolveCommandPath(rawArgs)), '--help'].join(' ')}\` for usage.`;
+        const hint = `Run \`${[CLI_NAME, ...path, '--help'].join(' ')}\` for usage.`;
         fatalError(
             new CliError(
                 cliError.code,

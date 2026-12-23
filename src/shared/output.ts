@@ -92,27 +92,28 @@ const NO_PRINT_REQUEST: PrintRequest = { requested: false, mode: 'compact' };
 let invocationPrint: PrintRequest = NO_PRINT_REQUEST;
 
 /**
- * Read the invocation-scoped `--print` request from the raw argv.
- *
- * citty forwards only the options that follow the leaf command name, so a flag
- * placed before it (`siyuan-cli api --print=json system.version`) would
- * otherwise be dropped and the command would silently print compact text.
- * Tokens after `--` are positional input and never count. The last occurrence
- * wins.
+ * Read --print and retain it as one token so its value cannot be mistaken
+ * for a command name. Keeping the token also preserves the boundary for a
+ * preceding option that needs a value. Stop at --; the last request wins.
  */
-export function readPrintRequest(rawArgs: string[]): PrintRequest {
+export function readPrintRequest(rawArgs: string[]): { request: PrintRequest; args: string[] } {
     let request = NO_PRINT_REQUEST;
+    const args: string[] = [];
     for (let index = 0; index < rawArgs.length; index++) {
         const arg = rawArgs[index]!;
-        if (arg === '--') break;
+        if (arg === '--') return { request, args: args.concat(rawArgs.slice(index)) };
         if (arg.startsWith('--print=')) {
             request = {
                 requested: true,
                 mode: parsePrintMode(arg.slice('--print='.length))
             };
+            args.push(arg);
             continue;
         }
-        if (arg !== '--print') continue;
+        if (arg !== '--print') {
+            args.push(arg);
+            continue;
+        }
         const value = rawArgs[index + 1];
         if (value === undefined || value.startsWith('-')) {
             throw new CliError(
@@ -123,9 +124,10 @@ export function readPrintRequest(rawArgs: string[]): PrintRequest {
             );
         }
         request = { requested: true, mode: parsePrintMode(value) };
+        args.push(`--print=${value}`);
         index++;
     }
-    return request;
+    return { request, args };
 }
 
 /** Record the invocation's print request. Called once by the CLI entry point. */
@@ -150,8 +152,8 @@ export function assertPrintModeSupported(command: string): void {
     throw new CliError(
         ExitCode.GENERAL,
         'PRINT_MODE_UNSUPPORTED',
-        `\`--print\` is not supported by ${command}; it writes text to stdout.`,
-        'Read stdout as text, or use a command that supports --print json: api <endpoint>, tool <id>, current *.'
+        `\`--print\` is not supported by ${command}; its output format is fixed.`,
+        'Omit --print for this command. To choose an output mode, use a registered API endpoint, workflow tool, or supported current/config command.'
     );
 }
 

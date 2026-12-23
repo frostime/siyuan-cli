@@ -37,7 +37,7 @@ siyuan-cli workspace verify main
 
 | Situation | Use | Note |
 |---|---|---|
-| One/few calls | `--workspace <name>` on each business command (after subcommand) | Beats project file/binding; no agreement check |
+| One/few calls | Put `--workspace <name>` after the endpoint or tool name: `siyuan-cli api notebook.lsNotebooks --workspace local` | Beats project file/binding; no agreement check |
 | Repeated work in a project | `schemaVersion: 1` and `workspace: <name>` in `.siyuan-cli.yaml` | Committable; rejects tokens/URLs |
 | Long-lived caller, no project file | process binding | Experimental → `cli-usage/process-binding.md` |
 | Change machine default | `siyuan-cli current global <name>` | Shared state, not isolation |

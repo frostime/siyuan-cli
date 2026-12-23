@@ -32,6 +32,13 @@ import addFormats from 'ajv-formats';
 import type { EndpointSchema, JSONSchema, InputSource } from './schema.js';
 import { CliError, ExitCode } from './errors.js';
 
+export const workspaceOverrideArgs = {
+    workspace: { type: 'string', description: 'Workspace to use', alias: 'w', valueHint: 'name' },
+    baseUrl: { type: 'string', description: 'Ad-hoc kernel base URL' },
+    token: { type: 'string', description: 'Ad-hoc API token', allowEmpty: true },
+    config: { type: 'string', description: 'Config file path' }
+} as const;
+
 // ─── AJV setup ────────────────────────────────────────────────────────────────
 
 const ajv = new Ajv({ allErrors: true, coerceTypes: false });

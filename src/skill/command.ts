@@ -22,21 +22,14 @@ function parseSkillAgents(value: unknown): SkillAgentId[] | undefined {
     return names.length > 0 ? names.map(resolveSkillAgentId) : undefined;
 }
 
-/**
- * 0.16 named install locations with `--target`/`--local`. Both are unknown
- * flags to citty, so without this guard they would be silently ignored and the
- * call would degrade into a bare install. Remove after one release.
- */
-function assertNoRemovedFlags(command: string, args: Record<string, unknown>): void {
-    for (const removed of ['target', 'local']) {
-        if (!(removed in args)) continue;
-        throw new CliError(
-            ExitCode.CONFIG,
-            'SKILL_FLAG_REMOVED',
-            `\`skill ${command} --${removed}\` was replaced by --agent <id> plus --global/--project.`,
-            'Use `--agent agents|claude-code|codex|cursor|gemini-cli|github-copilot|opencode|pi` or `--project`; see `siyuan-cli skill targets`.'
-        );
-    }
+function removedInstallOptions(command: string): Record<string, () => CliError> {
+    const removed = (name: string) => () => new CliError(
+        ExitCode.CONFIG,
+        'SKILL_FLAG_REMOVED',
+        `\`skill ${command} --${name}\` was replaced by --agent <id> plus --global/--project.`,
+        'Use `--agent agents|claude-code|codex|cursor|gemini-cli|github-copilot|opencode|pi` or `--project`; see `siyuan-cli skill targets`.'
+    );
+    return { target: removed('target'), local: removed('local') };
 }
 
 function parseSkillScope(args: Record<string, unknown>): SkillScope {
@@ -103,7 +96,8 @@ const readCommand = defineCommand({
 const installCommand = defineCommand({
     meta: {
         name: 'install',
-        description: 'Install or update the bundled skill for one or more agents.'
+        description: 'Install or update the bundled skill for one or more agents.',
+        removedOptions: removedInstallOptions('install')
     },
     args: {
         agent: {
@@ -131,7 +125,6 @@ const installCommand = defineCommand({
     },
     run: ({ args }) => {
         try {
-            assertNoRemovedFlags('install', args);
             const result = installSkill({
                 agents: parseSkillAgents(args.agent),
                 scope: parseSkillScope(args),
@@ -147,7 +140,8 @@ const installCommand = defineCommand({
 const uninstallCommand = defineCommand({
     meta: {
         name: 'uninstall',
-        description: 'Remove the bundled skill from one or more agents.'
+        description: 'Remove the bundled skill from one or more agents.',
+        removedOptions: removedInstallOptions('uninstall')
     },
     args: {
         agent: {
@@ -168,7 +162,6 @@ const uninstallCommand = defineCommand({
     },
     run: ({ args }) => {
         try {
-            assertNoRemovedFlags('uninstall', args);
             const result = uninstallSkill({
                 agents: parseSkillAgents(args.agent),
                 scope: parseSkillScope(args)

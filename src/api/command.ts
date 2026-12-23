@@ -10,7 +10,7 @@ import { loadConfig, materializeWorkspace, resolveEffectiveWorkspace } from '../
 import { SiyuanClient } from '../shared/client.js';
 import { createPermissionEngine, resolveWorkspacePolicy } from '../shared/permission.js';
 import { executeEndpoint } from './guard.js';
-import { parseJsonPayload, parsePayload } from '../shared/argv.js';
+import { parseJsonPayload, parsePayload, workspaceOverrideArgs } from '../shared/argv.js';
 import { getMsysRootWin, normalizeMsysPath, normalizePayloadPaths } from './msys-path.js';
 import { applyFormatStrategy, createJsonPrintExtra, isRecord, jsonStringify, preparePrintedOutput, resolvePrintMode, type JsonPrintExtra } from '../shared/output.js';
 import { assertOutFileWritable, writeDownloadedFile } from '../shared/download-output.js';
@@ -460,11 +460,7 @@ function buildEndpointSubCommand(entry: RegisteredEndpoint) {
     return defineCommand({
         meta: { name: entry.id, description: entry.schema.summary },
         args: {
-            workspace: {
-                type: 'string',
-                description: 'Workspace to use',
-                alias: 'w'
-            },
+            ...workspaceOverrideArgs,
             'dry-run': {
                 type: 'boolean',
                 description: 'Preview request without sending',
@@ -515,6 +511,7 @@ function buildEndpointSubCommand(entry: RegisteredEndpoint) {
                         field,
                         {
                             type: 'string',
+                            allowEmpty: true,
                             description: prop.description ?? field
                         }
                     ])
@@ -582,23 +579,7 @@ const rawCommand = defineCommand({
 For the allowlist and permission boundary: siyuan-cli skill read cli-usage/permission.md`
     },
     args: {
-        workspace: {
-            type: 'string',
-            description: 'Workspace to use',
-            alias: 'w'
-        },
-        config: {
-            type: 'string',
-            description: 'Config file path'
-        },
-        baseUrl: {
-            type: 'string',
-            description: 'Ad-hoc kernel base URL'
-        },
-        token: {
-            type: 'string',
-            description: 'Ad-hoc API token'
-        },
+        ...workspaceOverrideArgs,
         json: {
             type: 'string',
             description: 'Pass JSON payload inline',
@@ -630,7 +611,7 @@ export function renderGroupedApiHelp(version?: string): string {
     const title = `Call SiYuan kernel API endpoints directly. (siyuan-cli api${version ? ` v${version}` : ''})`;
     lines.push(colors.gray(title));
     lines.push('');
-    lines.push(`${colors.underline(colors.bold('USAGE'))} ${colors.cyan('siyuan-cli api [OPTIONS] <command>')}`);
+    lines.push(`${colors.underline(colors.bold('USAGE'))} ${colors.cyan('siyuan-cli api <command> [OPTIONS]')}`);
     lines.push('');
 
     const all = registry.list();
