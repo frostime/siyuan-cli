@@ -45,7 +45,7 @@ Registered `api <endpoint>` and `tool <id>` accept:
 | `--token` | | Override authentication token |
 | `--config` | | Override config file path |
 | `--dry-run` | | For write-like or transport endpoints, return `{ dryRun, endpoint, payload, wouldRequestApproval }` without sending the operation; guard lookups and ordinary reads can still contact the kernel. Workflow tools may read or plan locally. |
-| `--yes` | `-y` | Bypass approval when resolved `behavior.allowYes` is true; otherwise ignored (`YES_BYPASSED`) |
+| `--yes` | `-y` | Bypass approval when resolved `approval.allowBypass` is true; otherwise ignored (`YES_BYPASSED`) |
 | `--debug` | | Emit endpoint, payload, and curl-equivalent preview |
 | `--json` | `-j` | Whole payload/input as inline JSON |
 | `--file` | `-f` | Whole payload/input from JSON file; `-` reads stdin |
