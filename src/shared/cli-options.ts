@@ -16,22 +16,15 @@ interface Option {
     valueHint?: string;
 }
 
-function kebabCase(name: string): string {
-    return name.replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
-        .replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
-}
-
 function optionNames(definitions: CliArgsDef): Map<string, Option> {
     const options = new Map<string, Option>();
     for (const [name, definition] of Object.entries(definitions)) {
         if (definition.type !== 'boolean' && definition.type !== 'string') continue;
         const { type, allowEmpty, valueHint } = definition;
         const option = { name, type, allowEmpty, valueHint };
-        const kebab = kebabCase(name);
-        const camel = kebab.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
         options.set(name, option);
         const aliases = Array.isArray(definition.alias) ? definition.alias : definition.alias ? [definition.alias] : [];
-        for (const spelling of [kebab, camel, ...aliases]) {
+        for (const spelling of aliases) {
             if (!options.has(spelling)) options.set(spelling, option);
         }
     }
