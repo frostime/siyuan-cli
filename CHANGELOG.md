@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-23
+
+### Fixed
+
+- Misplaced, unsupported, and valueless command options now fail before execution instead of silently selecting defaults or dropping requested operation modes.
+- Space-separated `--print json` now works before or after the command path, while fixed-JSON commands retain their existing output shapes.
+- Repeated boolean options now honor the last value, including negation, instead of treating accumulated values as enabled.
+
 ## [0.18.0] - 2026-12-22
 
 ### Added
@@ -205,7 +213,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial feature set: workspace management, Kernel API proxying, workflow tools, and Agent SKILL installation.
 
-[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.18.1...HEAD
+[0.18.1]: https://github.com/frostime/siyuan-cli/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/frostime/siyuan-cli/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/frostime/siyuan-cli/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/frostime/siyuan-cli/compare/v0.16.0...v0.17.0
