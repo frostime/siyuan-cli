@@ -3,8 +3,7 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema<string> = {
     endpoint: '/api/asset/resolveAssetPath',
     summary: 'Resolve an asset path to an absolute file path',
-    description:
-        'Turns a `data/`-relative asset path into the absolute path on disk, using the kernel asset resolver so notebook-local, global and encrypted-box storage layouts are all handled. `path` must start with `assets/`; append `?box=<notebook-id>` to address an encrypted notebook. If the asset is a cloud placeholder the kernel downloads it first, so the call can block.',
+    description: 'Resolves global, notebook-local and encrypted assets. Cloud placeholders are downloaded first, which can delay the call.',
     payload: {
         type: 'object',
         required: ['path'],
@@ -12,10 +11,11 @@ export const schema: EndpointSchema<string> = {
         properties: {
             path: {
                 type: 'string',
-                description: 'Asset path relative to data/, e.g. assets/foo.png'
+                description: 'Start with assets/ (no leading slash), e.g. assets/foo.png. Append ?box=<notebook-id> for an encrypted notebook.'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',

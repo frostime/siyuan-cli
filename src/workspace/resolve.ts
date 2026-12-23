@@ -14,6 +14,7 @@ import {
 } from './project-config.js';
 import { CliError, ExitCode } from '../shared/errors.js';
 import { resolveWorkspaceDirToBaseUrl } from './resolver.js';
+import { getAuthToken } from './auth.js';
 import { findActiveBinding } from './binding/protocol.js';
 import type { ProcessObserver } from './binding/observation.js';
 import type {
@@ -52,16 +53,17 @@ export interface ResolvedWorkspace extends WorkspaceEntry {
     /** Absolute path of the project config that contributed to this resolution, if any. */
     projectConfigPath?: string;
     /**
-     * Permission declared in .siyuan-cli.yaml. When present, it *completely replaces*
-     * workspaces[name].permission / defaults.permission for this invocation.
-     * Independent of how `name` was resolved.
+     * Legacy v1 permission overlay (kept for compat).
      */
     effectivePermission?: import('./config.js').PermissionConfig;
     /**
-     * Behavior declared in .siyuan-cli.yaml. When present, fields are merged
-     * with workspace and defaults behavior (field-level, not object-level).
+     * Legacy v1 behavior overlay (kept for compat).
      */
     effectiveBehavior?: import('./config.js').BehaviorConfig;
+    /**
+     * Project v2 policy patch from `.siyuan-cli.yaml`.
+     */
+    effectivePatch?: import('../shared/schema.js').PolicyConfig;
 }
 
 export interface MaterializedWorkspace extends Omit<ResolvedWorkspace, 'baseUrl'> {
@@ -73,9 +75,29 @@ export interface WorkspaceOverrides {
     workspace?: string;
     baseUrl?: string;
     token?: string;
+    /** When true, ignore sibling auth.json (used when verifying a replacement workspace). */
+    skipAuthFile?: boolean;
 }
 
 // ─── Internal helpers ────────────────────────────────────────────────────────
+
+function resolveTokenString(raw?: string): string | undefined {
+    if (!raw) return undefined;
+    if (raw.startsWith('@env:')) {
+        const name = raw.slice(5);
+        return name ? process.env[name] : undefined;
+    }
+    if (raw.startsWith('@file:')) {
+        const filePath = raw.slice(6);
+        return filePath ? readFileSync(filePath, 'utf-8').split(/\r?\n/, 1)[0]?.trim() : undefined;
+    }
+    if (raw.startsWith('@cmd:')) {
+        const cmd = raw.slice(5);
+        return cmd ? execSync(cmd, { encoding: 'utf-8' }).trim() : undefined;
+    }
+    if (raw.startsWith('@@')) return raw.slice(1);
+    return raw;
+}
 
 function resolveTokenSource(source?: TokenSource): string | undefined {
     if (!source) return undefined;
@@ -132,11 +154,17 @@ export function resolveWorkspace(
         );
     }
 
+    // When config.yaml explicitly sets `token` or `tokenSource`, do not silently
+    // fall back to an older sibling auth.json entry if the reference resolves empty.
+    const hasConfigToken = entry.token !== undefined || entry.tokenSource !== undefined;
     const token =
         overrides.token ??
         process.env['SIYUAN_CLI_TOKEN'] ??
-        resolveTokenSource(entry.tokenSource) ??
-        entry.token;
+        (hasConfigToken
+            ? (resolveTokenSource(entry.tokenSource) ?? resolveTokenString(entry.token))
+            : overrides.skipAuthFile
+              ? undefined
+              : getAuthToken(name, config.loadedFromPath));
     return {
         name,
         ...(entry.baseUrl ? { baseUrl: entry.baseUrl } : {}),
@@ -144,6 +172,12 @@ export function resolveWorkspace(
         source,
         ...(token ? { token } : {}),
         ...(entry.tokenSource ? { tokenSource: entry.tokenSource } : {}),
+        ...(entry.baseActions ? { baseActions: entry.baseActions } : {}),
+        ...(entry.readonly ? { readonly: entry.readonly } : {}),
+        ...(entry.deny ? { deny: entry.deny } : {}),
+        ...(entry.overrides ? { overrides: entry.overrides } : {}),
+        ...(entry.allowRawApi !== undefined ? { allowRawApi: entry.allowRawApi } : {}),
+        ...(entry.approval ? { approval: entry.approval } : {}),
         ...(entry.permission ? { permission: entry.permission } : {}),
         ...(entry.behavior ? { behavior: entry.behavior } : {})
     };
@@ -184,6 +218,7 @@ export function resolveEffectiveWorkspace(
     const location = findProjectConfig(cwd);
     const projectConfig = location ? loadProjectConfig(location, config) : null;
     const projectOverlay = {
+        ...(projectConfig?.patch ? { effectivePatch: projectConfig.patch } : {}),
         ...(projectConfig?.permission
             ? { effectivePermission: projectConfig.permission }
             : {}),

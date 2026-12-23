@@ -13,7 +13,8 @@ export const schema: EndpointSchema = {
     summary: 'Move a block',
     payload: {
         type: 'object',
-        required: ['id', 'parentID'],
+        required: ['id'],
+        anyOf: [{ required: ['parentID'] }, { required: ['previousID'] }],
         additionalProperties: false,
         properties: {
             id: {
@@ -24,21 +25,25 @@ export const schema: EndpointSchema = {
             previousID: {
                 type: 'string',
                 description:
-                    'Optional anchor: the block is placed directly AFTER this block inside parentID. Omit it to insert as the FIRST child of parentID. To move to the END of a parent, pass its current last child (query it with block.getTailChildBlocks). An empty string is rejected by the kernel — omit the flag instead.',
+                    'Insert after this sibling; its parent is used when parentID is omitted. Omit to move to the first position under parentID. Empty strings are rejected.',
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
             },
             parentID: {
                 type: 'string',
                 description:
-                    'Target parent container block ID; fixes the destination together with previousID.',
+                    'Destination parent block ID. Required unless previousID supplies the destination.',
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
             }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'content',
         cardinality: 'single',
+    },
+    cli: {
+        guideline: 'To move to the end, use siyuan-cli api block.getTailChildBlocks to find the destination parent’s last child and pass its ID as --previousID.'
     },
     guard: {
         payloadTargets: [
@@ -50,31 +55,9 @@ export const schema: EndpointSchema = {
     formatStrategy: 'transaction'
 };
 
-/**
- * Move operation
- */
-export interface MoveOperation {
-    action: string;
-    data: null;
-    id: string;
-    previousID: string;
-    parentID: string;
-}
-
-/**
- * Move transaction
- */
-export interface MoveTransaction {
-    timestamp: number;
-    doOperations: MoveOperation[];
-    undoOperations: null;
-}
-
-/**
- * Response data type for moveBlock
- */
+/** The kernel returns null on success, not a transaction list. */
 export interface MoveBlockResponse {
     code: number;
     msg: string;
-    data: MoveTransaction[];
+    data: null;
 }

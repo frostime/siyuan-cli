@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -208,7 +208,7 @@ test('bind fails on project-file disagreement without creating pending state', (
     addWorkspace('home');
     writeFileSync(
         join(workDir, '.siyuan-cli.yaml'),
-        'schemaVersion: 1\nworkspace: home\n'
+        'schemaVersion: 2\nworkspace: home\n'
     );
 
     const conflict = runCli(['current', 'bind', 'dev']);
@@ -233,7 +233,7 @@ test('confirm rechecks the project file and fails if it changed after bind', () 
     // different workspace: confirm must exit with a configuration error.
     writeFileSync(
         join(workDir, '.siyuan-cli.yaml'),
-        'schemaVersion: 1\nworkspace: home\n'
+        'schemaVersion: 2\nworkspace: home\n'
     );
     const confirm = runCli(['current', 'confirm', bind.nonce]);
     assert.equal(confirm.status, 2, confirm.stdout);
@@ -280,6 +280,41 @@ test('workspace use still works with a deprecation warning and sets the global d
 });
 
 // ─── Verification split ──────────────────────────────────────────────────────
+
+test('workspace verify --all preserves structured resolver diagnostics', async () => {
+    const workspaceDir = mkdtempSync(join(tmpdir(), 'siyuan-verify-all-'));
+    const server = createServer((req, res) => {
+        res.statusCode = 401;
+        res.end('unauthorized');
+    });
+    await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => resolve());
+    });
+    try {
+        const address = server.address();
+        assert.ok(address && typeof address === 'object');
+        mkdirSync(join(workspaceDir, 'conf'), { recursive: true });
+        writeFileSync(
+            join(workspaceDir, 'conf', 'conf.json'),
+            JSON.stringify({ serverAddrs: [`http://127.0.0.1:${address.port}`] })
+        );
+        const add = runCli(['workspace', 'add', 'broken', '--workspace-dir', workspaceDir, '--skip-verify']);
+        assert.equal(add.status, 0, add.stderr);
+        const result = await runCliAsync(['workspace', 'verify', '--all']);
+        assert.equal(result.status, 0, result.stderr);
+        const results = JSON.parse(result.stdout) as Array<Record<string, any>>;
+        const entry = results.find(item => item.workspace === 'broken');
+        assert.ok(entry);
+        assert.equal(entry.ok, false);
+        assert.equal(entry.error, 'WORKSPACE_VERIFY_FAILED');
+        assert.equal(entry.details?.reason, 'authentication');
+        assert.equal(entry.details?.httpStatus, 401);
+    } finally {
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        rmSync(workspaceDir, { recursive: true, force: true });
+    }
+});
 
 test('workspace verify without arguments explains the two verify surfaces', () => {
     const result = runCli(['workspace', 'verify']);

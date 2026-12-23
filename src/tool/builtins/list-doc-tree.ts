@@ -1,18 +1,33 @@
 import type { ToolSchema } from '@/shared/schema.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
-import { BlockNotFoundError } from '@/shared/permission.js';
 
 type Row = {
     id: string;
     box: string;
     path: string;
     hpath: string;
-    content?: string;
+    content: string;
+    created?: string;
+    updated?: string;
 };
 
-type Node = { id: string; title: string; hpath: string; children: Node[]; unexpandedCount: number };
+type NodeMeta = {
+    box: string;
+    path: string;
+    created?: string;
+    updated?: string;
+};
 
-function buildTree(rows: Row[], rootKey: string, depth: number): Node[] {
+type Node = {
+    id: string;
+    title: string;
+    hpath: string;
+    children: Node[];
+    unexpandedCount: number;
+    meta?: NodeMeta;
+};
+
+function buildTree(rows: Row[], rootKey: string, depth: number, includeMeta: boolean): Node[] {
     // `rootKey` is the childMap key to start walking from:
     //   - notebook mode: ""            (SiYuan's blocks.path is notebook-relative)
     //   - doc mode     : "/<doc-id>"   (root doc's path minus ".sy")
@@ -32,11 +47,21 @@ function buildTree(rows: Row[], rootKey: string, depth: number): Node[] {
             const subCount = (childMap.get(childKey) ?? []).length;
             return {
                 id: r.id,
-                title: `${r.hpath.split('/').filter(Boolean).at(-1) ?? r.id} (${r.id})`,
+                title: `${r.content} (${r.id})`,
                 hpath: r.hpath,
                 // unexpandedCount: children that exist in DB but won't be walked
                 unexpandedCount: atLimit ? subCount : 0,
-                children: atLimit ? [] : walk(childKey, level + 1)
+                children: atLimit ? [] : walk(childKey, level + 1),
+                ...(includeMeta
+                    ? {
+                          meta: {
+                              box: r.box,
+                              path: r.path,
+                              ...(r.created ? { created: r.created } : {}),
+                              ...(r.updated ? { updated: r.updated } : {})
+                          }
+                      }
+                    : {})
             };
         });
     }
@@ -67,7 +92,8 @@ function render(nodes: Node[], prefix = '', isRoot = true): string[] {
 export const tool: ToolSchema = {
     id: 'list-doc-tree',
     summary: 'List the document tree under a notebook or document',
-    tags: ['read', 'aggregate'],
+    tags: ['read', 'aggregate'],    operation: 'read',
+
     classification: { action: 'read', domain: 'content' },
     input: {
         type: 'object',
@@ -80,42 +106,40 @@ export const tool: ToolSchema = {
             },
             depth: {
                 type: 'integer',
-                description: 'Max depth, -1 for unlimited',
+                description: 'Max depth. Negative means unlimited; use --depth=-1.',
                 default: 2
             },
             includeMeta: {
                 type: 'boolean',
-                description: 'Include meta in details',
+                description: 'Include per-node metadata (box, path, created, updated) in JSON details.',
                 default: false
             }
         }
     },
+    cli: {
+        examples: [
+            { command: 'siyuan-cli tool list-doc-tree --entry <notebook-or-doc-id>' },
+            { command: 'siyuan-cli tool list-doc-tree --entry <notebook-or-doc-id> --depth=-1' },
+            { command: 'siyuan-cli tool list-doc-tree --entry <notebook-or-doc-id> --depth=-1 --includeMeta true --print json' }
+        ]
+    },
     async run(ctx, input) {
-        const { entry, depth } = input as {
+        const { entry, depth, includeMeta = false } = input as {
             entry: string;
             depth?: number;
             includeMeta?: boolean;
         };
 
         // Early permission check — entry can be notebook ID or doc ID
-        try {
-            await ctx.permission.checkContentRef(
-                { kind: 'id', value: entry, access: 'read' },
-                { tool: 'list-doc-tree' }
-            );
-        } catch (e) {
-            if (e instanceof BlockNotFoundError) {
-                // Not a block → treat as notebook ID
-                await ctx.permission.checkContentRef(
-                    { kind: 'notebook', value: entry, access: 'read' },
-                    { tool: 'list-doc-tree' }
-                );
-            } else {
-                throw e;
-            }
-        }
+        await ctx.permission.checkContentRef(
+            { kind: 'id-or-notebook', value: entry, access: 'read' },
+            { tool: 'list-doc-tree' }
+        );
+        const columns = includeMeta
+            ? 'id, box, path, hpath, content, created, updated'
+            : 'id, box, path, hpath, content';
         let rootRows = await ctx.callEndpoint<Row[]>('query.sql', {
-            stmt: `SELECT id, box, path, hpath FROM blocks WHERE id = '${escapeSqliteLiteral(entry)}' LIMIT 1`
+            stmt: `SELECT ${columns} FROM blocks WHERE id = '${escapeSqliteLiteral(entry)}' LIMIT 1`
         }, { bypassPermission: true });
         let rows: Row[];
         let rootPath: string; // for display / details only
@@ -125,9 +149,9 @@ export const tool: ToolSchema = {
             const root = rootRows[0]!;
             rootPath = root.path;
             rootKey = root.path.replace(/\.sy$/, '');
-            rootTitle = root.hpath.split('/').filter(Boolean).at(-1) ?? root.id;
+            rootTitle = root.content;
             rows = await ctx.callEndpoint<Row[]>('query.sql', {
-                stmt: `SELECT id, box, path, hpath FROM blocks WHERE type='d' AND box = '${root.box}' AND (path = '${escapeSqliteLiteral(root.path)}' OR path LIKE '${escapeSqliteLiteral(root.path).replace(/\.sy$/, '')}/%') ORDER BY path ASC`
+                stmt: `SELECT ${columns} FROM blocks WHERE type='d' AND box = '${root.box}' AND (path = '${escapeSqliteLiteral(root.path)}' OR path LIKE '${escapeSqliteLiteral(root.path).replace(/\.sy$/, '')}/%') ORDER BY path ASC LIMIT -1`
             }, { bypassPermission: true });
         } else {
             // Notebook mode: SiYuan's blocks.path is notebook-relative, so top-level
@@ -136,18 +160,34 @@ export const tool: ToolSchema = {
             rootKey = '';
             rootTitle = entry;
             rows = await ctx.callEndpoint<Row[]>('query.sql', {
-                stmt: `SELECT id, box, path, hpath FROM blocks WHERE type='d' AND box = '${escapeSqliteLiteral(entry)}' ORDER BY path ASC`
+                stmt: `SELECT ${columns} FROM blocks WHERE type='d' AND box = '${escapeSqliteLiteral(entry)}' ORDER BY path ASC LIMIT -1`
             }, { bypassPermission: true });
         }
-        const tree = buildTree(rows, rootKey, depth ?? 2);
+        const filtered = await ctx.permission.filterItems(
+            rows,
+            (row) => ({ id: row.id, notebook: row.box, path: row.path }),
+            { tool: 'list-doc-tree' },
+            'read'
+        );
+        const visibleRows = filtered.kept;
+        const warnings: string[] = [];
+        if (filtered.removed > 0) {
+            const summary = Object.entries(filtered.reasons)
+                .map(([reason, count]) => `${count}x: ${reason}`)
+                .join('; ');
+            warnings.push(`CONTENT_FILTERED: removed ${filtered.removed} restricted document(s) (${summary})`);
+        }
+        const tree = buildTree(visibleRows, rootKey, depth ?? 2, includeMeta);
         const content = `# Document tree: ${rootTitle}\n\n` + render(tree).join('\n');
         return {
             content,
             details: {
                 root: { id: entry, path: rootPath, title: rootTitle },
                 tree,
-                stats: { nodeCount: rows.length }
-            }
+                stats: { nodeCount: visibleRows.length }
+            },
+            ...(warnings.length ? { warnings } : {}),
+            ...(filtered.removed > 0 ? { meta: { filteredCount: filtered.removed } } : {})
         };
     }
 };

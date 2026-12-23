@@ -4,26 +4,10 @@ import { escapeSqliteLiteral } from '@/shared/sql.js';
 export const tool: ToolSchema = {
     id: 'brute-edit',
     summary:
-        'Full-document text edit or overwrite (rewrites document, regenerates child block IDs)',
-    description: `Reads a document's entire Markdown content, then either applies multiple
-search→replace operations against the ORIGINAL text positions or overwrites the
-entire document body. Writes back via block.updateBlock.
+        'Replace text or overwrite a document, regenerating child block IDs',
+    description: 'Rejects rewrites if child blocks have custom attributes, bookmarks, names, aliases, memos, styles or inbound references. Each replacement must match the original text exactly once without overlapping another match.',
+    tags: ['write'],    operation: 'edit',
 
-Use this as a guarded document-level escalation path. For small localized edits
-with known block IDs, prefer block.updateBlock / block.batchUpdateBlock.
-Always run --check true before --replacements or --overwrite.
-
-⚠️ Child block IDs ARE regenerated. Only safe when:
-  1. No child block has custom-* attributes
-  2. No child block is referenced by other documents/blocks
-  3. Document total markdown is under the size limit (default 50KB)
-
-⚠️ Each search string MUST appear exactly once in the document.
-If a search matches 0 times, multiple times, or overlaps with another, the entire
-operation is rejected.
-
-Uses global --dry-run to preview without writing.`,
-    tags: ['write'],
     classification: { action: 'write', domain: 'content', severity: 'high' },
     guard: {
         payloadTargets: [
@@ -44,26 +28,26 @@ Uses global --dry-run to preview without writing.`,
             replacements: {
                 type: 'string',
                 description:
-                    'JSON array of {search, replace} pairs. Mutually exclusive with --overwrite. Required unless --check true or --overwrite is used. E.g.: \'[{"search":"old","replace":"new"}]\''
+                    'JSON array of {search, replace} pairs. Choose either --replacements or --overwrite.'
             },
             overwrite: {
                 type: 'string',
                 description:
-                    'Full replacement Markdown for the document body. Mutually exclusive with --replacements. Supports literal, @file:, and @stdin sources.'
+                    'New Markdown for the entire document body.'
             },
             check: {
                 type: 'boolean',
                 description: 'Only check whether the document is safe for brute-edit. Cannot be combined with --replacements or --overwrite.',
                 default: false
-            },
-            maxSize: {
-                type: 'integer',
-                description: 'Maximum total markdown size in bytes (default: 51200 = 50KB)',
-                default: 51200
             }
         }
     },
     cli: {
+        guideline: `For local edits, prefer siyuan-cli tool update-block to preserve custom attributes.
+Before a document rewrite, run --check true. If UNSAFE, use block-level edits instead.
+If SAFE, run siyuan-cli tool checkpoint-doc <doc-id> once per high-risk edit group.
+Preview with --dry-run and review the changes before applying them.
+Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         primary: 'id',
         allowSource: {
             replacements: ['literal', 'file', 'stdin'],
@@ -71,40 +55,31 @@ Uses global --dry-run to preview without writing.`,
         },
         examples: [
             {
-                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --check true'
+                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --check true',
+                description: 'Run the previews below only if this check reports SAFE.'
             },
             {
                 command:
-                    'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements \'[{"search":"old","replace":"new"}]\' --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                    'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements \'[{"search":"old","replace":"new"}]\' --dry-run'
             },
             {
-                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @file:./replacements.json --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @file:./replacements.json --dry-run'
             },
             {
-                command: 'cat replacements.json | siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @stdin --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                command: 'cat replacements.json | siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements @stdin --dry-run'
             },
             {
-                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --replacements \'[...]\' --maxSize 102400 --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --overwrite @file:/tmp/doc.md --dry-run'
             },
             {
-                command: 'siyuan-cli tool brute-edit 20241016135347-zlrn2cz --overwrite @file:/tmp/doc.md --dry-run',
-                description: 'Run only after --check true reports SAFE.'
-            },
-            {
-                command: 'cat /tmp/doc.md | siyuan-cli tool brute-edit 20241016135347-zlrn2cz --overwrite @stdin --dry-run',
-                description: 'Run only after --check true reports SAFE.'
+                command: 'cat /tmp/doc.md | siyuan-cli tool brute-edit 20241016135347-zlrn2cz --overwrite @stdin --dry-run'
             }
         ]
     },
 
     async run(ctx, input) {
-        const { id, maxSize, replacements, overwrite, check } = input as { id: string; maxSize?: number; replacements?: string; overwrite?: string; check?: boolean };
+        const { id, replacements, overwrite, check } = input as { id: string; replacements?: string; overwrite?: string; check?: boolean };
         const dryRun = ctx.args.dryRun;
-        const maxBytes = maxSize ?? 51200;
         const checkOnly = check ?? false;
         const overwriteMode = overwrite !== undefined;
         const replaceMode = replacements !== undefined;
@@ -115,7 +90,7 @@ Uses global --dry-run to preview without writing.`,
 
         if (checkOnly && (overwriteMode || replaceMode)) {
             throw new Error(
-                '--check true cannot be combined with --replacements or --overwrite. Run `--check true` alone to audit, then re-run with `--dry-run` to preview or without `--check` to apply.'
+                '--check true cannot be combined with --replacements or --overwrite. Run the check alone first. See siyuan-cli tool brute-edit --help for the rewrite workflow.'
             );
         }
 
@@ -130,7 +105,7 @@ Uses global --dry-run to preview without writing.`,
             mode = 'audit';
         } else if (dryRun) {
             mode = 'audit';
-            dryRunGuidance = 'Hint: To preview an edit, pass --replacements or --overwrite. To apply, remove --dry-run.';
+            dryRunGuidance = 'Hint: For the rewrite workflow, see siyuan-cli tool brute-edit --help.';
         } else {
             throw new Error('replacements is required unless --check true or --overwrite is used.');
         }
@@ -174,15 +149,19 @@ Uses global --dry-run to preview without writing.`,
             );
         }
 
-        // STEP 2: Safety — custom-* attributes
-        const customRows = await ctx.callEndpoint<
+        // STEP 2: Safety — child attributes lost when their IDs are regenerated.
+        const attributeRows = await ctx.callEndpoint<
             Array<{ id: string; name: string; value: string }>
         >('query.sql', {
             stmt: `SELECT a.block_id AS id, a.name, a.value FROM attributes a
                     JOIN blocks b ON a.block_id = b.id
-                    WHERE b.root_id = '${escapeSqliteLiteral(id)}' AND b.type != 'd' AND a.name LIKE 'custom-%'
+                    WHERE b.root_id = '${escapeSqliteLiteral(id)}' AND b.type != 'd'
+                      AND (a.name LIKE 'custom-%' OR a.name IN ('bookmark', 'name', 'alias', 'memo', 'style'))
                     LIMIT 1000`
         });
+
+        const customRows = attributeRows.filter(row => row.name.startsWith('custom-'));
+        const namedRows = attributeRows.filter(row => !row.name.startsWith('custom-'));
 
         // STEP 3: Safety — inbound refs
         const refRows = await ctx.callEndpoint<Array<{ def_block_id: string }>>('query.sql', {
@@ -195,30 +174,29 @@ Uses global --dry-run to preview without writing.`,
         // #TODO 检查 Doc 中是否有 Block 被某个数据库(av)引用，不过目前没有高效的方法实现，如果逐个遍历 block 效率低
         // 留待后续
 
-        // STEP 4: Read markdown + size check
+        // STEP 4: Read Markdown; byte lengths are informational, not a safety gate.
         const children = await ctx.callEndpoint<
             Array<{ id: string; type: string; subType?: string; markdown: string }>
         >('block.getChildBlocks', { id });
         const markdown = children.map((c) => c.markdown ?? '').join('\n\n');
         const byteLength = Buffer.byteLength(markdown, 'utf8');
-        const newByteLengthForSafety = overwriteMode ? Buffer.byteLength(overwrite, 'utf8') : undefined;
-        const sizeExceeded = byteLength > maxBytes || (newByteLengthForSafety !== undefined && newByteLengthForSafety > maxBytes);
+        const overwriteByteLength = overwriteMode ? Buffer.byteLength(overwrite, 'utf8') : undefined;
         const blockingReasons = [
             ...(customRows.length > 0 ? ['custom-attrs'] : []),
-            ...(refRows.length > 0 ? ['inbound-refs'] : []),
-            ...(sizeExceeded ? ['size-limit'] : [])
+            ...(namedRows.length > 0 ? ['child-attrs'] : []),
+            ...(refRows.length > 0 ? ['inbound-refs'] : [])
         ];
         const safety = {
             safeForBruteEdit: blockingReasons.length === 0,
             blockingReasons,
             customAttrBlocks: customRows,
+            childAttrBlocks: namedRows,
             inboundRefBlocks: refRows,
             doc: {
                 id,
                 childBlockCount: children.length,
                 byteLength,
-                ...(newByteLengthForSafety !== undefined ? { newByteLength: newByteLengthForSafety } : {}),
-                maxSize: maxBytes
+                ...(overwriteByteLength !== undefined ? { newByteLength: overwriteByteLength } : {})
             }
         };
 
@@ -232,31 +210,21 @@ Uses global --dry-run to preview without writing.`,
             };
         }
 
-        if (customRows.length > 0) {
-            return errorResult('custom-attrs', 'SAFETY CHECK FAILED — child blocks have custom attributes', {
-                canApply: false,
-                ...safety,
-                hint: 'Use a non-destructive approach (block.updateBlock on individual blocks), or checkpoint and restore attributes deliberately.'
-            });
+        if (blockingReasons.length > 0) {
+            const descriptions: string[] = [];
+            if (customRows.length > 0) descriptions.push('custom attributes');
+            if (namedRows.length > 0) descriptions.push('bookmarks, names, aliases, memos or styles');
+            if (refRows.length > 0) descriptions.push('inbound references');
+            return errorResult(
+                blockingReasons[0]!,
+                `SAFETY CHECK FAILED (${blockingReasons.join(', ')}) — child blocks have ${descriptions.join('; ')}`,
+                {
+                    canApply: false,
+                    ...safety,
+                    hint: 'Use siyuan-cli tool update-block on individual blocks to preserve block IDs and attributes.'
+                }
+            );
         }
-        if (refRows.length > 0) {
-            return errorResult('inbound-refs', 'SAFETY CHECK FAILED — child blocks have inbound references', {
-                canApply: false,
-                ...safety,
-                hint: 'Use a non-destructive approach (block.updateBlock on individual blocks), or checkpoint and transfer refs deliberately.'
-            });
-        }
-        if (sizeExceeded) {
-            return errorResult('size-limit', `SIZE LIMIT EXCEEDED: ${newByteLengthForSafety ?? byteLength} bytes (max: ${maxBytes})`, {
-                canApply: false,
-                ...safety,
-                actual: newByteLengthForSafety ?? byteLength,
-                oldByteLength: byteLength,
-                newByteLength: newByteLengthForSafety ?? null,
-                max: maxBytes
-            });
-        }
-
         if (mode === 'overwrite') {
             const overwriteContent = overwrite!;
             const newByteLength = Buffer.byteLength(overwriteContent, 'utf8');
@@ -328,6 +296,8 @@ Uses global --dry-run to preview without writing.`,
             afterContext: markdown.slice(item.end, Math.min(markdown.length, item.end + 80))
         }));
 
+        const newByteLength = Buffer.byteLength(result, 'utf8');
+
         // STEP 7: dryRun check
         if (dryRun) {
             return {
@@ -337,6 +307,9 @@ Uses global --dry-run to preview without writing.`,
                     ...safety,
                     replacements: plannedWithContext,
                     replacementCount: planned.length,
+                    oldByteLength: byteLength,
+                    newByteLength,
+                    byteDelta: newByteLength - byteLength,
                     dryRun: true
                 }
             };
@@ -349,7 +322,6 @@ Uses global --dry-run to preview without writing.`,
             dataType: 'markdown'
         });
 
-        const newByteLength = Buffer.byteLength(result, 'utf8');
         return {
             content: `Replaced in document ${id}: ${planned.length} replacements, ${newByteLength} bytes`,
             details: {

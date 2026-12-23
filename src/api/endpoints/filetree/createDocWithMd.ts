@@ -1,4 +1,5 @@
 import type { EndpointSchema } from '@/shared/schema.js';
+import { filterDocumentError } from '@/api/document-errors.js';
 
 export const schema: EndpointSchema = {
     endpoint: '/api/filetree/createDocWithMd',
@@ -16,7 +17,8 @@ export const schema: EndpointSchema = {
             path: { type: 'string', description: 'Target SiYuan path' },
             markdown: { type: 'string', description: 'Markdown content' }
         }
-    },
+    },    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'content',
@@ -31,6 +33,7 @@ export const schema: EndpointSchema = {
             { path: 'path', kind: 'path', access: 'write' }
         ]
     },
+    filterError: filterDocumentError,
     formatStrategy: 'direct'
 };
 

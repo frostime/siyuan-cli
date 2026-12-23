@@ -8,8 +8,7 @@ interface SiyuanClientLike {
 export const schema: EndpointSchema = {
     endpoint: '/api/file/getFile',
     summary: 'Get file under workspace directory',
-    description:
-        'Reads a file under the workspace. `path` is relative to the workspace ROOT, so content files need the `data/` prefix (e.g. `data/assets/foo.png`) — `assets/...` alone resolves outside data/ and fails with 404. On success the response body is the raw file bytes (Content-Type describes the file); on failure the kernel answers with the standard JSON error envelope. Textual content (text/*, JSON, XML, YAML, JavaScript, SVG) prints to stdout; binary content is written to a temp file unless --outFile is given (overwriting requires --yes). Cloud-sync placeholder assets are downloaded to local storage first. Encrypted-box paths are refused by the kernel.',
+    description: 'Cloud placeholders are downloaded before reading. Files in encrypted notebooks are not accessible through this endpoint.',
     payload: {
         type: 'object',
         required: ['path'],
@@ -20,7 +19,8 @@ export const schema: EndpointSchema = {
                 description: 'File path relative to workspace root, e.g. data/assets/foo.png'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',
@@ -32,6 +32,7 @@ export const schema: EndpointSchema = {
     transport: ({ client, payload }) =>
         (client as SiyuanClientLike).download('/api/file/getFile', payload),
     cli: {
+        guideline: 'For an assets/... path copied from a note, use siyuan-cli tool get-asset --assetPath assets/... directly.',
         primary: 'path',
         examples: [
             {

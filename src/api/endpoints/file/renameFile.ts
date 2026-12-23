@@ -11,7 +11,8 @@ export const schema: EndpointSchema = {
             path: { type: 'string', description: 'Current file path' },
             newPath: { type: 'string', description: 'New file path' }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'storage',

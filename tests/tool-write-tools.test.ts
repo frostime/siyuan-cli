@@ -6,7 +6,8 @@ import { join } from 'node:path';
 
 import { parsePayload } from '../src/shared/argv.ts';
 import type { EndpointSchema } from '../src/shared/schema.ts';
-import { planAndApply } from '../src/tool/builtins/brute-edit.ts';
+import { planAndApply, tool as bruteEdit } from '../src/tool/builtins/brute-edit.ts';
+import { tool as updateBlock } from '../src/tool/builtins/update-block.ts';
 
 // ————— Tests —————
 
@@ -108,32 +109,10 @@ test('brute-edit: replacement introduces text that looks like a search string bu
 
 const bruteEditSchemaForSourceTest: EndpointSchema = {
     endpoint: '/api/tool/brute-edit',
-    summary: 'Brute edit',
-    payload: {
-        type: 'object',
-        required: ['id'],
-        additionalProperties: false,
-        properties: {
-            id: { type: 'string' },
-            replacements: { type: 'string' },
-            overwrite: { type: 'string' },
-            check: { type: 'boolean', default: false },
-            maxSize: { type: 'integer', default: 51200 }
-        }
-    },
-    classification: {
-        mode: 'write',
-        surface: 'content',
-        scope: 'single',
-        operation: 'update'
-    },
-    cli: {
-        primary: 'id',
-        allowSource: {
-            replacements: ['literal', 'file', 'stdin'],
-            overwrite: ['literal', 'file', 'stdin']
-        }
-    }
+    summary: bruteEdit.summary,
+    payload: bruteEdit.input,
+    classification: bruteEdit.classification,
+    cli: bruteEdit.cli
 };
 
 test('brute-edit: replacements can be sourced from stdin', () => {
@@ -161,7 +140,6 @@ test('brute-edit: replacements can be sourced from stdin', () => {
 
         assert.equal(payload.id, '20260507131852-5604q2q');
         assert.equal(payload.replacements, '[{"search":"foo","replace":"bar"}]');
-        assert.equal(payload.maxSize, 51200);
     } finally {
         closeSync(fd);
         if (originalTTY) Object.defineProperty(process.stdin, 'isTTY', originalTTY);
@@ -188,7 +166,6 @@ test('brute-edit: replacements can be sourced from file', () => {
 
         assert.equal(payload.id, '20260507131852-5604q2q');
         assert.equal(payload.replacements, '[{"search":"foo","replace":"bar"}]');
-        assert.equal(payload.maxSize, 51200);
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -211,9 +188,72 @@ test('brute-edit: overwrite can be sourced from file', () => {
         assert.equal(payload.id, '20260507131852-5604q2q');
         assert.equal(payload.overwrite, '# Title\n\nBody');
         assert.equal(payload.check, false);
-        assert.equal(payload.maxSize, 51200);
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('update-block preserves both custom-* and built-in named block attributes without restoring system fields', async () => {
+    const id = '20241220120000-abcdefg';
+    let restored: unknown = null;
+    const makeCtx = (dryRun: boolean) => ({
+        args: { dryRun },
+        permission: { checkContentRef: async () => 'allow' },
+        callEndpoint: async (endpoint: string, payload: unknown) => {
+            if (endpoint === 'query.sql') return [{ id }];
+            if (endpoint === 'block.batchUpdateBlock') return null;
+            if (endpoint === 'attr.batchGetBlockAttrs') {
+                return {
+                    [id]: {
+                        id,
+                        updated: '20241220120000',
+                        'custom-tag': 'keep',
+                        style: 'color: red;',
+                        bookmark: 'fav',
+                        name: 'my-block',
+                        alias: 'alt',
+                        memo: 'note'
+                    }
+                };
+            }
+            if (endpoint === 'attr.batchSetBlockAttrs') {
+                restored = payload;
+                return null;
+            }
+            assert.fail(`Unexpected endpoint: ${endpoint}`);
+        },
+        callEndpointRaw: async (endpoint: string) => {
+            assert.fail(`Unexpected raw endpoint: ${endpoint}`);
+        }
+    } as any);
+
+    const preview = await updateBlock.run(makeCtx(true), {
+        blocks: JSON.stringify([{ id, data: '# Updated' }])
+    });
+    assert.deepEqual((preview.details as any).blocks, [{
+        id,
+        exists: true,
+        customAttrs: ['custom-tag'],
+        namedAttrs: ['style', 'bookmark', 'name', 'alias', 'memo']
+    }]);
+    assert.equal(restored, null);
+
+    const applied = await updateBlock.run(makeCtx(false), {
+        blocks: JSON.stringify([{ id, data: '# Updated' }])
+    });
+    assert.deepEqual((applied.details as any).updated, [{ id, attrsPreserved: 6 }]);
+    assert.deepEqual(restored, {
+        blockAttrs: [{
+            id,
+            attrs: {
+                'custom-tag': 'keep',
+                style: 'color: red;',
+                bookmark: 'fav',
+                name: 'my-block',
+                alias: 'alt',
+                memo: 'note'
+            }
+        }]
+    });
 });
 

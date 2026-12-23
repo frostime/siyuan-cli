@@ -15,7 +15,8 @@ export const schema: EndpointSchema = {
             },
             name: { type: 'string', description: 'New notebook name' }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'content',

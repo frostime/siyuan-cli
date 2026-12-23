@@ -10,7 +10,8 @@ export const schema: EndpointSchema = {
         properties: {
             name: { type: 'string', description: 'Notebook name' }
         }
-    },
+    },    operation: 'add',
+
     classification: {
         action: 'write',
         domain: 'content',

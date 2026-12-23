@@ -22,7 +22,8 @@ export const schema: EndpointSchema = {
                     'Working dir name under workspace/temp/convert/pandoc/; random if unset'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'meta',

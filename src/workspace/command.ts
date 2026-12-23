@@ -17,6 +17,7 @@ import { SiyuanClient } from '../shared/client.js';
 import { CliError, ExitCode, fatalError, toCliError } from '../shared/errors.js';
 import { diagnoseConnection } from './diagnostics.js';
 import { getConfigPath } from './paths.js';
+import { getAuthToken, removeAuthToken, saveAuthToken } from './auth.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -130,52 +131,17 @@ const addCommand = defineCommand({
                 );
             }
 
-            const recommendedPermission: WorkspaceEntry['permission'] = {
-                default: 'allow',
-                rules: [
-                    {
-                        action: 'write',
-                        effect: 'approval',
-                        note: 'Confirm write operations'
-                    },
-                    {
-                        action: 'invoke',
-                        effect: 'approval',
-                        note: 'Confirm invoke operations'
-                    }
-                ]
-            };
+            const refToken =
+                args['token-env'] ? `@env:${args['token-env']}`
+                : args['token-file'] ? `@file:${args['token-file']}`
+                : args['token-command'] ? `@cmd:${args['token-command']}`
+                : undefined;
 
             const entry: WorkspaceEntry = {
                 ...(args['workspace-dir']
                     ? { workspaceDir: args['workspace-dir'] }
                     : { baseUrl: args.url }),
-                ...(args.token ? { token: args.token } : {}),
-                ...(args['token-env']
-                    ? {
-                          tokenSource: {
-                              type: 'env' as const,
-                              value: args['token-env']
-                          }
-                      }
-                    : {}),
-                ...(args['token-file']
-                    ? {
-                          tokenSource: {
-                              type: 'file' as const,
-                              value: args['token-file']
-                          }
-                      }
-                    : {}),
-                ...(args['token-command']
-                    ? {
-                          tokenSource: {
-                              type: 'command' as const,
-                              value: args['token-command']
-                          }
-                      }
-                    : {}),
-                permission: recommendedPermission
+                ...(refToken ? { token: refToken } : {})
             };
 
             // Verify connectivity unless skipped
@@ -186,11 +152,14 @@ const addCommand = defineCommand({
                     current: args.name
                 };
                 const resolved = resolveWorkspace(verifyConfig, {
-                    workspace: args.name
+                    workspace: args.name,
+                    skipAuthFile: true,
+                    ...(args.token ? { token: args.token } : {})
                 });
                 const materialized = await materializeWorkspace(resolved);
                 const client = new SiyuanClient(materialized);
                 const ping = await client.ping();
+                for (const warning of ping.warnings ?? []) process.stderr.write(JSON.stringify({ warning: 'UNSUPPORTED_KERNEL', message: warning }) + '\n');
                 if (!ping.ok) {
                     const diagnosis = await diagnoseConnection(materialized.baseUrl);
                     const hint =
@@ -215,6 +184,13 @@ const addCommand = defineCommand({
             }
 
             saveConfig(config);
+            let authFile: string | undefined;
+            if (args.token) {
+                authFile = saveAuthToken(args.name, args.token, config.loadedFromPath);
+            } else if (args.force) {
+                // Remove any stale token left over from the replaced workspace.
+                removeAuthToken(args.name, config.loadedFromPath);
+            }
 
             out({
                 added: args.name,
@@ -222,13 +198,11 @@ const addCommand = defineCommand({
                 ...(args['workspace-dir']
                     ? { workspaceDir: args['workspace-dir'] }
                     : {}),
-                hasToken: !!args.token || !!entry.tokenSource,
-                tokenSource: entry.tokenSource ?? null,
+                hasToken: Boolean(args.token || refToken),
+                ...(authFile ? { tokenStoredIn: authFile } : {}),
                 isCurrent: config.current === args.name,
-                permission: {
-                    default: recommendedPermission.default,
-                    rules: recommendedPermission.rules,
-                    hint: 'Recommended approval rules were installed. Edit config.yaml to relax or tighten them.',
+                policy: {
+                    hint: 'Uses v2 defaults (read/add/edit=allow, delete=confirm; builtin-default guards active). Run \`siyuan-cli config explain\` to inspect.',
                     configPath: getConfigPath()
                 }
             });
@@ -349,6 +323,7 @@ const verifyCommand = defineCommand({
                             baseUrl: materialized.baseUrl,
                             ok: ping.ok,
                             version: ping.version,
+                            ...(ping.warnings ? { warnings: ping.warnings } : {}),
                             message: ping.message,
                             elapsedMs: Date.now() - t0,
                             ...(diagnosis ? { diagnosis } : {})
@@ -360,6 +335,7 @@ const verifyCommand = defineCommand({
                             ok: false,
                             message: err.message,
                             error: err.errorType,
+                            ...(err.details !== undefined ? { details: err.details } : {}),
                             elapsedMs: Date.now() - t0
                         });
                     }
@@ -377,6 +353,7 @@ const verifyCommand = defineCommand({
             const diagnosis = ping.ok
                 ? undefined
                 : await diagnoseConnection(materialized.baseUrl);
+            for (const warning of ping.warnings ?? []) process.stderr.write(JSON.stringify({ warning: 'UNSUPPORTED_KERNEL', message: warning }) + '\n');
             const result = {
                 ok: ping.ok,
                 workspace: resolved.name,
@@ -384,6 +361,7 @@ const verifyCommand = defineCommand({
                 projectConfigPath: resolved.projectConfigPath ?? null,
                 baseUrl: materialized.baseUrl,
                 version: ping.version,
+                ...(ping.warnings ? { warnings: ping.warnings } : {}),
                 message: ping.message,
                 elapsedMs: Date.now() - t0,
                 ...(diagnosis ? { diagnosis } : {})
@@ -426,6 +404,8 @@ const showCommand = defineCommand({
             const resolved = resolveWorkspace(config, { workspace: args.name });
             const ws = config.workspaces[resolved.name]!;
 
+            const authToken = getAuthToken(resolved.name, config.loadedFromPath);
+            const hasStoredToken = Boolean(ws.token || ws.tokenSource || authToken);
             out({
                 name: resolved.name,
                 baseUrl: resolved.baseUrl ?? null,
@@ -433,9 +413,16 @@ const showCommand = defineCommand({
                 isCurrent: resolved.name === config.current,
                 token: args['reveal-token']
                     ? (resolved.token ?? null)
-                    : ws.token || ws.tokenSource
+                    : hasStoredToken
                       ? '[hidden]'
                       : null,
+                tokenLocation: ws.token
+                    ? 'config.yaml'
+                    : ws.tokenSource
+                      ? 'config.yaml (legacy tokenSource)'
+                      : authToken
+                        ? 'auth.json'
+                        : null,
                 tokenSource: ws.tokenSource ?? null
             });
         })
@@ -480,7 +467,8 @@ const removeCommand = defineCommand({
             }
 
             saveConfig(config);
-            out({ removed: args.name });
+            const removedAuth = removeAuthToken(args.name, config.loadedFromPath);
+            out({ removed: args.name, ...(removedAuth ? { authRemoved: true } : {}) });
         })
 });
 

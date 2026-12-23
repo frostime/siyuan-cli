@@ -3,7 +3,8 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema = {
     endpoint: '/api/system/getConf',
     summary: 'Get system configuration',
-    payload: { type: 'object', properties: {} },
+    payload: { type: 'object', properties: {} },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'config',

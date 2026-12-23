@@ -18,7 +18,8 @@ export const schema: EndpointSchema<GetBlockTreeInfosData> = {
                 }
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

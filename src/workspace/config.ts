@@ -1,6 +1,6 @@
 /**
  * Config file management for siyuan-cli.
- * Format: ~/.config/siyuan-cli/config.yaml
+ * Format: ~/.config/siyuan-cli/config.yaml (schemaVersion 2; v1 migrated in memory).
  */
 import {
     readFileSync,
@@ -16,16 +16,31 @@ import { parse, stringify } from 'yaml';
 import { getConfigPath } from './paths.js';
 import { CliError, ExitCode } from '../shared/errors.js';
 import {
+    POLICY_KEYS,
     resolvePermissionEffect,
     validateBehaviorRaw,
     validatePermissionRulesRaw,
+    validatePolicyConfigRaw,
+    type ApprovalConfig,
     type BehaviorConfig,
     type PermissionConfig,
+    type PolicyConfig,
     type RawApiBehaviorConfig,
     type ResolvedBehaviorConfig,
+    type ResolvedPolicyConfig,
     type ResolvedRawApiBehaviorConfig
 } from '../shared/schema.js';
-export type { BehaviorConfig, PermissionConfig, ResolvedBehaviorConfig };
+import {
+    DEFAULT_APPROVAL,
+    formatTokenRef,
+    migrateV1PolicyToV2,
+    resolveEffectivePolicy,
+    type MigrationReportEntry
+} from './migrate.js';
+import { warnPolicySmoke, warnRulesSmoke } from './policy-smoke.js';
+
+export type { BehaviorConfig, PermissionConfig, PolicyConfig, ResolvedBehaviorConfig, ResolvedPolicyConfig };
+export { resolveEffectivePolicy };
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -39,10 +54,11 @@ export interface TokenSource {
     value: string;
 }
 
-export interface WorkspaceEntry {
+export interface WorkspaceEntry extends PolicyConfig {
     baseUrl?: string;
     workspaceDir?: string;
     token?: string;
+    // Legacy v1 compatibility fields (not written by v2 saveConfig)
     tokenSource?: TokenSource;
     permission?: PermissionConfig;
     behavior?: BehaviorConfig;
@@ -52,26 +68,47 @@ export interface AppConfig {
     schemaVersion: number;
     current: string;
     workspaces: Record<string, WorkspaceEntry>;
-    defaults?: {
+    defaults?: PolicyConfig & {
         permission?: PermissionConfig;
         behavior?: BehaviorConfig;
     };
+    /** Original schemaVersion read from disk (1 or 2). */
+    sourceSchemaVersion?: number;
+    /** Path this config was loaded from (used to locate sibling auth.json). */
+    loadedFromPath?: string;
 }
 
+const SCHEMA_VERSION = 2;
+const LEGACY_SCHEMA_VERSION = 1;
+const TOP_LEVEL_V2_KEYS = new Set(['$schema', 'schemaVersion', 'current', 'defaults', 'workspaces']);
+const WORKSPACE_V2_EXTRA_KEYS = new Set(['baseUrl', 'workspaceDir', 'token']);
 
+const emittedLegacyNotices = new Set<string>();
 
-const SCHEMA_VERSION = 1;
+export function emitLegacySchemaNotice(filePath: string): void {
+    if (emittedLegacyNotices.has(filePath)) return;
+    emittedLegacyNotices.add(filePath);
+    process.stderr.write(
+        JSON.stringify({
+            notice: 'CONFIG_SCHEMA_LEGACY',
+            file: filePath,
+            fromVersion: 1,
+            toVersion: 2,
+            hint: 'Run `siyuan-cli config migrate` to upgrade this config file to schemaVersion 2.'
+        }) + '\n'
+    );
+}
 
 const BUILT_IN_BEHAVIOR: ResolvedBehaviorConfig = {
-    allowYes: true,
-    approval: { timeout: 60, autoOpen: true, openDebounceMs: 1000 },
+    allowYes: DEFAULT_APPROVAL.allowBypass,
+    approval: {
+        timeout: DEFAULT_APPROVAL.timeout,
+        autoOpen: DEFAULT_APPROVAL.autoOpen,
+        openDebounceMs: DEFAULT_APPROVAL.openDebounceMs
+    },
     rawApi: { enabled: false, allow: [] }
 };
 
-/**
- * Resolve effective behavior by merging Project > Workspace > Defaults > Built-in.
- * All three inputs are optional; missing fields fall through to the next source.
- */
 function resolveEffectiveRawApiBehavior(
     defaults: RawApiBehaviorConfig | undefined,
     workspace: RawApiBehaviorConfig | undefined,
@@ -125,111 +162,54 @@ function defaultConfig(): AppConfig {
         schemaVersion: SCHEMA_VERSION,
         current: '',
         workspaces: {},
-        defaults: {
-            permission: {
-                default: 'allow',
-                rules: []
-            }
-        }
+        defaults: {}
     };
 }
 
-function normalizePermission(permission?: PermissionConfig): PermissionConfig {
-    return {
-        default: resolvePermissionEffect(permission?.default ?? 'allow'),
-        rules: (permission?.rules ?? []).map((rule) => {
-            if (rule.root_id) {
-                return {
-                    ...rule,
-                    path: `**/${rule.root_id}.sy`,
-                    effect: resolvePermissionEffect(rule.effect)
-                };
-            }
-            return {
-                ...rule,
-                effect: resolvePermissionEffect(rule.effect)
-            };
-        })
-    };
+function pickPolicyFields(src?: PolicyConfig): PolicyConfig {
+    if (!src) return {};
+    const out: PolicyConfig = {};
+    if (src.baseActions && Object.keys(src.baseActions).length) out.baseActions = { ...src.baseActions };
+    if (src.readonly && Object.keys(src.readonly).length) out.readonly = { ...src.readonly };
+    if (src.deny && Object.keys(src.deny).length) out.deny = { ...src.deny };
+    if (src.overrides && src.overrides.length) out.overrides = [...src.overrides];
+    if (src.allowRawApi !== undefined) out.allowRawApi = [...src.allowRawApi];
+    if (src.approval && Object.keys(src.approval).length) out.approval = { ...src.approval };
+    return out;
 }
 
-function normalizeRawApiBehavior(rawApi?: RawApiBehaviorConfig): RawApiBehaviorConfig | undefined {
-    if (!rawApi) return undefined;
-    return {
-        ...(rawApi.enabled !== undefined ? { enabled: rawApi.enabled } : {}),
-        ...(rawApi.allow !== undefined ? { allow: rawApi.allow } : {})
-    };
-}
-
-function normalizeBehavior(behavior?: BehaviorConfig): BehaviorConfig | undefined {
-    if (!behavior) return undefined;
-    return {
-        ...(behavior.allowYes !== undefined ? { allowYes: behavior.allowYes } : {}),
-        ...(behavior.approval
-            ? {
-                  approval: {
-                      ...(behavior.approval.timeout !== undefined
-                          ? { timeout: behavior.approval.timeout }
-                          : {}),
-                      ...(behavior.approval.autoOpen !== undefined
-                          ? { autoOpen: behavior.approval.autoOpen }
-                          : {}),
-                      ...(behavior.approval.openDebounceMs !== undefined
-                          ? { openDebounceMs: behavior.approval.openDebounceMs }
-                          : {})
-                  }
-              }
-            : {}),
-        ...(behavior.rawApi
-            ? { rawApi: normalizeRawApiBehavior(behavior.rawApi) }
-            : {})
-    };
-}
-
-function normalizeConfig(config: AppConfig): AppConfig {
+function normalizeConfigV2(config: AppConfig): Record<string, unknown> {
     const workspaces = Object.fromEntries(
         Object.entries(config.workspaces ?? {}).map(([name, ws]) => [
             name,
             {
                 ...(ws.baseUrl ? { baseUrl: ws.baseUrl } : {}),
                 ...(ws.workspaceDir ? { workspaceDir: ws.workspaceDir } : {}),
-                ...(ws.token ? { token: ws.token } : {}),
-                ...(ws.tokenSource ? { tokenSource: ws.tokenSource } : {}),
-                permission: normalizePermission(ws.permission),
-                ...(ws.behavior ? { behavior: normalizeBehavior(ws.behavior) } : {})
+                ...(ws.token ? { token: ws.token } : ws.tokenSource ? { token: formatTokenRef(ws.tokenSource) } : {}),
+                ...pickPolicyFields(ws)
             }
         ])
     );
-
+    const defaults = pickPolicyFields(config.defaults);
     return {
         schemaVersion: SCHEMA_VERSION,
         current: config.current ?? '',
-        workspaces,
-        defaults: {
-            permission: normalizePermission(config.defaults?.permission),
-            ...(config.defaults?.behavior
-                ? { behavior: normalizeBehavior(config.defaults.behavior) }
-                : {})
-        }
+        ...(Object.keys(defaults).length ? { defaults } : {}),
+        workspaces
     };
 }
 
 function renderConfigYaml(config: AppConfig): string {
     const header = [
-        '# siyuan-cli config',
+        '# siyuan-cli config (schemaVersion 2)',
         '#',
-        '# Global defaults:',
-        '# - permission.default: allow',
-        '# - add deny/approval rules to restrict access',
-        '# - behavior.allowYes: true (--yes bypasses approval)',
-        '# - behavior.approval.timeout: 60 (seconds)',
-        '# - behavior.approval.autoOpen: true (open browser on approval)',
-        '# - behavior.approval.openDebounceMs: 1000 (suppress repeated browser opens)',
-        '# - behavior.rawApi.enabled: false (raw kernel API fallback is opt-in)',
-        '# - token and tokenSource are global-only and should stay out of project files',
+        '# Precedence (top -> bottom, lowest -> highest):',
+        '#   baseActions < builtin-default < readonly < deny < overrides',
+        '# Built-in defaults: read/add/edit=allow, delete=confirm; approval.mode=broker.',
+        '# Inspect effective policy with: siyuan-cli config explain',
         ''
     ].join('\n');
-    return header + stringify(normalizeConfig(config));
+    return header + stringify(normalizeConfigV2(config));
 }
 
 function migrateLegacyWindowsConfig(targetPath: string): void {
@@ -252,89 +232,6 @@ function migrateLegacyWindowsConfig(targetPath: string): void {
         unlinkSync(legacyPath);
     } catch {
         // keep legacy copy if deletion fails
-    }
-}
-
-const ID_PATTERN = /^\d{14}-[0-9a-z]{7}$/;
-const ID_SEGMENT_RE = /\d{14}-[0-9a-z]{7}/;
-
-function hasLeafIdSegment(pathPattern: string): boolean {
-    for (const match of pathPattern.matchAll(/\d{14}-[0-9a-z]{7}/g)) {
-        const end = (match.index ?? 0) + match[0].length;
-        const next = pathPattern[end];
-        if (next !== '/') return true;
-    }
-    return false;
-}
-
-/** Soft warning helper — never throws, just writes to stderr. */
-function warnRulesSmoke(
-    scope: string,
-    permission: PermissionConfig | undefined
-): void {
-    if (!permission?.rules) return;
-    for (const [i, rule] of permission.rules.entries()) {
-        if (rule.notebook && !ID_PATTERN.test(rule.notebook)) {
-            process.stderr.write(
-                JSON.stringify({
-                    warning: 'LIKELY_HPATH_NOT_ID',
-                    scope,
-                    at: `rules[${i}].notebook`,
-                    value: rule.notebook,
-                    hint: 'Notebook rules take a notebook id, not an hpath.'
-                }) + '\n'
-            );
-        }
-        // if (rule.root_id && rule.path) {
-        //     process.stderr.write(
-        //         JSON.stringify({
-        //             warning: 'ROOT_ID_OVERRIDES_PATH',
-        //             scope,
-        //             at: `rules[${i}]`,
-        //             hint: 'root_id takes precedence; explicit path is ignored.'
-        //         }) + '\n'
-        //     );
-        // }
-        if (rule.root_id && !ID_PATTERN.test(rule.root_id)) {
-            process.stderr.write(
-                JSON.stringify({
-                    warning: 'LIKELY_HPATH_NOT_ID',
-                    scope,
-                    at: `rules[${i}].root_id`,
-                    value: rule.root_id,
-                    hint: 'root_id rules take a document block id.'
-                }) + '\n'
-            );
-        }
-        if (rule.path && !rule.root_id) {
-            const hasIdSegment = ID_SEGMENT_RE.test(rule.path);
-            if (!hasIdSegment) {
-                process.stderr.write(
-                    JSON.stringify({
-                        warning: 'LIKELY_HPATH_NOT_ID_IN_PATH',
-                        scope,
-                        at: `rules[${i}].path`,
-                        value: rule.path,
-                        hint: 'Path rules take an id-based SiYuan path, not an hpath.'
-                    }) + '\n'
-                );
-            }
-            if (
-                hasIdSegment &&
-                !rule.path.includes('.sy') &&
-                hasLeafIdSegment(rule.path)
-            ) {
-                process.stderr.write(
-                    JSON.stringify({
-                        warning: 'LIKELY_PATH_MISSING_SY_SUFFIX',
-                        scope,
-                        at: `rules[${i}].path`,
-                        value: rule.path,
-                        hint: 'Path rules match raw blocks.path values. Document paths usually end with ".sy" (for a doc id, use patterns like "**/<docId>.sy").'
-                    }) + '\n'
-                );
-            }
-        }
     }
 }
 
@@ -363,17 +260,94 @@ function validateBehavior(
         if (r.kind === 'error') {
             throw new CliError(ExitCode.CONFIG, 'CONFIG_PARSE_ERROR', `${r.message} (at ${configPath})`);
         }
-        process.stderr.write(JSON.stringify({ warning: 'UNKNOWN_BEHAVIOR_KEY', scope, ...(r.kind === 'warning' ? { key: r.key } : {}) }) + '\n');
+        process.stderr.write(
+            JSON.stringify({ warning: 'UNKNOWN_BEHAVIOR_KEY', scope, ...(r.kind === 'warning' ? { key: r.key } : {}) }) + '\n'
+        );
     }
 }
 
-function runConfigSmokeTest(config: AppConfig, configPath: string): void {
-    warnRulesSmoke('defaults', config.defaults?.permission);
-    validateBehavior(config.defaults?.behavior, 'defaults', configPath);
-    for (const [name, ws] of Object.entries(config.workspaces)) {
-        warnRulesSmoke(`workspaces.${name}`, ws.permission);
-        validateBehavior(ws.behavior, `workspaces.${name}`, configPath);
+function validatePolicyOrThrow(
+    obj: unknown,
+    scope: string,
+    configPath: string,
+    extraAllowed?: Set<string>
+): void {
+    const errors = validatePolicyConfigRaw(obj, scope, extraAllowed);
+    if (errors.length > 0) {
+        throw new CliError(
+            ExitCode.CONFIG,
+            'CONFIG_PARSE_ERROR',
+            `${errors[0]!} (at ${configPath})`
+        );
     }
+}
+
+function normalizeV1Permission(permission?: PermissionConfig): PermissionConfig {
+    return {
+        default: resolvePermissionEffect(permission?.default ?? 'allow'),
+        rules: (permission?.rules ?? []).map((rule) => ({
+            ...rule,
+            effect: resolvePermissionEffect(rule.effect)
+        }))
+    };
+}
+
+/**
+ * Convert a parsed raw v1 global config into a v2 AppConfig plus migration report.
+ */
+export function convertRawV1ConfigToV2(
+    parsed: Record<string, unknown>
+): { config: AppConfig; report: MigrationReportEntry[] } {
+    const report: MigrationReportEntry[] = [];
+    const rawDefaults = parsed['defaults'] as { permission?: PermissionConfig; behavior?: BehaviorConfig } | undefined;
+    const defaultsMig = migrateV1PolicyToV2(rawDefaults?.permission, rawDefaults?.behavior, 'defaults', false);
+    const defaultsHasOverrides = Boolean(defaultsMig.policy.overrides?.length);
+    report.push(...defaultsMig.report);
+
+    const workspaces: Record<string, WorkspaceEntry> = {};
+    const rawWorkspaces = (parsed['workspaces'] as Record<string, Record<string, unknown>> | undefined) ?? {};
+    for (const [name, ws] of Object.entries(rawWorkspaces)) {
+        if (!ws || typeof ws !== 'object') continue;
+        const perm = ws['permission'] as PermissionConfig | undefined;
+        const beh = ws['behavior'] as BehaviorConfig | undefined;
+        // If defaults produced overrides, do not fold workspace rules into lower-precedence layers.
+        const wsMig = migrateV1PolicyToV2(perm, beh, `workspaces.${name}`, false, defaultsHasOverrides);
+        report.push(...wsMig.report);
+        const tokenSource = ws['tokenSource'] as TokenSource | undefined;
+        const literalToken = typeof ws['token'] === 'string' ? ws['token'] : undefined;
+        const token = formatTokenRef(tokenSource, literalToken);
+        if (tokenSource) {
+            report.push({
+                kind: 'folded',
+                scope: `workspaces.${name}`,
+                message: `tokenSource (${tokenSource.type}) -> token (${tokenSource.type === 'command' ? '@cmd:<REDACTED>' : tokenSource.type})`
+            });
+        }
+        workspaces[name] = {
+            ...(typeof ws['baseUrl'] === 'string' ? { baseUrl: ws['baseUrl'] } : {}),
+            ...(typeof ws['workspaceDir'] === 'string' ? { workspaceDir: ws['workspaceDir'] } : {}),
+            ...(token ? { token } : {}),
+            ...wsMig.policy,
+            // Preserve legacy views for any callers inspecting old fields
+            ...(perm ? { permission: normalizeV1Permission(perm) } : {}),
+            ...(beh ? { behavior: beh } : {})
+        };
+    }
+
+    return {
+        config: {
+            schemaVersion: SCHEMA_VERSION,
+            current: typeof parsed['current'] === 'string' ? parsed['current'] : '',
+            workspaces,
+            defaults: {
+                ...defaultsMig.policy,
+                ...(rawDefaults?.permission ? { permission: normalizeV1Permission(rawDefaults.permission) } : {}),
+                ...(rawDefaults?.behavior ? { behavior: rawDefaults.behavior } : {})
+            },
+            sourceSchemaVersion: LEGACY_SCHEMA_VERSION
+        },
+        report
+    };
 }
 
 export function loadConfig(configPath?: string): AppConfig {
@@ -384,52 +358,107 @@ export function loadConfig(configPath?: string): AppConfig {
 
     try {
         const raw = readFileSync(path, 'utf-8');
-        const parsed = parse(raw) as Partial<AppConfig>;
-        const schemaVersion = parsed.schemaVersion;
-        if (schemaVersion !== SCHEMA_VERSION) {
+        const parsed = parse(raw) as Record<string, unknown> | null;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             throw new CliError(
                 ExitCode.CONFIG,
-                'CONFIG_VERSION_UNSUPPORTED',
-                `Config schemaVersion ${schemaVersion} is unsupported. Expected ${SCHEMA_VERSION}.`,
-                'Delete the old config file and recreate workspaces in alpha stage.'
+                'CONFIG_PARSE_ERROR',
+                `Config at ${path} must be a YAML object.`,
+                'Check the YAML syntax or regenerate the config file.'
             );
         }
-        // Validate raw parsed data BEFORE normalization,
-        // so invalid shapes are caught before normalize*() strips or preserves them.
-        validatePermissionRules(parsed.defaults?.permission, 'defaults', path);
-        validateBehavior(parsed.defaults?.behavior, 'defaults', path);
-        if (parsed.workspaces) {
-            for (const [name, ws] of Object.entries(parsed.workspaces)) {
-                if (ws && typeof ws === 'object') {
-                    const wsRecord = ws as unknown as Record<string, unknown>;
-                    validatePermissionRules(
-                        wsRecord['permission'],
-                        `workspaces.${name}`,
-                        path
-                    );
-                    validateBehavior(
-                        wsRecord['behavior'],
-                        `workspaces.${name}`,
-                        path
+        const schemaVersion = parsed['schemaVersion'];
+
+        if (schemaVersion === SCHEMA_VERSION) {
+            for (const key of Object.keys(parsed)) {
+                if (!TOP_LEVEL_V2_KEYS.has(key)) {
+                    throw new CliError(
+                        ExitCode.CONFIG,
+                        'CONFIG_PARSE_ERROR',
+                        `Config has unknown top-level field "${key}" (at ${path}).`
                     );
                 }
             }
+            if (parsed['current'] !== undefined && typeof parsed['current'] !== 'string') {
+                throw new CliError(
+                    ExitCode.CONFIG,
+                    'CONFIG_PARSE_ERROR',
+                    `Config field "current" must be a string (at ${path}).`
+                );
+            }
+            validatePolicyOrThrow(parsed['defaults'], 'defaults', path);
+            const rawWorkspaces = parsed['workspaces'];
+            if (rawWorkspaces !== undefined) {
+                if (typeof rawWorkspaces !== 'object' || rawWorkspaces === null || Array.isArray(rawWorkspaces)) {
+                    throw new CliError(
+                        ExitCode.CONFIG,
+                        'CONFIG_PARSE_ERROR',
+                        `Config field "workspaces" must be an object (at ${path}).`
+                    );
+                }
+                for (const [name, ws] of Object.entries(rawWorkspaces as Record<string, unknown>)) {
+                    validatePolicyOrThrow(ws, `workspaces.${name}`, path, WORKSPACE_V2_EXTRA_KEYS);
+                    const rec = ws as Record<string, unknown>;
+                    for (const field of ['baseUrl', 'workspaceDir', 'token'] as const) {
+                        if (rec[field] !== undefined && typeof rec[field] !== 'string') {
+                            throw new CliError(
+                                ExitCode.CONFIG,
+                                'CONFIG_PARSE_ERROR',
+                                `workspaces.${name}.${field} must be a string (at ${path}).`
+                            );
+                        }
+                    }
+                }
+            }
+            const defaults = (parsed['defaults'] as PolicyConfig | undefined) ?? {};
+            const workspaces = (parsed['workspaces'] as Record<string, WorkspaceEntry> | undefined) ?? {};
+            warnPolicySmoke('defaults', defaults);
+            for (const [name, ws] of Object.entries(workspaces)) {
+                warnPolicySmoke(`workspaces.${name}`, ws);
+            }
+            return {
+                schemaVersion: SCHEMA_VERSION,
+                current: (parsed['current'] as string | undefined) ?? '',
+                workspaces,
+                defaults,
+                sourceSchemaVersion: SCHEMA_VERSION,
+                loadedFromPath: path
+            };
         }
-        const result: AppConfig = normalizeConfig({
-            schemaVersion: SCHEMA_VERSION,
-            current: parsed.current ?? '',
-            workspaces: parsed.workspaces ?? {},
-            defaults: parsed.defaults
-        });
-        runConfigSmokeTest(result, path);
-        return result;
+
+        if (schemaVersion === LEGACY_SCHEMA_VERSION) {
+            const rawDefaults = parsed['defaults'] as Record<string, unknown> | undefined;
+            validatePermissionRules(rawDefaults?.['permission'], 'defaults', path);
+            validateBehavior(rawDefaults?.['behavior'], 'defaults', path);
+            const rawWorkspaces = parsed['workspaces'] as Record<string, unknown> | undefined;
+            if (rawWorkspaces && typeof rawWorkspaces === 'object') {
+                for (const [name, ws] of Object.entries(rawWorkspaces)) {
+                    if (ws && typeof ws === 'object') {
+                        const wsRecord = ws as Record<string, unknown>;
+                        validatePermissionRules(wsRecord['permission'], `workspaces.${name}`, path);
+                        validateBehavior(wsRecord['behavior'], `workspaces.${name}`, path);
+                        warnRulesSmoke(`workspaces.${name}`, wsRecord['permission'] as PermissionConfig | undefined);
+                    }
+                }
+            }
+            warnRulesSmoke('defaults', rawDefaults?.['permission'] as PermissionConfig | undefined);
+            emitLegacySchemaNotice(path);
+            return { ...convertRawV1ConfigToV2(parsed).config, loadedFromPath: path };
+        }
+
+        throw new CliError(
+            ExitCode.CONFIG,
+            'CONFIG_VERSION_UNSUPPORTED',
+            `Config schemaVersion ${String(schemaVersion)} is unsupported. Expected ${SCHEMA_VERSION} (or ${LEGACY_SCHEMA_VERSION} for auto-migration).`,
+            'Run `siyuan-cli config migrate` or update schemaVersion to 2.'
+        );
     } catch (e) {
         if (e instanceof CliError) throw e;
         throw new CliError(
             ExitCode.CONFIG,
             'CONFIG_PARSE_ERROR',
             `Failed to parse config at ${path}: ${e instanceof Error ? e.message : String(e)}`,
-            'Delete the config file and recreate it in alpha stage.'
+            'Fix the YAML syntax in your config file.'
         );
     }
 }
@@ -437,6 +466,24 @@ export function loadConfig(configPath?: string): AppConfig {
 export function saveConfig(config: AppConfig, configPath?: string): void {
     const path = configPath ?? getConfigPath();
     migrateLegacyWindowsConfig(path);
+    // Refuse to silently rewrite a v1 config file as v2 without a .v1.bak backup.
+    if (existsSync(path)) {
+        let diskSchemaVersion: unknown;
+        try {
+            const existing = parse(readFileSync(path, 'utf-8')) as Record<string, unknown> | null;
+            diskSchemaVersion = existing?.['schemaVersion'];
+        } catch {
+            diskSchemaVersion = undefined;
+        }
+        if (diskSchemaVersion === LEGACY_SCHEMA_VERSION) {
+            throw new CliError(
+                ExitCode.CONFIG,
+                'CONFIG_MIGRATION_REQUIRED',
+                `Refusing to overwrite schemaVersion 1 config at ${path} with schemaVersion 2 without a backup.`,
+                'Run `siyuan-cli config migrate --global` first (creates a .v1.bak backup), then retry.'
+            );
+        }
+    }
     const dir = dirname(path);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path, renderConfigYaml(config), 'utf-8');
@@ -445,6 +492,16 @@ export function saveConfig(config: AppConfig, configPath?: string): void {
     } catch {
         // Windows — silently ignore
     }
+}
+
+export function extractPolicyFromWorkspace(ws?: WorkspaceEntry): PolicyConfig | undefined {
+    if (!ws) return undefined;
+    const out = pickPolicyFields(ws);
+    return Object.keys(out).length ? out : undefined;
+}
+
+export function hasPolicyKey(obj: Record<string, unknown>): boolean {
+    return Object.keys(obj).some((k) => POLICY_KEYS.has(k));
 }
 
 // Re-export workspace resolution symbols for backward compatibility
@@ -457,3 +514,5 @@ export {
     type MaterializedWorkspace,
     type WorkspaceOverrides
 } from './resolve.js';
+
+export type { ApprovalConfig };

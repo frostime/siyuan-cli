@@ -1,137 +1,100 @@
 ---
 name: permission-model
-description: "Cross-module permission contract: ordered rules, resource checks, tool boundaries, and approval effects."
-updated: 2026-08-10
+description: "Cross-module permission contract for Config Schema v2: evaluation ladder, builtin-default rules, workspace-path matching, tool boundaries, and allowRawApi."
+updated: 2026-12-22
 scope:
   - /src/shared/permission.ts
+  - /src/shared/default-rules.ts
   - /src/api/guard.ts
   - /src/shared/schema.ts
   - /src/tool/command.ts
   - /src/tool/registry.ts
   - /src/workspace/config.ts
-  - /src/workspace/resolve.ts
   - /src/workspace/project-config.ts
+  - /src/workspace/migrate.ts
+  - /src/workspace/resolve.ts
 deprecated: false
 replacement: ""
 ---
 
-# Permission Model
+# Permission Model (schemaVersion 2)
 
 ## Core contract
 
-Permission is one ordered rule list. Rules are evaluated top-to-bottom and the **first full match wins**. There is no separate deny-overrides-allow phase. A rule may constrain an endpoint, tool, action, notebook, or ID-based path; omitted conditions are wildcards. Every rule has an effect: `allow`, `deny`, or `approval`.
+Every permission decision produces one of three effects: **`allow`**, **`confirm`**, or **`deny`**.
 
-Endpoint classification supplies the caller action (`read`, `write`, or `invoke`). It is metadata, not an approval policy. Resource access (`read` or `write`) is declared separately on `guard.payloadTargets`.
-
-`root_id` is normalized to `path: "**/<root_id>.sy"`; it is a convenience alias for stable document identity. Notebook and path conditions use SiYuan IDs/ID-based paths, not mutable hpaths. Unknown rule fields are hard configuration errors. The former `ROOT_ID_OVERRIDES_PATH` diagnostic is not currently emitted; normalization still gives `root_id` precedence.
-
-The rule field and validation contract lives in `src/shared/schema.ts` and is applied while loading global and project configuration.
-
-## Rule cascade
-
-For an invocation with project permission:
+Content operations are categorized explicitly via `operation` (`read | add | edit | delete`). The evaluation ladder runs **from broadest (lowest precedence) to most specific (highest precedence)**:
 
 ```text
-rules   = project.rules ++ workspace.rules ++ defaults.rules
-default = project.default ?? workspace.default ?? defaults.default ?? 'allow'
+1. baseActions[operation]     (default: read/add/edit = allow, delete = confirm)
+2. builtin-default            (8 explicit high-impact / sensitive rules in src/shared/default-rules.ts)
+3. readonly                   (notebooks / docs / paths; non-read -> deny)
+4. deny                       (notebooks / docs / paths / endpoints -> deny)
+5. overrides                  (defaults -> workspace -> project.patch; latter wins)
 ```
 
-Without project permission, the project layer is simply absent. Because matching is first-match-wins, project rules shadow lower layers only where they match; lower layers remain active elsewhere.
+Every decision carries its `source` (`baseActions`, `builtin-default`, `readonly`, `deny`, `overrides`, `raw-api`, `default`) and optional `ruleId`.
 
-Project permission is independent of workspace selection. Passing `--workspace prod` does not disable permission rules from a `.siyuan-cli.yaml` found in the current directory. This keeps the target choice and directory-scoped guardrails orthogonal.
+## Cross-layer merge (`project.patch` > `workspaces.<name>` > `defaults`)
 
-## Two-phase evaluation
+`defaults`, `workspaces.<name>`, and project `.siyuan-cli.yaml`'s `patch` share the exact same `PolicyConfig` shape.
 
-The execution path is:
+- **`baseActions.*`, `approval.*`, `allowRawApi`**: field-level override; project `patch` is allowed to relax global values (`config explain` tags them `[relaxed]`).
+- **`readonly.*`, `deny.*`**: unioned across layers so a project file does not accidentally wipe global notebook/doc protections. To explicitly relax a specific global restriction, add an entry in `patch.overrides` with `effect: allow` (also tagged `[relaxed]`).
+- **`overrides`**: concatenated in order `defaults -> workspace -> project.patch`; later entries win.
 
-```text
-caller gate → payload/resource gate → approval gate → Kernel call → response filtering
-```
+## Built-in default rules (`src/shared/default-rules.ts`)
 
-### Phase 1: caller gate
+A small, centralized source module covers non-content / special-risk endpoints without polluting migrated YAML files:
 
-`checkEndpoint()` or `checkTool()` sees only endpoint, tool, and action.
+| Rule ID | Match | Default effect |
+|---|---|---|
+| `default:system-exit` | `endpoint: "system.exit"` | `deny` |
+| `default:system-logout` | `endpoint: "system.logoutAuth"` | `confirm` |
+| `default:system-get-conf` | `endpoint: "system.getConf"` | `confirm` |
+| `default:network-proxy` | `endpoint: "network.forwardProxy"` | `confirm` |
+| `default:close-notebook` | `endpoint: "notebook.closeNotebook"` | `confirm` |
+| `default:flush-tx` | `endpoint: "sqlite.flushTransaction"` | `confirm` |
+| `default:transfer-block-ref` | `endpoint: "block.transferBlockRef"` | `confirm` |
+| `default:sql-non-readonly` | `endpoint: "query.sql"` with `sqlWrite: true` | `deny` |
 
-- A matching pure-caller deny rejects immediately.
-- Resource-qualified rules defer their decision until resource data exists.
-- If no rule matches, the configured default applies.
+Changing `baseActions` does **not** disable `builtin-default`. Override any individual entry explicitly via `overrides`.
 
-A pure-caller rule has no `notebook` or `path` condition. Rule ordering therefore matters: a broad pure-caller rule can shadow a later resource-qualified rule.
+`history.createDocHistory` (`add`), harmless `system.*` reads (`version`, `currentTime`, `bootProgress`, `getWorkspaceInfo`), and `notification.push*` are intentionally **not** in `builtin-default`.
 
-### Phase 2: resource gate
+## Document & `workspace-path` matching
 
-`applyPayloadGuard()` evaluates each declared `guard.payloadTargets` entry with the full endpoint/tool/action/notebook/path context.
+- **`docs`** (`readonly.docs` / `deny.docs` / `overrides[].when.doc`): matches the document file (`**/<docId>.sy`) **and** all descendant paths (`/<docId>/**`), so users no longer have to write two `blocks.path` globs.
+- **`workspace-path`** (`readonly.paths` / `deny.paths` / `overrides[].when.workspacePath`): matches normalized workspace-relative paths with `/` separators. When a path falls under `data/<notebookId>/...`, the engine automatically extracts `notebook` so `readonly.notebooks` and `deny.notebooks` also block file-level bypasses (`file.getFile`, `file.readDir`, `file.putFile`, `file.removeFile`, `file.renameFile`).
+- **SQL short-circuit**: when no `readonly.{notebooks,docs,paths}`, `deny.{notebooks,docs,paths}`, or resource-scoped `overrides` are configured, `resolveContentId` skips the `SELECT id, box, path FROM blocks` query.
 
-- `deny` raises `CONTENT_DENIED`.
-- `allow` passes.
-- `approval` records that the later approval gate must run.
-- No matching rule falls through to the default effect.
+## Response filtering
 
-Phase 2 runs only when the schema declares payload targets. If an endpoint has no targets, resource-qualified rules cannot be applied to its payload; schema authors must declare the resources that matter.
+Global read endpoints (`globalRead: true` or `cardinality: 'global'`) declare `guard.response` or `guard.filterResponse`. Filtering removes only items whose final decision is `deny` and emits `CONTENT_FILTERED`.
 
-Response filtering uses `deny` only. An `approval` rule cannot pause after a Kernel response has already executed, so approved-effect matches remain visible in filtered responses.
+## `allowRawApi` contract
+
+`allowRawApi` is a standalone string-glob allowlist for `siyuan-cli api raw`:
+
+1. Empty or unmatched → `RAW_API_DISABLED` / `RAW_API_ENDPOINT_DENIED`.
+2. Matched by `deny.endpoints` → `ENDPOINT_DENIED`.
+3. Matched by caller-level `overrides` → honor `allow | confirm | deny`.
+4. Otherwise → allow directly (no implicit `baseActions` / exact-vs-glob interaction).
 
 ## Tool permission boundary
 
-A tool is the semantic boundary for a multi-endpoint operation. It knows whether the operation needs read access, write access, or both, and it can resolve polymorphic or embedded references.
+- `runTool` evaluates tool `operation` + `guard.payloadTargets` and triggers confirmation/approval **before** `run()` executes (no longer discarding `needsApproval`).
+- Once upfront approval is granted for a tool invocation, `args.yes` prevents duplicate broker prompts on inner `callEndpoint()` calls.
+- `update-block` uses controlled `attr.batchGetBlockAttrs` / `attr.batchSetBlockAttrs` endpoints (with `bypassPermission: true` after authoritative tool-level checks) instead of `callEndpointRaw`.
+- `insert-asset` passes explicit `operation: 'add'` into `checkContentRef`.
 
-Use one of these mechanisms:
+## Approval mechanism
 
-| Mechanism | Use | Consequence |
-|---|---|---|
-| `ToolSchema.guard.payloadTargets` | direct ID/notebook/path fields | evaluated before `run()` |
-| `ctx.permission.checkContentRef()` | embedded or polymorphic references | tool chooses the meaningful resource check |
-| `ctx.callEndpoint(..., { bypassPermission: true })` | internal calls after the tool's own authoritative check | skips permission, approval, and response filtering but keeps validation, debug, and dry-run |
+`approval` controls **how** confirmations are handled, independently of **whether** confirmation is needed:
 
-A write tool that must inspect a protected resource before changing it must check both read and write access. Without a tool-level check, response filtering can turn “denied” into a misleading “not found” result and each internal endpoint may be evaluated under the wrong semantic boundary.
+- `approval.mode`: `broker` (default, local loopback WebUI broker), `exit` (return exit 5 + `CONFIRMATION_REQUIRED` with details, no broker spawned), or `off`.
+- `approval.allowBypass`: whether `--yes` skips confirmation (default `true`; renamed from v1 `behavior.allowYes`).
 
-`ctx.callEndpointRaw()` skips permission, approval, payload validation, response filtering, dry-run, and debug. It is reserved for internal lookups whose re-entry into the endpoint pipeline would distort the tool's meaning.
+## Legacy v1 compatibility
 
-## Approval effects
-
-Approval is a pre-execution gate. It can come from:
-
-- a pure-caller rule whose effect is `approval`;
-- a resource-qualified rule encountered during Phase 2.
-
-Derived endpoint severity does not create approval. After permission checks pass, `guard.ts` combines the explicit approval signals and either requests a human decision or continues. `--yes` bypasses approval only when the resolved behavior permits it.
-
-The approval broker's process and persistence contract is in `src/approval/approval-broker.SPEC.md`.
-
-## Rule ordering patterns
-
-Put specific rules before broad rules:
-
-```yaml
-# Specific deny before broad allow
-rules:
-  - notebook: "A"
-    path: "/secret/**"
-    effect: deny
-  - notebook: "A"
-    effect: allow
-
-# Specific allow before broad deny
-rules:
-  - tool: "append-content"
-    notebook: "A"
-    effect: allow
-  - action: write
-    effect: deny
-```
-
-A final catch-all rule is valid, but it must come after every exception it should not shadow.
-
-## Change constraints
-
-When changing permission behavior:
-
-- preserve first-match ordering; do not introduce implicit deny precedence;
-- keep endpoint action distinct from resource access direction;
-- declare every resource needed for Phase 2;
-- keep tool-level checks authoritative for composed operations;
-- preserve the `bypassPermission` boundary and its documented skipped stages;
-- keep approval explicit and pre-execution;
-- update behavior-oriented tests for rule ordering, resource filtering, tool checks, and approval.
-
-For structured error output and exit handling, read `error-model.md`. For workspace/project overlay semantics, read `src/workspace/workspace-resolution.SPEC.md`.
+`loadConfig()` and `loadProjectConfig()` accept `schemaVersion: 1` by migrating in memory via `src/workspace/migrate.ts` without modifying disk files, emitting a one-shot `CONFIG_SCHEMA_LEGACY` notice. Run `siyuan-cli config migrate` to rewrite files with a `.v1.bak` backup.

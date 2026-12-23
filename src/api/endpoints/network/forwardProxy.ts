@@ -11,19 +11,23 @@ export const schema: EndpointSchema = {
             url: { type: 'string', description: 'Target URL' },
             method: {
                 type: 'string',
-                description: 'HTTP method',
-                default: 'GET'
+                description: 'HTTP method; kernel defaults to POST when omitted and uppercases supplied values'
             },
             headers: {
-                type: 'object',
-                description: 'Request headers',
-                additionalProperties: true
+                type: 'array',
+                description: 'Request headers as an array of objects, each mapping header names to values',
+                items: {
+                    type: 'object',
+                    description: 'Header name-value pairs',
+                    additionalProperties: true
+                }
             },
-            body: { type: 'string', description: 'Request body' },
+            payload: {
+                description: 'Request body: a JSON object or string; objects are JSON-encoded and strings are sent as-is. Use --json or --file to pass an object'
+            },
             timeout: {
-                type: 'integer',
-                description: 'Request timeout (seconds)',
-                default: 30
+                type: 'number',
+                description: 'Request timeout in milliseconds; kernel default is 7000 when omitted or less than 1'
             }
         }
     },

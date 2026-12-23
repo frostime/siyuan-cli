@@ -1,7 +1,7 @@
 ---
 name: workspace-resolution
 summary: Maintenance contract for workspace selection, project-file overlays, credentials, and local workspaceDir materialization.
-updated: 2026-09-08
+updated: 2026-12-22
 scope:
   - /src/workspace/**
   - /src/api/guard.ts
@@ -57,15 +57,15 @@ Constraints:
 
 `findProjectConfig(cwd)` walks upward and returns the first `.siyuan-cli.yaml` it finds. It stops before reading `$HOME/.siyuan-cli.yaml`, at the filesystem root, or after 32 levels. It does not merge multiple project files.
 
-The project file is intentionally committable:
+The project file is intentionally committable (v2 schema):
 
-- `schemaVersion` must be `1`;
-- `workspace`, `permission`, and `behavior` are allowed;
-- `token`, `baseUrl`, `tokenSource`, and `defaults` are rejected;
-- unknown keys and suspicious ID/hpath values produce non-fatal warnings;
+- `schemaVersion` must be `2` (`1` is accepted via in-memory migration with `CONFIG_SCHEMA_LEGACY`);
+- allowed top-level keys are `$schema`, `schemaVersion`, `workspace`, and `patch`;
+- `token`, `baseUrl`, `workspaceDir`, `tokenSource`, `defaults`, and `current` are hard-rejected;
+- unknown keys in v2 are hard parse errors; suspicious ID/hpath values produce non-fatal warnings;
 - a project `workspace` must name a workspace present in the global config.
 
-Project permission remains independent of workspace-name selection. If a caller passes `--workspace prod` while the current project declares permission rules, those project rules still apply to the invocation. Project rules are prepended to workspace/default rules and the project default takes precedence. Project behavior fields merge by field, except `rawApi`, which resolves as a whole object from the first layer that defines it.
+Project `patch` shares the exact same `PolicyConfig` keys as global `defaults` and `workspaces.<name>` and remains independent of workspace-name selection. `baseActions.*`, `approval.*`, and `allowRawApi` override field-by-field (and may relax global settings; `config explain` marks them `[relaxed]`). `readonly.*` and `deny.*` union across layers. `overrides` concatenate in order `defaults -> workspace -> project.patch` (later entries win).
 
 ## Credentials
 
@@ -74,8 +74,9 @@ For a named workspace, token priority is:
 ```text
 --token
   → $SIYUAN_CLI_TOKEN
-  → tokenSource (env | file | command)
-  → literal workspace token
+  → legacy tokenSource (env | file | command)
+  → workspace token (literal or @env:VAR / @file:PATH / @cmd:CMD; @@ escapes literal @)
+  → sibling auth.json[workspaceName] ({ "<workspace>": "<token>" }, mode 0600 on POSIX)
 ```
 
 Credentials belong to global workspace configuration, not project files.
@@ -94,7 +95,11 @@ workspaceDir/conf/conf.json
   → return http://127.0.0.1:<port>
 ```
 
-The verification request carries the resolved workspace token. Path comparison is normalized and case-insensitive on Windows. The resolver does not start SiYuan and does not use a default seed Kernel; a missing configuration, missing port, unreachable Kernel, or mismatched runtime workspace is a resolution failure.
+The verification request carries the resolved workspace token. Windows drive and UNC paths compare without case sensitivity; POSIX paths preserve case even when inspected on Windows. The resolver does not start SiYuan and does not use a default seed Kernel; a missing configuration, missing port, unreachable Kernel, or mismatched runtime workspace is a resolution failure.
+
+When an existing directory verification returns `siyuanVer`, kernels below the maintained minimum 3.8.0 emit a non-blocking `UNSUPPORTED_KERNEL` warning. Named/current connection verification uses its existing version ping and includes compatibility warnings in results. No extra per-request version probe is added.
+
+Verification failures retain `WORKSPACE_VERIFY_FAILED` and exit 2. `details.reason` distinguishes `connection`, `timeout`, `authentication`, `access-denied`, `http-error`, `kernel-error`, `invalid-response`, and `workspace-mismatch`; status/code details are preserved when available. Only a successful response with a different runtime path is a workspace mismatch. Authentication, access and malformed-response failures must not suggest that identity was checked and found different.
 
 The verification step is required even though the port comes from `conf.json`: a stale or reused port must not silently connect a command to another workspace.
 
@@ -103,7 +108,7 @@ The verification step is required even though the port comes from `conf.json`: a
 `IMPLICIT_WORKSPACE` is emitted when all of the following hold:
 
 - the selected source is `global-current`;
-- the endpoint is not a low/medium-severity read.
+- the operation is not `read`.
 
 The warning is non-fatal. It asks the caller to pass `--workspace`, set `SIYUAN_CLI_WORKSPACE`, or add a project file so the target is explicit. `process-binding` and `project-file` are explicit sources and never trigger this warning.
 

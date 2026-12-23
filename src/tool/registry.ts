@@ -1,4 +1,5 @@
 import { Console } from 'node:console';
+import { buildHelpIntro } from '../shared/argv.js';
 import { registry as endpointRegistry } from '../api/registry.js';
 import { loadConfig, materializeWorkspace, resolveEffectiveWorkspace } from '../workspace/config.js';
 import { SiyuanClient } from '../shared/client.js';
@@ -65,7 +66,8 @@ const TOOL_LOGGER = new Console(process.stderr, process.stderr);
 export async function createToolContext(
     args: GlobalArgs,
     toolId?: string,
-    jsonExtra?: JsonPrintExtra
+    jsonExtra?: JsonPrintExtra,
+    toolOperation?: import('../shared/schema.js').OperationKind
 ): Promise<ToolContext> {
     const config = loadConfig(args.config);
     const workspace = resolveEffectiveWorkspace(config, {
@@ -76,7 +78,7 @@ export async function createToolContext(
     const materialized = await materializeWorkspace(workspace);
     const client = new SiyuanClient(materialized);
     const permission = createPermissionEngine(config, workspace, client);
-    if (toolId) permission.checkTool(toolId);
+    if (toolId) permission.checkTool(toolId, toolOperation);
 
     /**
      * Call an endpoint through the full guard pipeline.
@@ -125,6 +127,8 @@ export async function createToolContext(
     };
 
     return {
+        // A configured baseUrl wins over workspaceDir; only directory discovery verifies it.
+        workspaceDir: workspace.baseUrl ? undefined : materialized.workspaceDir,
         client,
         registry: endpointRegistry,
         permission,
@@ -162,9 +166,7 @@ export function renderToolResult(
 }
 
 export function buildToolHelp(tool: ToolSchema): string {
-    const lines: string[] = [];
-    lines.push(tool.summary);
-    lines.push('');
+    const lines = buildHelpIntro(tool);
     lines.push('USAGE');
     if (tool.cli?.primary)
         lines.push(`  siyuan-cli tool ${tool.id} <${tool.cli.primary}>`);
@@ -202,11 +204,6 @@ export function buildToolHelp(tool: ToolSchema): string {
             lines.push(`  ${ex.command}`);
             if (ex.description) lines.push(`      ${ex.description}`);
         }
-    }
-    if (tool.description) {
-        lines.push('');
-        lines.push('DESCRIPTION');
-        lines.push(`  ${tool.description}`);
     }
     return lines.join('\n');
 }

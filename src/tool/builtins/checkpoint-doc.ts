@@ -70,7 +70,7 @@ function errorDetails(error: unknown): unknown {
 
 function kernelHistoryDetails(
     supported: boolean,
-    created: boolean,
+    accepted: boolean,
     error?: unknown
 ) {
     if (!supported) {
@@ -79,9 +79,9 @@ function kernelHistoryDetails(
             requiredKernelVersion: HISTORY_MIN_KERNEL_VERSION
         };
     }
-    if (created) {
+    if (accepted) {
         return {
-            status: 'created',
+            status: 'accepted',
             requiredKernelVersion: HISTORY_MIN_KERNEL_VERSION
         };
     }
@@ -163,14 +163,10 @@ Use:
 export const tool: ToolSchema = {
     id: 'checkpoint-doc',
     summary:
-        'Create kernel history and a local recovery package for a document',
-    description: `Creates a two-layer checkpoint for one SiYuan document.
+        'Request kernel history and save a local recovery package for a document',
+    description: 'SiYuan 3.7.0 or later accepts a kernel history request, but the response does not verify that history was saved to disk. The local recovery package is reported separately. Older kernels provide only the local package, not a repository snapshot.',
+    tags: ['write', 'util'],    operation: 'add',
 
-On SiYuan >=${HISTORY_MIN_KERNEL_VERSION}, it creates kernel document history
-and writes a local recovery package. Older kernels keep the local recovery
-package and report that kernel history is unavailable. The local package is
-not a SiYuan repo snapshot.`,
-    tags: ['write', 'util'],
     classification: {
         action: 'write',
         domain: 'content',
@@ -247,7 +243,7 @@ not a SiYuan repo snapshot.`,
             readme: readmePath
         };
 
-        let kernelHistoryCreated = false;
+        let kernelHistoryAccepted = false;
         let kernelHistoryPreview: unknown;
         let kernelHistoryError: unknown;
         if (supportsKernelHistory) {
@@ -259,7 +255,8 @@ not a SiYuan repo snapshot.`,
                 if (ctx.args.dryRun) {
                     kernelHistoryPreview = result;
                 } else {
-                    kernelHistoryCreated = true;
+                    // The kernel can log persistence failures without returning them.
+                    kernelHistoryAccepted = true;
                 }
             } catch (error) {
                 if (ctx.args.dryRun) throw error;
@@ -279,7 +276,7 @@ not a SiYuan repo snapshot.`,
                     kernelVersion,
                     kernelHistory: kernelHistoryDetails(
                         supportsKernelHistory,
-                        kernelHistoryCreated,
+                        kernelHistoryAccepted,
                         kernelHistoryError
                     ),
                     localRecovery: {
@@ -293,10 +290,10 @@ not a SiYuan repo snapshot.`,
                 };
                 throw new CliError(
                     ExitCode.GENERAL,
-                    kernelHistoryCreated
+                    kernelHistoryAccepted
                         ? 'CHECKPOINT_PARTIAL_FAILURE'
                         : 'CHECKPOINT_FAILED',
-                    kernelHistoryCreated
+                    kernelHistoryAccepted
                         ? 'Document checkpoint is incomplete; inspect layer status before editing.'
                         : 'Document checkpoint failed; no complete recovery layer was created.',
                     'Keep any reported recovery material and retry the failed layer before editing.',
@@ -430,7 +427,7 @@ not a SiYuan repo snapshot.`,
             return {
                 content: `DRY RUN: ${
                     supportsKernelHistory
-                        ? 'would create kernel document history and write a local recovery package'
+                        ? 'would request kernel document history and write a local recovery package'
                         : 'would write a local recovery package; kernel document history is unavailable'
                 }\n\nLocal directory: ${checkpointDir}\n\nFiles:\n- content.kramdown.md\n- recovery.json\n- README.md\n\nStats:\n- blocks: ${stats.blockCount}\n- custom attr blocks: ${stats.customAttrBlockCount}\n- inbound refs: ${stats.inboundRefCount}\n- internal refs: ${stats.internalRefCount}\n- outbound refs: ${stats.outboundRefCount}`,
                 details: {
@@ -470,7 +467,7 @@ not a SiYuan repo snapshot.`,
 
         const kernelHistory = kernelHistoryDetails(
             supportsKernelHistory,
-            kernelHistoryCreated,
+            kernelHistoryAccepted,
             kernelHistoryError
         );
         const localRecovery = localRecoveryCreated
@@ -491,7 +488,7 @@ not a SiYuan repo snapshot.`,
         };
 
         if (kernelHistoryError || localRecoveryError) {
-            const partial = kernelHistoryCreated || localRecoveryCreated;
+            const partial = kernelHistoryAccepted || localRecoveryCreated;
             throw new CliError(
                 ExitCode.GENERAL,
                 partial ? 'CHECKPOINT_PARTIAL_FAILURE' : 'CHECKPOINT_FAILED',
@@ -506,7 +503,7 @@ not a SiYuan repo snapshot.`,
         return {
             content: `${
                 supportsKernelHistory
-                    ? 'Kernel document history created.\n'
+                    ? 'Kernel accepted the document history request; disk persistence is not verified.\n'
                     : 'Kernel document history unavailable on this SiYuan version.\n'
             }Local recovery package written: ${checkpointDir}\n\nFiles:\n- content.kramdown.md\n- recovery.json\n- README.md\n\nStats:\n- blocks: ${stats.blockCount}\n- custom attr blocks: ${stats.customAttrBlockCount}\n- inbound refs: ${stats.inboundRefCount}\n- internal refs: ${stats.internalRefCount}\n- outbound refs: ${stats.outboundRefCount}`,
             details,

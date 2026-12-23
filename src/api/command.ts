@@ -6,9 +6,9 @@ import { colors } from 'consola/utils';
 import micromatch from 'micromatch';
 import { join } from 'pathe';
 import { registry } from './registry.js';
-import { loadConfig, materializeWorkspace, resolveEffectiveBehavior, resolveEffectiveWorkspace } from '../workspace/config.js';
+import { loadConfig, materializeWorkspace, resolveEffectiveWorkspace } from '../workspace/config.js';
 import { SiyuanClient } from '../shared/client.js';
-import { createPermissionEngine } from '../shared/permission.js';
+import { createPermissionEngine, resolveWorkspacePolicy } from '../shared/permission.js';
 import { executeEndpoint } from './guard.js';
 import { parseJsonPayload, parsePayload } from '../shared/argv.js';
 import { getMsysRootWin, normalizeMsysPath, normalizePayloadPaths } from './msys-path.js';
@@ -191,7 +191,10 @@ export function describeEndpoint(id: string): void {
               }
             : undefined,
         ...(schema.format ? { format: '[Function]' } : {}),
-        ...(schema.transport ? { transport: '[Function]' } : {})
+        ...(schema.transport ? { transport: '[Function]' } : {}),
+        ...(schema.prepareRequest ? { prepareRequest: '[Function]' } : {}),
+        ...(schema.requiredKernelVersion ? { requiredKernelVersion: '[Function]' } : {}),
+        ...(schema.filterError ? { filterError: '[Function]' } : {})
     };
     out({ ...entry, schema: serializable });
 }
@@ -229,17 +232,17 @@ export function normalizeRawEndpoint(input: string): { id: string; endpoint: str
 export function checkRawApiAllowed(id: string, allow: string[]): void {
     if (allow.length === 0) {
         throw new CliError(
-            ExitCode.CONFIG,
-            'RAW_API_ALLOW_REQUIRED',
-            'Raw API is enabled but behavior.rawApi.allow is empty.',
-            'Add at least one endpoint pattern; use "*" only if you intend to allow all raw APIs.'
+            ExitCode.PERMISSION,
+            'RAW_API_DISABLED',
+            'Raw API is disabled for the effective workspace.',
+            'Add endpoint patterns to allowRawApi (e.g. ["lute.copyStdMarkdown"]) in config.yaml or .siyuan-cli.yaml.'
         );
     }
     if (!micromatch.isMatch(id, allow)) {
         throw new CliError(
             ExitCode.PERMISSION,
             'RAW_API_ENDPOINT_DENIED',
-            `Raw endpoint "${id}" is not allowed by behavior.rawApi.allow.`,
+            `Raw endpoint "${id}" is not allowed by allowRawApi.`,
             `Allowed patterns: ${allow.join(', ')}`
         );
     }
@@ -264,21 +267,27 @@ export async function callRawEndpoint(rawArgs: Record<string, unknown>): Promise
         baseUrl: rawArgs['baseUrl'] as string | undefined,
         token: rawArgs['token'] as string | undefined
     });
-    const behavior = resolveEffectiveBehavior(
-        config.defaults?.behavior,
-        workspace.behavior,
-        workspace.effectiveBehavior
-    );
+    const policy = resolveWorkspacePolicy(config, workspace);
 
-    if (!behavior.rawApi.enabled) {
+    // 1. Must be in allowRawApi allowlist.
+    if (policy.allowRawApi.length === 0) {
         throw new CliError(
             ExitCode.PERMISSION,
             'RAW_API_DISABLED',
             'Raw API is disabled for the effective workspace.',
-            'Set behavior.rawApi.enabled: true and behavior.rawApi.allow: ["block.getDocInfo"] in config.yaml or .siyuan-cli.yaml.'
+            'Set allowRawApi: ["lute.copyStdMarkdown"] in config.yaml or .siyuan-cli.yaml patch.'
         );
     }
-    checkRawApiAllowed(target.id, behavior.rawApi.allow);
+    checkRawApiAllowed(target.id, policy.allowRawApi);
+
+    // 2. deny.endpoints still blocks raw calls.
+    if (policy.deny.endpoints.some((pat) => micromatch.isMatch(target.id, pat))) {
+        throw new CliError(
+            ExitCode.PERMISSION,
+            'ENDPOINT_DENIED',
+            `Raw endpoint "${target.id}" is denied by deny.endpoints.`
+        );
+    }
 
     process.stderr.write(
         JSON.stringify({
@@ -290,6 +299,35 @@ export async function callRawEndpoint(rawArgs: Record<string, unknown>): Promise
 
     const materialized = await materializeWorkspace(workspace);
     const client = new SiyuanClient(materialized);
+    // 3. Honor explicit overrides matching this raw endpoint.
+    const overrideMatches = policy.overrides.filter(
+        (ov) =>
+            ov.rule.when.endpoint &&
+            micromatch.isMatch(target.id, ov.rule.when.endpoint) &&
+            !ov.rule.when.notebook &&
+            !ov.rule.when.doc &&
+            !ov.rule.when.path &&
+            !ov.rule.when.workspacePath
+    );
+    if (overrideMatches.length > 0) {
+        const last = overrideMatches[overrideMatches.length - 1]!;
+        if (last.rule.effect === 'deny') {
+            throw new CliError(
+                ExitCode.PERMISSION,
+                'ENDPOINT_DENIED',
+                `Raw endpoint "${target.id}" denied by ${last.source}.overrides.`
+            );
+        }
+        if (last.rule.effect === 'confirm' && policy.approval.mode !== 'off') {
+            throw new CliError(
+                ExitCode.PERMISSION,
+                'CONFIRMATION_REQUIRED',
+                `Raw endpoint "${target.id}" requires confirmation by ${last.source}.overrides.`,
+                'Use an API extension for broker approval or adjust overrides.'
+            );
+        }
+    }
+
     const result = await client.call(target.endpoint, payload);
     process.stdout.write(jsonStringify(result) + '\n');
 }
@@ -337,12 +375,8 @@ async function callEndpoint(
     const isDownload = Boolean(entry.schema.transport);
     const outFile = isDownload && typeof rawArgs['outFile'] === 'string' ? rawArgs['outFile'] : undefined;
     if (isDownload) {
-        const behavior = resolveEffectiveBehavior(
-            config.defaults?.behavior,
-            workspace.behavior,
-            workspace.effectiveBehavior
-        );
-        assertOutFileWritable(outFile, Boolean(args.yes && behavior.allowYes));
+        const effectivePolicy = resolveWorkspacePolicy(config, workspace);
+        assertOutFileWritable(outFile, Boolean(args.yes && effectivePolicy.approval.allowBypass));
     }
 
     const result = await executeEndpoint({
@@ -444,7 +478,7 @@ function buildEndpointSubCommand(entry: RegisteredEndpoint) {
             },
             debug: {
                 type: 'boolean',
-                description: 'Show debug info (curl equivalent)',
+                description: 'Show request debug info',
                 default: false
             },
             print: {
@@ -543,7 +577,9 @@ const describeCommand = defineCommand({
 const rawCommand = defineCommand({
     meta: {
         name: 'raw',
-        description: 'Call a config-allowed raw kernel API endpoint.'
+        description: 'Call a config-allowed raw kernel API endpoint.',
+        guideline: `Prefer a registered endpoint. Raw calls bypass schema guards, approval and response filtering.
+For the allowlist and permission boundary: siyuan-cli skill read cli-usage/permission.md`
     },
     args: {
         workspace: {

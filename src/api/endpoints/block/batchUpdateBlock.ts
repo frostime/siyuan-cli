@@ -4,7 +4,7 @@ export const schema: EndpointSchema = {
     endpoint: '/api/block/batchUpdateBlock',
     summary: 'Batch update block content in one transaction',
     description:
-        'Updates multiple blocks atomically. Prefer dataType="markdown" unless DOM-level editing is explicitly required. Updating a document block replaces its existing child tree before appending the new content.',
+        'Updates multiple blocks atomically and removes their custom-* attributes. Updating a document block replaces its entire child tree.',
     payload: {
         type: 'object',
         required: ['blocks'],
@@ -37,13 +37,16 @@ export const schema: EndpointSchema = {
                 }
             }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'content',
         cardinality: 'batch',
     },
     cli: {
+        guideline: `For Markdown batches, use siyuan-cli tool update-block to preserve custom attributes.
+Use dataType="dom" only for DOM-level edits. For document rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
         examples: [
             {
                 command:

@@ -1,62 +1,41 @@
 /**
  * Project-level config (.siyuan-cli.yaml) discovery, loading, and validation.
- *
- * Resolution model: walk upward from cwd until we find a .siyuan-cli.yaml,
- * stopping at $HOME (not inclusive), the filesystem root, or MAX_WALK_DEPTH.
- * The user's home ~/.siyuan-cli.yaml is *never* read to avoid colliding
- * semantically with the global XDG config.
- *
- * Hard errors:
- *   - PROJECT_CONFIG_PARSE_ERROR           (YAML unreadable/invalid)
- *   - PROJECT_CONFIG_VERSION_UNSUPPORTED   (schemaVersion != current)
- *   - PROJECT_CONFIG_REJECTED_FIELD        (token/baseUrl/tokenSource/defaults present)
- *   - PROJECT_CONFIG_WORKSPACE_NOT_FOUND   (workspace name not in AppConfig)
- *
- * Soft warnings:
- *   - UNKNOWN_PROJECT_CONFIG_KEY           (top-level key not recognized)
- *   - LIKELY_HPATH_NOT_ID / LIKELY_HPATH_NOT_ID_IN_PATH (same smoke-test as global)
+ * Supports schemaVersion 2 (with `patch:`) and in-memory v1 -> v2 migration.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'pathe';
 import { parse } from 'yaml';
 import { CliError, ExitCode } from '../shared/errors.js';
-import type { AppConfig } from './config.js';
+import { emitLegacySchemaNotice, type AppConfig } from './config.js';
 import {
     validateBehaviorRaw,
     validatePermissionRulesRaw,
+    validatePolicyConfigRaw,
     type BehaviorConfig,
-    type PermissionConfig
+    type PermissionConfig,
+    type PolicyConfig
 } from '../shared/schema.js';
+import { migrateV1PolicyToV2, type MigrationReportEntry } from './migrate.js';
+import { warnPolicySmoke, warnRulesSmoke } from './policy-smoke.js';
 
 export const PROJECT_CONFIG_FILENAME = '.siyuan-cli.yaml';
-export const PROJECT_SCHEMA_VERSION = 1;
+export const PROJECT_SCHEMA_VERSION = 2;
+const LEGACY_PROJECT_SCHEMA_VERSION = 1;
 const MAX_WALK_DEPTH = 32;
 
-const REJECTED_FIELDS = ['token', 'baseUrl', 'tokenSource', 'defaults'] as const;
-const ALLOWED_TOP_LEVEL = new Set([
-    'schemaVersion',
-    'workspace',
-    'permission',
-    'behavior'
-]);
-const ID_PATTERN = /^\d{14}-[0-9a-z]{7}$/;
-const ID_SEGMENT_RE = /\d{14}-[0-9a-z]{7}/;
-
-function hasLeafIdSegment(pathPattern: string): boolean {
-    for (const match of pathPattern.matchAll(/\d{14}-[0-9a-z]{7}/g)) {
-        const end = (match.index ?? 0) + match[0].length;
-        const next = pathPattern[end];
-        if (next !== '/') return true;
-    }
-    return false;
-}
+const REJECTED_FIELDS = ['token', 'baseUrl', 'workspaceDir', 'tokenSource', 'defaults', 'current'] as const;
+const ALLOWED_TOP_LEVEL_V2 = new Set(['$schema', 'schemaVersion', 'workspace', 'patch']);
+const ALLOWED_TOP_LEVEL_V1 = new Set(['schemaVersion', 'workspace', 'permission', 'behavior']);
 
 export interface ProjectConfig {
     schemaVersion: number;
     workspace?: string;
+    patch?: PolicyConfig;
+    // Legacy views kept for backward compat
     permission?: PermissionConfig;
     behavior?: BehaviorConfig;
+    sourceSchemaVersion?: number;
 }
 
 export interface ProjectConfigLocation {
@@ -66,109 +45,43 @@ export interface ProjectConfigLocation {
     directory: string;
 }
 
-/**
- * Walk from startDir upward looking for .siyuan-cli.yaml.
- * Returns null if nothing is found before one of:
- *   - the directory equals $HOME (we stop before reading $HOME/.siyuan-cli.yaml)
- *   - the filesystem root is reached
- *   - MAX_WALK_DEPTH iterations elapse
- */
-export function findProjectConfig(
-    startDir: string
-): ProjectConfigLocation | null {
+export function findProjectConfig(startDir: string): ProjectConfigLocation | null {
     const home = resolve(homedir());
     let current = resolve(startDir);
     for (let depth = 0; depth < MAX_WALK_DEPTH; depth++) {
-        // Never read $HOME/.siyuan-cli.yaml — that would collide with the XDG config
         if (current === home) return null;
         const candidate = join(current, PROJECT_CONFIG_FILENAME);
         if (existsSync(candidate)) {
             return { path: candidate, directory: current };
         }
         const parent = dirname(current);
-        if (parent === current) return null; // filesystem root
+        if (parent === current) return null;
         current = parent;
     }
     return null;
 }
 
-function warnProjectPermissionSmoke(
-    location: ProjectConfigLocation,
-    permission: PermissionConfig | undefined
-): void {
-    if (!permission?.rules) return;
-    const scope = `project(${location.path})`;
-    for (const [i, rule] of permission.rules.entries()) {
-        if (rule.notebook && !ID_PATTERN.test(rule.notebook)) {
-            process.stderr.write(
-                JSON.stringify({
-                    warning: 'LIKELY_HPATH_NOT_ID',
-                    scope,
-                    at: `rules[${i}].notebook`,
-                    value: rule.notebook
-                }) + '\n'
-            );
-        }
-        if (rule.root_id && rule.path) {
-            // process.stderr.write(
-            //     JSON.stringify({
-            //         warning: 'ROOT_ID_OVERRIDES_PATH',
-            //         scope,
-            //         at: `rules[${i}]`,
-            //         hint: 'root_id takes precedence; explicit path is ignored.'
-            //     }) + '\n'
-            // );
-        }
-        if (rule.root_id && !ID_PATTERN.test(rule.root_id)) {
-            process.stderr.write(
-                JSON.stringify({
-                    warning: 'LIKELY_HPATH_NOT_ID',
-                    scope,
-                    at: `rules[${i}].root_id`,
-                    value: rule.root_id,
-                    hint: 'root_id rules take a document block id.'
-                }) + '\n'
-            );
-        }
-        if (rule.path && !rule.root_id) {
-            const hasIdSegment = ID_SEGMENT_RE.test(rule.path);
-            if (!hasIdSegment) {
-                process.stderr.write(
-                    JSON.stringify({
-                        warning: 'LIKELY_HPATH_NOT_ID_IN_PATH',
-                        scope,
-                        at: `rules[${i}].path`,
-                        value: rule.path,
-                        hint: 'Path rules take an id-based SiYuan path, not an hpath.'
-                    }) + '\n'
-                );
-            }
-            if (
-                hasIdSegment &&
-                !rule.path.includes('.sy') &&
-                hasLeafIdSegment(rule.path)
-            ) {
-                process.stderr.write(
-                    JSON.stringify({
-                        warning: 'LIKELY_PATH_MISSING_SY_SUFFIX',
-                        scope,
-                        at: `rules[${i}].path`,
-                        value: rule.path,
-                        hint: 'Path rules match raw blocks.path values. Document paths usually end with ".sy" (for a doc id, use patterns like "**/<docId>.sy").'
-                    }) + '\n'
-                );
-            }
-        }
-    }
+export function convertRawV1ProjectConfigToV2(
+    parsed: Record<string, unknown>,
+    locationPath: string
+): { config: ProjectConfig; report: MigrationReportEntry[] } {
+    const permission = parsed['permission'] as PermissionConfig | undefined;
+    const behavior = parsed['behavior'] as BehaviorConfig | undefined;
+    const mig = migrateV1PolicyToV2(permission, behavior, `project(${locationPath})`, true);
+    const workspace = typeof parsed['workspace'] === 'string' ? parsed['workspace'] : undefined;
+    return {
+        config: {
+            schemaVersion: PROJECT_SCHEMA_VERSION,
+            ...(workspace ? { workspace } : {}),
+            ...(Object.keys(mig.policy).length ? { patch: mig.policy } : {}),
+            ...(permission ? { permission } : {}),
+            ...(behavior ? { behavior } : {}),
+            sourceSchemaVersion: LEGACY_PROJECT_SCHEMA_VERSION
+        },
+        report: mig.report
+    };
 }
 
-/**
- * Load and validate a project config file. Throws on hard errors.
- * Writes soft warnings to stderr for suspicious-but-not-fatal content.
- *
- * `appConfig` is passed in so we can verify that `workspace: <name>` refers
- * to a known workspace — this check runs at load time, Request §validation #1.
- */
 export function loadProjectConfig(
     location: ProjectConfigLocation,
     appConfig: AppConfig
@@ -196,8 +109,6 @@ export function loadProjectConfig(
         );
     }
 
-    // Rejected fields: project files are safe to commit precisely because they
-    // cannot hold credentials or connection overrides.
     for (const field of REJECTED_FIELDS) {
         if (field in parsed) {
             throw new CliError(
@@ -209,36 +120,12 @@ export function loadProjectConfig(
         }
     }
 
-    // Unknown top-level keys: soft warning (forward compatibility)
-    for (const key of Object.keys(parsed)) {
-        if (!ALLOWED_TOP_LEVEL.has(key)) {
-            process.stderr.write(
-                JSON.stringify({
-                    warning: 'UNKNOWN_PROJECT_CONFIG_KEY',
-                    at: location.path,
-                    key
-                }) + '\n'
-            );
-        }
-    }
-
-    // schemaVersion: hard error on BOTH missing and mismatched.
-    // Docs declare schemaVersion as required; a silent default of 1 would
-    // muddy future migrations — when v2 ships, an unversioned file left on
-    // disk must not be ambiguously interpreted as "opted into v1".
     const rawSchemaVersion = parsed['schemaVersion'];
     if (rawSchemaVersion === undefined) {
         throw new CliError(
             ExitCode.CONFIG,
             'PROJECT_CONFIG_VERSION_UNSUPPORTED',
             `Project config at ${location.path} is missing required field "schemaVersion". Add \`schemaVersion: ${PROJECT_SCHEMA_VERSION}\` at the top of the file.`
-        );
-    }
-    if (rawSchemaVersion !== PROJECT_SCHEMA_VERSION) {
-        throw new CliError(
-            ExitCode.CONFIG,
-            'PROJECT_CONFIG_VERSION_UNSUPPORTED',
-            `Project config schemaVersion ${String(rawSchemaVersion)} at ${location.path} is unsupported. Expected ${PROJECT_SCHEMA_VERSION}.`
         );
     }
 
@@ -259,49 +146,84 @@ export function loadProjectConfig(
         );
     }
 
-    const permission = parsed['permission'] as PermissionConfig | undefined;
-    const permissionErrors = validatePermissionRulesRaw(permission, 'project');
-    if (permissionErrors.length > 0) {
-        throw new CliError(
-            ExitCode.CONFIG,
-            'PROJECT_CONFIG_PARSE_ERROR',
-            `${permissionErrors[0]!.message} (at ${location.path})`
-        );
-    }
-
-    // behavior: optional, validate field types when present
-    const rawBehavior = parsed['behavior'] as Record<string, unknown> | undefined;
-    let behavior: BehaviorConfig | undefined;
-    if (rawBehavior !== undefined) {
-        const results = validateBehaviorRaw(rawBehavior, 'project');
-        for (const r of results) {
-            if (r.kind === 'error') {
+    if (rawSchemaVersion === PROJECT_SCHEMA_VERSION) {
+        for (const key of Object.keys(parsed)) {
+            if (!ALLOWED_TOP_LEVEL_V2.has(key)) {
                 throw new CliError(
                     ExitCode.CONFIG,
                     'PROJECT_CONFIG_PARSE_ERROR',
-                    `${r.message} (at ${location.path})`
+                    `Unknown field "${key}" in ${location.path}.`
                 );
             }
-            process.stderr.write(
-                JSON.stringify({
-                    warning: 'UNKNOWN_PROJECT_BEHAVIOR_KEY',
-                    scope: 'project',
-                    at: location.path,
-                    ...(r.kind === 'warning' ? { key: r.key } : {})
-                }) + '\n'
+        }
+        const patchErrors = validatePolicyConfigRaw(parsed['patch'], 'patch');
+        if (patchErrors.length > 0) {
+            throw new CliError(
+                ExitCode.CONFIG,
+                'PROJECT_CONFIG_PARSE_ERROR',
+                `${patchErrors[0]!} (at ${location.path})`
             );
         }
-        behavior = rawBehavior as BehaviorConfig;
+        const patch = parsed['patch'] as PolicyConfig | undefined;
+        warnPolicySmoke(`project(${location.path})`, patch);
+        return {
+            schemaVersion: PROJECT_SCHEMA_VERSION,
+            ...(workspace ? { workspace } : {}),
+            ...(patch ? { patch } : {}),
+            sourceSchemaVersion: PROJECT_SCHEMA_VERSION
+        };
     }
 
-    const result: ProjectConfig = {
-        schemaVersion: PROJECT_SCHEMA_VERSION,
-        ...(workspace ? { workspace } : {}),
-        ...(permission ? { permission } : {}),
-        ...(behavior ? { behavior } : {})
-    };
+    if (rawSchemaVersion === LEGACY_PROJECT_SCHEMA_VERSION) {
+        for (const key of Object.keys(parsed)) {
+            if (!ALLOWED_TOP_LEVEL_V1.has(key)) {
+                process.stderr.write(
+                    JSON.stringify({
+                        warning: 'UNKNOWN_PROJECT_CONFIG_KEY',
+                        at: location.path,
+                        key
+                    }) + '\n'
+                );
+            }
+        }
+        const permission = parsed['permission'] as PermissionConfig | undefined;
+        const permissionErrors = validatePermissionRulesRaw(permission, 'project');
+        if (permissionErrors.length > 0) {
+            throw new CliError(
+                ExitCode.CONFIG,
+                'PROJECT_CONFIG_PARSE_ERROR',
+                `${permissionErrors[0]!.message} (at ${location.path})`
+            );
+        }
+        const rawBehavior = parsed['behavior'] as Record<string, unknown> | undefined;
+        if (rawBehavior !== undefined) {
+            const results = validateBehaviorRaw(rawBehavior, 'project');
+            for (const r of results) {
+                if (r.kind === 'error') {
+                    throw new CliError(
+                        ExitCode.CONFIG,
+                        'PROJECT_CONFIG_PARSE_ERROR',
+                        `${r.message} (at ${location.path})`
+                    );
+                }
+                process.stderr.write(
+                    JSON.stringify({
+                        warning: 'UNKNOWN_PROJECT_BEHAVIOR_KEY',
+                        scope: 'project',
+                        at: location.path,
+                        ...(r.kind === 'warning' ? { key: r.key } : {})
+                    }) + '\n'
+                );
+            }
+        }
+        warnRulesSmoke(`project(${location.path})`, permission);
+        emitLegacySchemaNotice(location.path);
+        return convertRawV1ProjectConfigToV2(parsed, location.path).config;
+    }
 
-    warnProjectPermissionSmoke(location, permission);
-
-    return result;
+    throw new CliError(
+        ExitCode.CONFIG,
+        'PROJECT_CONFIG_VERSION_UNSUPPORTED',
+        `Project config schemaVersion ${String(rawSchemaVersion)} at ${location.path} is unsupported. Expected ${PROJECT_SCHEMA_VERSION} (or ${LEGACY_PROJECT_SCHEMA_VERSION} for auto-migration).`
+    );
 }

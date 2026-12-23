@@ -6,62 +6,11 @@ summary: Write custom API endpoints and workflow tools for siyuan-cli.
 
 # User Extensions
 
-## Overview
+Extensions live under `<config dir>/extensions/` (default `~/.config/siyuan-cli/extensions/`; follows `$SIYUAN_CLI_CONFIG`/`$XDG_CONFIG_HOME`). Add API extensions in `apis/*.ts` or `.mjs` and tool extensions in `tools/*.ts` or `.mjs`. TypeScript loads at execution time via `jiti`; sibling `*.schema.json` files cache discovery metadata.
 
-`siyuan-cli` supports loading user extensions from `~/.config/siyuan-cli/extensions/` at runtime. You can add:
+## Extension or downstream skill?
 
-- **API extensions** (`apis/*.ts`) — custom wrappers around SiYuan kernel APIs or other HTTP endpoints.
-- **Tool extensions** (`tools/*.ts`) — reusable workflow scripts that compose multiple API calls.
-
-Extensions are written in TypeScript, loaded via `jiti` at execution time, and cached as `*.schema.json` for fast discovery.
-
-## Extension or downstream SKILL?
-
-| You need... | Build... | Why |
-|-------------|----------|-----|
-| A reusable endpoint contract with schema, classification, guards, help, and formatting | API extension (`apis/*.ts`) | It becomes a CLI endpoint and participates in validation/permission behavior. |
-| A reusable multi-call operation that should run as one CLI command | Tool extension (`tools/*.ts`) | It lives in the CLI runtime and is discoverable through `siyuan-cli tool list/describe`. |
-| User-specific workflow policy, notebook defaults, templates, naming rules, or review cadence | Downstream Agent SKILL | It is guidance for an agent, not reusable CLI runtime code. |
-
-If the reusable part is **code**, use an extension. If the reusable part is **decisions about when/where/how to use the CLI**, use a downstream Agent SKILL.
-
-**API extension = schema wrapper for one HTTP endpoint.** It declares payload, classification, guard, and format — but does not contain custom multi-step logic. If the operation composes multiple kernel calls or contains runtime orchestration, write a **tool extension** instead.
-
-## Directory Layout
-
-```
-~/.config/siyuan-cli/extensions/
-├── tsconfig.json       # auto-generated; points to siyuan-cli types
-├── .gitignore          # ignores node_modules/ and *.schema.json
-├── apis/
-│   ├── .gitkeep
-│   └── echo.ts         # example API extension
-└── tools/
-    ├── .gitkeep
-    └── hello.ts        # example tool extension
-```
-
-## Getting Started
-
-```bash
-siyuan-cli extension init               # scaffold the directory
-siyuan-cli extension list               # show discovered extensions + cache status
-siyuan-cli extension cache              # batch-generate all schema.json files
-```
-
-## Authoring Contract
-
-| Kind | Location | Export | Minimum shape |
-|------|----------|--------|---------------|
-| API extension | `apis/*.ts` or `apis/*.mjs` | `export const schema` | `endpoint`, `summary`, `payload`, `classification` |
-| Tool extension | `tools/*.ts` or `tools/*.mjs` | `export const tool` | `id`, `summary`, `input`, `run()` |
-
-Notes:
-- Built-in ID/endpoint conflicts are skipped with a warning.
-- Discovery reads `*.schema.json` cache files; execution loads the real module.
-- `siyuan-cli extension cache` is the fastest way to refresh metadata after edits.
-
-## Cold-start Workflow
+Use an extension for reusable code; use a skill for policy, defaults, templates, or decisions about when/where/how to use the CLI. An API extension wraps one HTTP endpoint and declares schema/guards/format; a tool extension exposes a multi-call workflow. Files live under `extensions/apis/` (`export const schema`) and `extensions/tools/` (`export const tool`); `extension init` creates `tsconfig.json` mapping `@frostime/siyuan-cli/schema` and a `.gitignore` for `node_modules/` and `*.schema.json`.
 
 ```text
 1. siyuan-cli extension init
@@ -72,11 +21,22 @@ Notes:
 6. siyuan-cli api|tool <id> ...
 ```
 
-Use `describe` immediately after `cache` to confirm that the CLI recognized your extension contract before trying to execute it.
+Run `describe` after `cache` to confirm the contract is recognized before executing; `cache` regenerates sidecar metadata and `list` shows cache status.
 
-## Writing an API Extension
+## Authoring contract
 
-Create `~/.config/siyuan-cli/extensions/apis/echo.ts`:
+| Kind | Location | Export | Required fields |
+|------|----------|--------|-----------------|
+| API extension | `apis/*.ts` or `apis/*.mjs` | `export const schema` | `endpoint` (`/api/<group>/<name>`), `summary`, `payload`, `operation` (or legacy `classification`) |
+| Tool extension | `tools/*.ts` or `tools/*.mjs` | `export const tool` | `id` (kebab-case), `summary`, `input`, `operation` (or legacy `classification`), `run(ctx, input)` |
+
+Notes:
+
+- Source scan accepts `.ts` and `.mjs`, skipping `.d.ts`, `.test.ts`, and `.schema.json`.
+- Extension ids/endpoints colliding with built-ins are skipped with a `conflicts with builtin` warning.
+- Discovery (`list`, `--help`) reads sidecar `*.schema.json` metadata; execution imports the real module. After editing, run `extension cache` (running the extension also writes its cache).
+
+## API extension example
 
 ```ts
 import type { EndpointSchema } from "@frostime/siyuan-cli/schema";
@@ -91,189 +51,81 @@ export const schema: EndpointSchema = {
     },
     required: ["text"]
   },
-  classification: { action: "read", domain: "meta", cardinality: "single" },
+  operation: "read",
   format: ({ payload }) => String((payload as { text: string }).text)
 };
 ```
 
-Run it:
+The path determines the id: `/api/custom/echo` → `custom.echo`. This example requires a kernel that implements the endpoint; registering a schema does not create it.
 
-```bash
-siyuan-cli api custom.echo --text "hello"
-```
+For an unwrapped kernel endpoint, [`kernel/api/router.go`](https://github.com/siyuan-note/siyuan/blob/master/kernel/api/router.go) and `kernel/api/*.go` are authoritative for payload shape (read with `gh`, no clone). Community schemas may lag: <https://leolee9086.github.io/siyuan-kernelApi-docs/>, <https://github.com/siyuan-community/siyuan-sdk/tree/main/schemas/kernel/api>.
 
-### Finding an unwrapped kernel endpoint
+## Tool extensions
 
-The kernel registers its routes in [`kernel/api/router.go`](https://github.com/siyuan-note/siyuan/blob/master/kernel/api/router.go), and each handler lives under `kernel/api/*.go`. That source is authoritative for the payload shape; reading it with `gh` avoids cloning.
+A tool exports `ToolSchema` with `id`, `summary`, `classification`, `input`, and `run(ctx, input)`. `run()` returns a `ToolResult`: `content` is compact stdout; optional `details` is JSON `data` for `--print json`, plus optional `warnings` and `meta`.
 
-Community-maintained schemas are easier to skim but may lag behind new endpoints:
+### Tool permission guards
 
-- <https://leolee9086.github.io/siyuan-kernelApi-docs/>
-- <https://github.com/siyuan-community/siyuan-sdk/tree/main/schemas/kernel/api>
-
-## Writing a Tool Extension
-
-Create `~/.config/siyuan-cli/extensions/tools/hello.ts`:
+Tools declare `guard.payloadTargets` using the same target schema as endpoints; the CLI evaluates them before `run()` (with the tool id in call context):
 
 ```ts
 import type { ToolSchema } from "@frostime/siyuan-cli/schema";
 
 export const tool: ToolSchema = {
-  id: "hello-ext",
-  summary: "Hello extension",
-  input: {
-    type: "object",
-    properties: {
-      name: { type: "string", description: "Name" }
-    }
-  },
-  async run(_ctx, input) {
-    const { name = "world" } = input as { name?: string };
-    return { content: `Hello, ${name}!` };
-  }
-};
-```
-
-Run it:
-
-```bash
-siyuan-cli tool hello-ext --name Alice
-```
-
-### Tool-level permission guards
-
-Tools can declare `guard.payloadTargets` to get automatic permission checks before `run()` is called:
-
-```ts
-export const tool: ToolSchema = {
   id: "my-reader",
   summary: "Read a block with permission",
+  classification: { action: "read", domain: "content", cardinality: "single" },
   input: {
     type: "object",
-    properties: {
-      id: { type: "string", description: "Block ID" }
-    },
+    properties: { id: { type: "string", description: "Block ID" } },
     required: ["id"]
   },
-  guard: {
-    payloadTargets: [
-      { path: "id", kind: "id", access: "read" }
-    ]
-  },
+  guard: { payloadTargets: [{ path: "id", kind: "id", access: "read" }] },
   async run(ctx, input) {
     const { id } = input as { id: string };
-    // Permission already checked — use bypassPermission for internal calls
-    const rows = await ctx.callEndpoint('query.sql', {
-      stmt: `SELECT * FROM blocks WHERE id = '${id}'`
-    }, { bypassPermission: true });
-    return { content: rows[0]?.content ?? 'empty' };
+    const result = await ctx.callEndpoint<{ kramdown: string }>(
+      "block.getBlockKramdown", { id }
+    );
+    return { content: result.kramdown };
   }
 };
 ```
 
-The `guard.payloadTargets` schema is the same as for endpoints (see "Permission schema coupling" below). Use `skipEmpty: true` for optional fields.
+Use `skipEmpty: true` when an empty string means an optional field is absent. For embedded/polymorphic references that pointer targets cannot express, check in `run()` with `ctx.permission.checkContentRef({ kind: "id", value: id, access: "write" }, { tool: "my-tool" })`. A write tool that inspects before changing should check both read and write access. Use the guarded endpoint by default. Only consider `bypassPermission` for internal calls after a tool-level check covers the entire operation, including all returned resources. A read check cannot authorize a write.
 
-## Discovery cache
+## Calling kernel APIs from a tool
 
-`list` and `--help` read a sidecar `*.schema.json` rather than importing the module. After editing an extension, run `siyuan-cli extension cache`; `[uncached]` in `list` output means it has not been generated yet.
+`run(ctx, input)` receives `ToolContext`:
 
-## Calling kernel APIs from a Tool
+- `ctx.callEndpoint(id, payload, opts?)` — call a registered endpoint through the guard pipeline.
+- `ctx.callEndpointRaw(endpoint, payload)` — call any `/api/...` path directly; returns unwrapped kernel `data`.
+- `ctx.client` — underlying `SiyuanClient`; `ctx.permission` — permission engine; `ctx.logger` — stderr logger; `ctx.args` — global args.
 
-Your Tool's `run` function receives a `ToolContext` (`ctx`) with these helpers:
+| Variant | Permission + approval | Response filter | Debug / dry-run |
+|---------|-----------------------|-----------------|-----------------|
+| `callEndpoint(id, payload)` | full | yes | yes |
+| `callEndpoint(id, payload, { bypassPermission: true })` | skipped | skipped | yes |
+| `callEndpointRaw(path, payload)` | skipped | skipped | no |
 
-- `ctx.callEndpoint(id, payload, opts?)` — call a registered endpoint (with permission checks, guard logic, and response filtering).
-- `ctx.callEndpointRaw(endpoint, payload)` — call any `/api/...` path directly, bypassing registry and guards.
-- `ctx.client` — the raw `SiyuanClient` instance for full control.
+Use `callEndpoint` for registered endpoints. Use `callEndpointRaw` only for a one-off internal lookup where re-entering the pipeline distorts the tool; it also skips registry lookup and payload validation. Repeated raw use or needs for permission control, validation, formatting, or help belong in an API extension. `ctx.logger` writes to stderr so `--print json` stdout stays parseable.
 
-Use `callEndpoint` when the endpoint is already wrapped by siyuan-cli (built-in or via an API extension):
+## Discovery cache and type authority
 
-```ts
-async run(ctx, input) {
-  const docs = await ctx.callEndpoint('filetree.searchDocs', { k: input.query });
-  return { content: `Found ${docs.length} documents` };
-}
-```
+`list`/`--help` use `*.schema.json` sidecars; missing metadata shows `[uncached]`, stale/incompatible metadata is flagged in `list`. Run `extension cache` after edits.
 
-### `bypassPermission` option
-
-When your tool performs its own permission check at the top of `run()`, internal API calls should not be re-evaluated by the endpoint permission pipeline. Otherwise the response filter may silently remove results, causing your tool to report "not found" instead of "denied".
-
-Pass `{ bypassPermission: true }` as the third argument:
-
-```ts
-async run(ctx, input) {
-  // Tool-level permission check (authoritative)
-  await ctx.permission.checkContentRef(
-    { kind: 'id', value: input.id, access: 'read' },
-    { tool: 'my-tool' }
-  );
-
-  // Internal calls bypass permission — already checked above
-  const rows = await ctx.callEndpoint<Row[]>('query.sql', {
-    stmt: `SELECT * FROM blocks WHERE id = '${input.id}'`
-  }, { bypassPermission: true });
-
-  return { content: `Found ${rows.length} rows` };
-}
-```
-
-This skips Phase 1 (checkEndpoint), Phase 2 (payloadGuard), approval gate, and response filtering, but preserves payload validation, debug output, and dry-run semantics.
-
-| Variant | Permission | Approval | Debug/DryRun |
-|---------|-----------|----------|---------------|
-| `callEndpoint(id, payload)` | ✅ full | ✅ | ✅ |
-| `callEndpoint(id, payload, { bypassPermission: true })` | ❌ skipped | ❌ skipped | ✅ |
-| `callEndpointRaw(endpoint, payload)` | ❌ | ❌ | ❌ |
-
-### `callEndpointRaw`
-
-Use `callEndpointRaw` only for one-off internal probes when SiYuan's kernel has an API that siyuan-cli doesn't wrap yet. It returns the unwrapped kernel `data` value and bypasses schema validation, permission checks, approval, response filtering, dry-run, and debug output:
-
-```ts
-async run(ctx, input) {
-  const assets = await ctx.callEndpointRaw<string[]>('/api/asset/getUnusedAssets', {});
-  return { content: `Found ${assets.length} unused assets` };
-}
-```
-
-For repeated use, or when you need payload schema validation, permission guards, approval behavior, response filtering, compact formatting, or discoverable help, write an API extension instead of continuing to use raw calls.
-
-
-## Type authority
-
-`EndpointSchema`, `ToolSchema`, and `ToolContext` are declared in the installed package's `shared/schema.d.mts`, reachable as `@frostime/siyuan-cli/schema`. Read those declarations for exact field names and optionality instead of trusting a prose copy. `siyuan-cli --help` prints the skill root, whose sibling `dist/` is that package.
+`EndpointSchema`, `ToolSchema`, `ToolContext`, `EndpointClassification`, and `FilterSpec` are declared in the installed package's `shared/schema.d.mts`, imported as `@frostime/siyuan-cli/schema`. Read those declarations for exact fields; `extension init` writes the `tsconfig.json` paths entry for that subpath.
 
 ## Permission schema coupling
 
-Permission behavior is not solely controlled by user config rules. Each endpoint schema declares fields that determine **what the permission engine can enforce**. This section is essential for extension authors.
+Schema fields determine what user permission rules can enforce, for both API and tool extensions.
 
-### `classification` → endpoint facts
+### `operation` and `globalRead` (Config Schema v2)
 
-Every endpoint schema declares a `classification`. This is the source of truth for endpoint facts and derived display metadata such as `severity`. Approval remains controlled by user permission rules.
+Declare `operation: 'read' | 'add' | 'edit' | 'delete'` on every API and tool extension. For global multi-notebook reads, also set `globalRead: true` (equivalent to legacy `cardinality: 'global'`) so the registry enforces `guard.response` or `guard.filterResponse`. Legacy `classification` (`action`, `domain`, `concerns`, `cardinality`, `severity`) remains optional for display and backward compatibility; without `operation`, legacy `write` extensions fall back conservatively to `edit`.
 
-Example:
+### `guard.payloadTargets`
 
-```ts
-classification: {
-  action: "write",
-  domain: "content",
-  cardinality: "batch"
-}
-```
-
-Optional `severity` overrides the auto-derived value when the default derivation doesn't fit:
-
-```ts
-classification: {
-  action: "invoke",
-  domain: "runtime",
-  severity: "medium"  // override: default derivation would give "high"
-}
-```
-
-### `guard.payloadTargets` → resource scoping
-
-User rules that use `notebook` or `path` conditions can only match endpoints whose schema declares `guard.payloadTargets`. These tell the CLI which payload fields contain protected resources:
+User rules with `notebook` or `path` can match only when the schema declares `guard.payloadTargets`:
 
 ```ts
 guard: {
@@ -284,15 +136,11 @@ guard: {
 }
 ```
 
-- `kind: "id"` → CLI resolves block id to owning document's `notebook` + `path`, enabling notebook/path-scoped rules.
-- `kind: "notebook"` → value used directly as notebook id.
-- `kind: "path"` → value used directly as id-based document path.
+`kind`: `id` resolves a block to its owning document's `notebook`+`path`; `notebook` uses the value as a notebook id; `path` uses it as an id-based document path. `access` sets resource access direction; `path` is a pointer expression (arrays via `[*]`); `skipEmpty` ignores empty strings. Without targets, notebook/path rules cannot match the payload.
 
-**Without `guard.payloadTargets`**, a user rule like `notebook: "xxx"` cannot match the endpoint — the permission engine has nothing to resolve.
+### `guard.response`
 
-### `guard.response` → response filtering
-
-Global read endpoints (`action: "read"`, `cardinality: "global"`) MUST declare a response guard so the CLI can filter out items from disallowed notebooks/paths:
+Global read endpoints (`action: "read"`, `cardinality: "global"`) MUST declare `guard.response` or `guard.filterResponse` so disallowed items can be removed:
 
 ```ts
 guard: {
@@ -303,34 +151,31 @@ guard: {
 }
 ```
 
-**`approval` does not apply to response filtering.** The response guard only acts on `deny` — items matched by an `approval` rule are kept. Approval is a pre-execution gate; it has no role after the kernel has responded.
+`itemsAt` is evaluated against unwrapped kernel `data`. `filterResponse(response, engine, context?)` is the imperative fallback and can call `context.emitWarning`. Filtering removes only `deny` matches; `approval` matches are kept (pre-execution gate). Removal emits `CONTENT_FILTERED`.
 
-When response filtering removes content, the CLI emits `CONTENT_FILTERED` on stderr (or in `extra.warnings` for `--print json`). Agents should treat filtered results as valid but incomplete.
+### Author checklist
 
-### Extension author checklist
-
-1. What `classification` fits: `action`, `domain`, optional `concerns`, optional `cardinality`, optional `severity` override?
+1. Pick accurate `classification`: `action`, `domain`, optional `concerns`/`cardinality`/`severity`.
 2. Does the payload contain block ids, notebook ids, or paths? → declare `guard.payloadTargets`.
-3. Is it a global read? → MUST declare `guard.response` or `guard.filterResponse`.
-4. Writing a tool that accesses protected resources? → declare `guard.payloadTargets` on the tool, or use `ctx.permission.checkContentRef()` in `run()` for complex cases. Use `{ bypassPermission: true }` on internal `callEndpoint` calls after your own check.
+3. Is it a global read? → declare `guard.response` or `guard.filterResponse`.
+4. Does a tool access protected resources through embedded refs? → use `ctx.permission.checkContentRef()` in `run()` and keep endpoint guards enabled unless the tool covers the entire check.
 
-## Raw API vs registered API: when to write an extension
+## Raw API vs extension
 
-`api raw` bypasses schema, guards, and response filtering; see `permission.md` §Raw API boundary.
+`api raw` bypasses schemas, permission rules, approval, and response filtering; see `permission.md` §Raw API boundary. Config fields/precedence → `workspace-config.md` §Behavior.
 
 | Situation | Use |
 |-----------|-----|
-| One-off probe of unregistered kernel API | `api raw` |
-| Repeated use or need for schema/guard/formatting | Write an API extension |
-| Need resource-scoped permission control | Write an API extension with `guard.payloadTargets` |
-
-For `api raw` config: see `workspace-config.md` §Raw API fallback.
+| One-off probe of an unregistered kernel API | `api raw` |
+| Repeated use, schema validation, guards, formatting, or help | API extension |
+| Multi-call workflow | Tool extension |
+| Resource-scoped permission on the operation | API extension with `guard.payloadTargets` |
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| `Cannot find module '@frostime/siyuan-cli/schema'` | Missing explicit `paths` entry | Regenerate with `siyuan-cli extension init` |
-| Extension not showing in `list` | Missing or stale cache | Run `siyuan-cli extension cache` |
-| `conflicts with builtin` warning | Extension ID collides with built-in | Rename your extension endpoint/tool id |
-| `[uncached]` in `list` output | `.ts` never executed | Run the extension once, or `siyuan-cli extension cache` |
+| `Cannot find module '@frostime/siyuan-cli/schema'` | `extensions/tsconfig.json` missing/bad `paths` entry | Check `paths` against one created by `extension init`; it is not overwritten if present |
+| Extension missing from `list` or shows `[uncached]` | Missing/stale sidecar metadata | Run `siyuan-cli extension cache` |
+| `conflicts with builtin` warning | Extension id/endpoint collides with a built-in | Rename the extension id or endpoint |
+| `TOOL_MISSING_CLASSIFICATION` at execution | Tool schema omitted `classification` | Add `classification: { action, domain, ... }` |

@@ -6,109 +6,69 @@ summary: Command structure, flags, input sources, and error handling for siyuan-
 
 # CLI Overview
 
-## Calling kernel APIs
+Invocation, output, and error mechanics shared by all commands. Configuration → `workspace-config.md`; permission, approval, and raw API risk → `permission.md`; extension authoring → `extension.md`.
 
-Endpoint id: `<group>.<name>` (derived from kernel path `/api/<group>/<name>`).
+## Endpoints and tools
 
-```bash
-siyuan-cli api query.sql "SELECT id, hpath FROM blocks WHERE type='d' LIMIT 5"  # positional
-siyuan-cli api block.getBlockKramdown --id 20260417120000-abcdefg                 # named flags
-```
-
-Discovery: `siyuan-cli api list` · `siyuan-cli api list --group block` · `siyuan-cli api describe <id>` · `<id> --help`
-
-### Raw fallback
-
-`api raw` calls unregistered kernel endpoints directly. Requires config opt-in and allowlist:
-
-```yaml
-behavior:
-  rawApi:
-    enabled: true
-    allow: ["asset.getUnusedAssets"]
-```
+Endpoint id `<group>.<name>` derives from kernel path `/api/<group>/<name>`.
 
 ```bash
-siyuan-cli api raw asset.getUnusedAssets -j '{}'
-```
-
-Raw stdout is pure JSON `data` (pipe to `jq`); warnings go to stderr. Bypasses schema validation, guards, response filtering, and compact formatting. → `workspace-config.md` §Raw API fallback.
-
-Workspace selection → `recipes/workspace.md`.
-
-## Using tools
-
-Tools compose multiple API calls into one command.
-
-```bash
-siyuan-cli tool list
-siyuan-cli tool list-doc-tree --entry <notebook-or-doc-id> --depth 2
+siyuan-cli api query.sql "SELECT id, hpath FROM blocks WHERE type='d' LIMIT 5"
+siyuan-cli api block.getBlockKramdown --id <block-id>
+siyuan-cli api list [--group block]          # then: api describe <id> · api <id> --help
+siyuan-cli tool list                          # then: tool describe <id> · tool <id> --help
 siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true
 ```
 
-Discovery: `siyuan-cli tool list` · `siyuan-cli tool describe <id>` · `<id> --help`
+`-j <json>` seeds a payload; `-f <file>` replaces it (`-f -` reads stdin). Positional and `--field` values then override fields before schema defaults and validation (`PAYLOAD_INVALID`). Discovery commands list classification/severity (endpoint metadata, not approval policy).
 
-### Output modes
+`siyuan-cli api raw <endpoint> -j '<json>'` calls an endpoint outside the registry. The standalone `allowRawApi` allowlist gates it; enforcement, risks, and failure codes are in `permission.md` §`allowRawApi` boundary. Raw prints the unwrapped kernel `data` as JSON on stdout and ignores `--print` mode.
 
-Output shape is fixed per command, and `--print json` is a promise: stdout is JSON or the command fails. A failure never writes to stdout.
+## Output modes
 
-| Command | stdout | `--print` |
-|---------|--------|-----------|
-| `api <endpoint>`, `tool <id>`, `current *` | compact text by default | `compact` or `json`; `json` → `{ ok, data, extra }` envelope. Any other value fails with `PRINT_MODE_INVALID` |
-| `api list`/`describe`, `tool list`/`describe`, `workspace *`, `approval *`, `skill install`/`uninstall` | plain JSON, always the same shape | accepted and ignored |
-| `skill list`/`read`/`targets`, `extension init`/`list`/`cache`, any `--help` | fixed output (text; `extension init` prints plain JSON) | rejected with `PRINT_MODE_UNSUPPORTED` |
+| Commands | stdout | `--print` |
+|----------|--------|-----------|
+| `api <endpoint>`, `tool <id>`, `current *` | compact text by default | `compact` or `json`; `json` prints `{ ok, data, extra }` |
+| `api list`/`describe`, `api raw`, `tool list`/`describe`, `workspace *`, `approval *`, `skill install`/`uninstall` | fixed shape (mostly JSON) | accepted and ignored |
+| `skill list`/`read`/`targets`, `extension init`/`list`/`cache`, any `--help` | fixed output (`extension init` prints JSON) | rejected with `PRINT_MODE_UNSUPPORTED` |
 
-```bash
-<command> ... --print compact   # explicit compact text
-<command> ... --print json      # envelope JSON (machine-readable)
-```
-
-`--print` is invocation-scoped: `--print=json` works before or after the command name, and tokens after `--` are positional input. A command that cannot honour a JSON request fails with `PRINT_MODE_INVALID` or `PRINT_MODE_UNSUPPORTED`; it never falls back to text.
-
-`api raw` always prints raw JSON `data` (ignores `--print`).
+`--print json` is a promise: stdout is JSON or the command fails with empty stdout. Unknown or valueless `--print` fails with `PRINT_MODE_INVALID`; it never falls back to text. `--print` is invocation-scoped: `--print=json` works before or after the command name, tokens after `--` are positional input, and the last occurrence wins.
 
 ## Global flags
 
-All `siyuan-cli api <id>` and `siyuan-cli tool <id>` commands accept:
+Registered `api <endpoint>` and `tool <id>` accept:
 
 | Flag | Short | Meaning |
 |------|-------|---------|
 | `--workspace` | `-w` | Override active workspace name |
-| `--baseUrl` | | Ad-hoc kernel URL (skips workspace resolution entirely) |
+| `--baseUrl` | | Ad-hoc kernel URL; skips workspace selection, project overlay, and binding |
 | `--token` | | Override authentication token |
 | `--config` | | Override config file path |
-| `--dry-run` | | Preview write operations without calling kernel. For workflow tools such as `brute-edit`, dry-run may also perform local read/planning checks and return an edit plan. |
-| `--yes` | `-y` | Execute approval-gated writes immediately without opening the Approval Center. Ignored when `behavior.allowYes` is `false` |
-| `--debug` | | Print intended request (curl-equivalent) to stderr |
-| `--json` | `-j` | Entire payload as inline JSON |
-| `--file` | `-f` | Entire payload from JSON file; `-f -` reads stdin |
-| `--print compact\|json` | | Output mode: compact text or envelope JSON; defaults to compact. Unknown values fail with `PRINT_MODE_INVALID`. `api raw` ignores this and always prints raw JSON `data`. |
+| `--dry-run` | | For write-like or transport endpoints, return `{ dryRun, endpoint, payload, wouldRequestApproval }` without sending the operation; guard lookups and ordinary reads can still contact the kernel. Workflow tools may read or plan locally. |
+| `--yes` | `-y` | Bypass approval when resolved `approval.allowBypass` is true; otherwise ignored (`YES_BYPASSED`) |
+| `--debug` | | Emit endpoint, payload, and curl-equivalent preview |
+| `--json` | `-j` | Whole payload/input as inline JSON |
+| `--file` | `-f` | Whole payload/input from JSON file; `-` reads stdin |
+| `--print` | | Output mode: `compact` or `json` |
+
+`api raw` accepts `--workspace`, `--baseUrl`, `--token`, `--config`, `-j`, and `-f`, but has no approval, dry-run, debug, or formatting controls.
 
 ## Input sources
 
-Some fields accept values from external sources beyond literal strings. Which fields support which sources is declared per endpoint — check `<endpoint> --help` for the INPUT SOURCES section.
+Per-field value syntax is available only where `<command> --help` lists the source in `INPUT SOURCES`. Without that declaration, use a literal value or whole-payload `-j`/`-f`.
 
 | Syntax | Meaning |
 |--------|---------|
-| `"plain text"` | Literal value (default, always available) |
-| `@file:./path` | Read content from file (resolved from cwd) |
-| `@stdin` | Read from stdin (once per invocation) |
-| `@env:VAR_NAME` | Read from environment variable |
-| `@@file:...` | Escape — pass the literal string `@file:...` |
+| `plain text` | Literal value |
+| `@file:./path` | Read file content, resolved from cwd |
+| `@stdin` or `-` | Read stdin once per invocation |
+| `@env:VAR_NAME` | Read environment variable |
+| `@@file:...` | Escape: pass `@file:...` literally |
 
-Constraints:
-
-- stdin is single-use: `@stdin` in one field + `--file -` throws `STDIN_CONFLICT`.
-- `@stdin` with no pipe attached throws `STDIN_IS_TTY`.
-- `@env:VAR` where VAR is unset throws `ENV_NOT_SET`.
-
-Usage examples:
+Constraints: stdin is single-use across `@stdin` fields and `-f -` (`STDIN_CONFLICT`); `@stdin` with a terminal fails `STDIN_IS_TTY`; an unset `@env` target fails `ENV_NOT_SET`; unreadable files fail `FILE_READ_ERROR`.
 
 ```bash
-# pipe
-echo "SELECT id FROM blocks LIMIT 5" | siyuan-cli api query.sql --stmt @stdin
-
-# shell heredoc (bash) / here-string (PowerShell @'...'@) — no temp file needed, preferred for multiline input
+# Heredoc (bash) / here-string (PowerShell @'...'@): preferred multiline input
 siyuan-cli api query.sql --stmt @stdin <<'EOF'
 SELECT id, content
 FROM blocks
@@ -116,96 +76,61 @@ WHERE type = 'd' AND content LIKE '%keyword%'
 LIMIT 10
 EOF
 
-# multiple long inputs in one command — use @file: for each
+# Multiple large inputs: one file per parameter
 siyuan-cli tool update-block --blocks @file:./updates.json --yes
 ```
 
-## Git Bash / MSYS path conversion
+## Git Bash / MSYS paths
 
-On Windows Git Bash / MSYS shells, arguments starting with `/` may be rewritten into Windows paths before the CLI receives them. This affects SiYuan virtual paths such as `--path "/TestDoc"` or `--toPath "/inbox"`.
-
-Prefer disabling shell-side conversion for the command:
+Git Bash/MSYS may rewrite arguments starting with `/` into Windows paths before the CLI sees them. This breaks SiYuan virtual paths such as `--path "/TestDoc"`. Disable conversion for the command, or double the leading slash:
 
 ```bash
 MSYS_NO_PATHCONV=1 siyuan-cli api filetree.getIDsByHPath --notebook <id> --path "/TestDoc"
-MSYS_NO_PATHCONV=1 siyuan-cli api filetree.createDocWithMd --notebook <id> --path "/inbox/note" --markdown @file:./note.md
-```
-
-A Git Bash / MSYS-specific escape also works: write the leading slash as `//` so the CLI receives `/...`.
-
-```bash
 siyuan-cli api filetree.getIDsByHPath --notebook <id> --path //TestDoc
 ```
 
-## Error handling
+## Errors and diagnostics
 
-Warnings and errors are written to stderr as single-line JSON, stdout remains clean:
+On failure, stdout stays empty. Look for the JSON error on stderr alongside any earlier diagnostics:
 
 ```json
 {"error":"WORKSPACE_NOT_FOUND","message":"...","hint":"Run `siyuan-cli workspace list`..."}
 ```
 
-### Exit codes
+`error` and `message` are present; `hint` and `details` are optional. Exit codes are coarse categories; branch on the `error` field for stable distinctions.
 
-| Code | Category | Typical cause |
+| Exit | Category | Typical cause |
 |------|----------|---------------|
 | 0 | Success | — |
-| 1 | General | kernel error, invalid payload, approval rejected/timed out/cancelled, block not found |
-| 2 | Config | missing workspace, invalid config, bad schema version, project config error |
-| 3 | Network | connection refused, timeout |
-| 4 | Auth | 401 from kernel |
-| 5 | Permission | endpoint or content denied by policy |
+| 1 | General | Kernel error, invalid input, approval failure, block not found |
+| 2 | Config | Missing/invalid config or workspace, project-file error |
+| 3 | Network | Connection refused, timeout, verification failed |
+| 4 | Auth | Kernel rejected the token (401) |
+| 5 | Permission | Endpoint, content, or raw endpoint denied by policy |
 
-### Common warning codes
+| `error` | Exit | Action |
+|---------|------|--------|
+| `INVALID_JSON`, `PAYLOAD_INVALID`, `FILE_READ_ERROR`, `STDIN_CONFLICT`, `STDIN_IS_TTY`, `ENV_NOT_SET` | 1 | Fix invocation input before retrying |
+| `PRINT_MODE_INVALID`, `PRINT_MODE_UNSUPPORTED` | 1 | Use a supported mode, or drop `--print` |
+| `APPROVAL_*` | 1 | See `permission.md` §Approval failures |
+| `KERNEL_ERROR` | 1 | Surface the kernel message; likely a data-level problem |
+| `BLOCK_NOT_FOUND` | 1 | Verify the block id exists |
+| `NO_WORKSPACE`, `WORKSPACE_NOT_FOUND`, `PROJECT_CONFIG_*` | 2 | Fix config/workspace selection |
+| `ECONNREFUSED`, `ETIMEDOUT`, `VERIFY_FAILED` | 3 | Start/reach the kernel or check its URL |
+| `UNAUTHORIZED` | 4 | Check the token |
+| `ENDPOINT_DENIED`, `CONTENT_DENIED` | 5 | Review `permission.md`; inspect rules and target scope |
+
+Successful commands may also emit JSON-line diagnostics on stderr. Under `--print json`, captured warnings, notices, debug records, and approval events appear in `extra` (`warnings`, `notices`, `debug`, `approvals`); `APPROVAL_PENDING` events are still written to stderr.
 
 | `warning` field | Meaning | Agent action |
 |-----------------|---------|--------------|
-| `CONTENT_FILTERED` | Some response items or fields were removed by permission rules | Treat stdout as a valid but incomplete view; do not infer missing content does not exist |
-| `IMPLICIT_WORKSPACE` | A non-read or high-severity operation used `config.current` instead of an explicit workspace/project anchor | Confirm workspace before proceeding |
-| `RAW_API_NO_SCHEMA_GUARD` | `api raw` bypassed schema validation, resource guard, and response filtering | Use only for intended one-off raw calls; prefer registered endpoints/extensions when possible |
-
-### Common error codes
-
-| `error` field | Exit | Action |
-|---------------|------|--------|
-| `PAYLOAD_INVALID` | 1 | Fix input, retry |
-| `PRINT_MODE_INVALID` | 1 | Use `--print compact` or `--print json` |
-| `PRINT_MODE_UNSUPPORTED` | 1 | This command writes text; drop `--print` and read stdout as text |
-| `APPROVAL_REJECTED` | 1 | Review the pending action and retry only if intended |
-| `APPROVAL_TIMEOUT` | 1 | Re-run the command or approve it faster next time |
-| `APPROVAL_CANCELLED` | 1 | Re-run if the write is still intended |
-| `APPROVAL_UNAVAILABLE` | 1 | Approval flow was unavailable; retry with `--yes` (if `behavior.allowYes` is `true`) or inspect broker state |
-| `KERNEL_ERROR` | 1 | Show message as-is; likely a data-level problem |
-| `BLOCK_NOT_FOUND` | 1 | Verify the block id exists |
-| `NO_WORKSPACE` | 2 | Run `siyuan-cli workspace add` |
-| `WORKSPACE_NOT_FOUND` | 2 | Check name with `siyuan-cli workspace list` |
-| `ECONNREFUSED` | 3 | Start SiYuan kernel |
-| `UNAUTHORIZED` | 4 | Check token |
-| `ENDPOINT_DENIED` | 5 | Review permission rules |
-| `CONTENT_DENIED` | 5 | Review permission rules for notebook/path scope |
-
-### Debugging permissions
-
-See `permission.md` for the full reference. Quick diagnostic:
+| `CONTENT_FILTERED` | Permission filtering removed response items or fields | Treat stdout as valid but incomplete; do not infer absence |
+| `IMPLICIT_WORKSPACE` | Non-read or high-severity call used `config.current`, not an explicit anchor | Confirm target workspace before proceeding |
 
 ```bash
-siyuan-cli current which                # see resolved workspace and selection source
-siyuan-cli api <id> --debug             # see assembled payload
+siyuan-cli api <id> --debug        # logs the payload; does NOT prevent execution
+siyuan-cli api <id> ... --dry-run  # preview write intent without sending
+siyuan-cli current which           # workspace selection; see workspace-config.md
 ```
 
-## Reading bundled resources
-
-Address resources by the exact path shown in the `siyuan-cli skill read` manifest (e.g. `recipes/find-target.md`). An unmatched path fails with `SKILL_RESOURCE_NOT_FOUND` — re-read the manifest instead of guessing a filename.
-
-## Debugging
-
-```bash
-siyuan-cli current which                # resolution for current directory
-siyuan-cli current verify               # verify the effective workspace (cwd-aware)
-siyuan-cli workspace verify <name>      # verify a named catalog entry
-siyuan-cli workspace verify --all       # verify all named catalog entries
-siyuan-cli api <id> --debug             # curl-equivalent to stderr
-siyuan-cli api <id> ... --dry-run       # preview writes
-```
-
-Approval commands: `siyuan-cli approval status|list|open|approve|reject`. Broker config and lifecycle → `workspace-config.md` §Behavior. Workspace selection → `recipes/workspace.md`. Permission rules → `permission.md`.
+`siyuan-cli skill read` prints the resource manifest; address resources by exact manifest paths (e.g. `recipes/find-target.md`). Unmatched paths fail with `SKILL_RESOURCE_NOT_FOUND`.

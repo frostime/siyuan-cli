@@ -258,16 +258,29 @@ export function parsePayload(
 
 // ─── Help text generation ─────────────────────────────────────────────────────
 
+export function formatHelpGuideline(text: string): string {
+    const lines = text.trim().split(/\r?\n/).map(line => line ? `  ${line}` : '');
+    return ['GUIDELINE', ...lines].join('\n');
+}
+
+export function buildHelpIntro(
+    schema: Pick<EndpointSchema, 'summary' | 'description' | 'cli'>
+): string[] {
+    const lines = [schema.summary, ''];
+    const description = schema.description?.trim();
+    const guideline = schema.cli?.guideline;
+    if (description) lines.push(description, '');
+    if (guideline?.trim()) lines.push(formatHelpGuideline(guideline), '');
+    return lines;
+}
+
 export function buildEndpointHelp(endpoint: {
     id: string;
     schema: EndpointSchema;
     meta?: { tags?: string[] };
 }): string {
     const { id, schema, meta } = endpoint;
-    const lines: string[] = [];
-
-    lines.push(schema.summary);
-    lines.push('');
+    const lines = buildHelpIntro(schema);
     lines.push('USAGE');
 
     if (schema.cli?.primary) {
@@ -295,18 +308,19 @@ export function buildEndpointHelp(endpoint: {
     for (const [field, propSchema] of Object.entries(props)) {
         const req = required.has(field) ? 'required' : 'optional';
         const primary = schema.cli?.primary === field ? ' ← primary' : '';
+        const fieldLabel = schema.cli?.skipFields?.includes(field) ? field : `--${field}`;
         const defaultStr =
             propSchema.default !== undefined
                 ? ` (default: ${JSON.stringify(propSchema.default)})`
                 : '';
         lines.push(
-            `  --${field}  <${propSchema.type ?? 'string'}>  ${req}${primary}${defaultStr}`
+            `  ${fieldLabel}  <${propSchema.type ?? 'string'}>  ${req}${primary}${defaultStr}`
         );
         if (propSchema.description) {
             lines.push(`        ${propSchema.description}`);
         }
         if (propSchema.enum) {
-            lines.push(`        Allowed: ${propSchema.enum.join(' | ')}`);
+            lines.push(`        Allowed: ${propSchema.enum.map(value => value === '' ? '""' : String(value)).join(' | ')}`);
         }
     }
     lines.push('');
@@ -324,8 +338,7 @@ export function buildEndpointHelp(endpoint: {
     if (schema.transport) {
         lines.push('DOWNLOAD OUTPUT');
         lines.push('  --outFile <path>  Save output to this file (overwrite requires --yes).');
-        lines.push('        Without it: textual content prints to stdout, binary content is');
-        lines.push('        written to a temp file and the path is printed.');
+        lines.push('        Without it: text prints to stdout; binary content goes to a temp file and its path is printed.');
         lines.push('  --print json: stdout prints { ok, data: { savedTo|content, size, contentType, sha256 }, extra }.');
         lines.push('');
     }
@@ -347,13 +360,6 @@ export function buildEndpointHelp(endpoint: {
             if (ex.description) lines.push(`      ${ex.description}`);
         }
         lines.push('');
-    }
-
-    if (schema.description) {
-        lines.push('DESCRIPTION');
-        for (const line of schema.description.split('\n')) {
-            lines.push(`  ${line}`);
-        }
     }
 
     return lines.join('\n');

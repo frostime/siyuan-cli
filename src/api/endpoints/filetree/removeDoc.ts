@@ -15,7 +15,8 @@ export const schema: EndpointSchema = {
             },
             path: { type: 'string', description: 'Document path' }
         }
-    },
+    },    operation: 'delete',
+
     classification: {
         action: 'write',
         domain: 'content',

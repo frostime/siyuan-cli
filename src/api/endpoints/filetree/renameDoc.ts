@@ -16,7 +16,8 @@ export const schema: EndpointSchema = {
             path: { type: 'string', description: 'Document path' },
             title: { type: 'string', description: 'New title' }
         }
-    },
+    },    operation: 'edit',
+
     classification: {
         action: 'write',
         domain: 'content',

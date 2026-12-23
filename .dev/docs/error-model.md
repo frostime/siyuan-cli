@@ -1,7 +1,7 @@
 ---
 name: error-model
 description: "Process-level error contract for structured stderr output, exit categories, agent handling, and framework warnings."
-updated: 2026-11-04
+updated: 2026-12-22
 scope:
   - /src/shared/errors.ts
   - /src/shared/permission.ts
@@ -67,7 +67,7 @@ The complete set of codes is owned by their source call sites; this document rec
 | Workspace/config | `NO_WORKSPACE`, `WORKSPACE_NOT_FOUND`, `WORKSPACE_MISSING_CONNECTION`, `CONF_JSON_UNREADABLE`, `PORT_NOT_FOUND`, `WORKSPACE_VERIFY_FAILED`, `PROJECT_CONFIG_*`, `TOKEN_MODE_CONFLICT`, `VERIFY_MODE_CONFLICT`, `CURRENT_SELECTION_CONFLICT` | Correct local configuration or make the target explicit. |
 | Process binding | `PROCESS_TREE_UNSUPPORTED`, `PROCESS_TREE_UNAVAILABLE`, `PROCESS_BINDING_NONCE_INVALID`, `PROCESS_BINDING_PENDING_*`, `PROCESS_BINDING_SAME_CALL`, `PROCESS_BINDING_NO_COMMON_ANCESTOR`, `PROCESS_BINDING_OBSERVATION_*`, `PROCESS_BINDING_STATE_UNAVAILABLE`, `PROCESS_BINDING_PERSISTENCE_FAILED` | Follow the structured retry/cancel details when pending state survives. Use a project file or explicit `--workspace` when implicit caller scope cannot be established; do not treat unknown state as absent. |
 | Endpoint/compatibility | `ENDPOINT_NOT_FOUND`, `UNSUPPORTED_KERNEL_VERSION`, `KERNEL_VERSION_UNRECOGNIZED`, `RAW_API_*` | Use a registered/allowed endpoint or a compatible Kernel. |
-| Permission | `ENDPOINT_DENIED`, `CONTENT_DENIED`, `BLOCK_NOT_FOUND` | Follow the configured policy or choose an allowed target. |
+| Permission | `ENDPOINT_DENIED`, `CONTENT_DENIED`, `CONFIRMATION_REQUIRED`, `BLOCK_NOT_FOUND` | Follow the configured policy, re-run with `--yes` when `approval.mode: exit` allows it, or choose an allowed target. |
 | Approval | `APPROVAL_UNAVAILABLE`, `APPROVAL_BROKER_UNAVAILABLE`, `APPROVAL_REJECTED`, `APPROVAL_TIMEOUT`, `APPROVAL_CANCELLED` | Inspect the broker, retry, or surface the human decision. |
 | Workflow | `TOOL_NOT_FOUND`, `TOOL_MISSING_CLASSIFICATION`, `DOC_NOT_FOUND`, `DOC_AMBIGUOUS`, `SKILL_TARGET_INVALID`, `SKILL_TARGET_MISSING`, `CHECKPOINT_*` | Correct the selected workflow target or preserve the reported partial result. |
 
@@ -90,15 +90,22 @@ When adding a new user-visible code, assign it to the appropriate exit category,
 | `PROCESS_BINDING_OBSERVATION_INSUFFICIENT` with `bindingExists: true` | Do not delete the retained record or assume it belongs to another caller. Use explicit `--workspace` for the intended call. |
 | Process-binding error with `requestSent: false` | Treat the target request as not sent; resolve the binding/configuration problem before deciding whether to retry. |
 
+## Kernel error details
+
+`KERNEL_ERROR` keeps its existing category and exit code. JSON API errors expose `details.kernelCode` and `details.kernelMessage`. Arbitrary inner `data` is not printed. Selected document endpoints attach `details.data` only after the endpoint-owned whitelist and read-permission filter; ambiguity candidates may be reduced, with `candidatesFiltered: true`. Success `data` shapes do not change.
+
 ## Framework warnings
 
 Warnings and notices are JSON objects on stderr and do not change the exit code.
 
+- `SQL_TRUNCATED`: the kernel confirmed a SQL result was truncated. JSON `extra.notices` includes `SQL_LIMIT` with the supplied `limit` and `truncated`; no flag is invented on older kernels.
+- `UNSUPPORTED_KERNEL`: an existing version probe found SiYuan below 3.8.0; results may be unreliable and upgrading is recommended. This does not block otherwise supported calls.
 - `CONTENT_FILTERED`: response items were removed by permission filtering.
-- `IMPLICIT_WORKSPACE`: a write-like or high-severity operation used `config.current` without an explicit target.
-- `YES_BYPASSED`: `--yes` was supplied while the configured behavior does not allow it.
+- `IMPLICIT_WORKSPACE`: a non-read operation used `config.current` without an explicit target.
+- `YES_BYPASSED`: `--yes` was supplied while `approval.allowBypass` (legacy `behavior.allowYes`) is `false`.
 - `LIKELY_HPATH_NOT_ID`, `LIKELY_HPATH_NOT_ID_IN_PATH`, `LIKELY_PATH_MISSING_SY_SUFFIX`: a permission value looks inconsistent with ID-based path semantics.
-- `UNKNOWN_PROJECT_CONFIG_KEY`, `UNKNOWN_PROJECT_BEHAVIOR_KEY`, `UNKNOWN_BEHAVIOR_KEY`: a config key is ignored for forward compatibility.
+- `CONFIG_SCHEMA_LEGACY`: a `schemaVersion: 1` config file was migrated in memory to v2; run `siyuan-cli config migrate` to rewrite it on disk.
+- `UNKNOWN_PROJECT_CONFIG_KEY`, `UNKNOWN_PROJECT_BEHAVIOR_KEY`, `UNKNOWN_BEHAVIOR_KEY`: legacy v1 config key ignored for forward compatibility (v2 configs reject unknown keys as `CONFIG_PARSE_ERROR` / `PROJECT_CONFIG_PARSE_ERROR`).
 - `CONFIG_MIGRATED`: a legacy config location was migrated; this is a notice, not a failure.
 
 `ROOT_ID_OVERRIDES_PATH` is not currently emitted; normalization still gives `root_id` precedence. Documentation must not present that disabled diagnostic as an active warning.

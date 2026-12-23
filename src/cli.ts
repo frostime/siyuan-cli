@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'pathe';
 import { workspaceCommand } from './workspace/command.js';
 import { currentCommand } from './workspace/current-command.js';
+import { configCommand } from './workspace/config-command.js';
 import { apiCommand, getEndpointHelpEntry, renderGroupedApiHelp } from './api/command.js';
 import { toolCommand, getToolHelpText, renderGroupedToolHelp } from './tool/command.js';
 import { skillCommand } from './skill/command.js';
@@ -14,11 +15,18 @@ import {
     getPendingExtensionCount,
     renderExtensionHelp
 } from './extension/command.js';
-import { buildEndpointHelp } from './shared/argv.js';
+import { buildEndpointHelp, formatHelpGuideline } from './shared/argv.js';
 import { CliError, fatalError, toCliError } from './shared/errors.js';
 import { assertPrintModeSupported, readPrintRequest, setPrintRequest } from './shared/output.js';
 
 const CLI_NAME = 'siyuan-cli';
+
+// Keep workflow advice out of the descriptions citty reuses in parent listings.
+declare module 'citty' {
+    interface CommandMeta {
+        guideline?: string;
+    }
+}
 
 function getVersion(): string {
     try {
@@ -39,6 +47,7 @@ const main = defineCommand({
     subCommands: {
         current: currentCommand,
         workspace: workspaceCommand,
+        config: configCommand,
         api: apiCommand,
         tool: toolCommand,
         skill: skillCommand,
@@ -96,6 +105,10 @@ async function customShowUsage<T extends Record<string, unknown>>(
     }
 
     await showUsage(cmd, parent);
+
+    if (meta?.guideline?.trim()) {
+        process.stdout.write(formatHelpGuideline(meta.guideline) + '\n');
+    }
 
     if (!parent || meta?.name === 'skill' || parentMeta?.name === 'skill') {
         process.stdout.write(formatSkillHint());

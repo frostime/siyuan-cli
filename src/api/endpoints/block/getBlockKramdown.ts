@@ -12,9 +12,15 @@ export const schema: EndpointSchema<{ id: string; kramdown: string }> = {
                 type: 'string',
                 description: 'Block ID',
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
+            },
+            mode: {
+                type: 'string',
+                enum: ['md', 'textmark'],
+                description: 'Export mode: md uses Markdown markers (kernel default); textmark uses span tags for text marks.'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',

@@ -11,7 +11,8 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema<string> = {
     endpoint: '/api/system/version',
     summary: 'Get SiYuan kernel version',
-    payload: { type: 'object', properties: {} },
+    payload: { type: 'object', properties: {} },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'meta',

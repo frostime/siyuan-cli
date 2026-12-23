@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EndpointRegistry } from '../src/api/registry.ts';
 import { deriveEndpointId } from '../src/shared/schema.ts';
+import { parsePayload } from '../src/shared/argv.ts';
 import {
     PermissionEngine,
     ContentDeniedError,
@@ -16,16 +17,20 @@ import { schema as getBlockKramdown } from '../src/api/endpoints/block/getBlockK
 import { schema as querySql } from '../src/api/endpoints/query/sql.ts';
 import { schema as fileGetFile } from '../src/api/endpoints/file/getFile.ts';
 import { schema as filePutFile } from '../src/api/endpoints/file/putFile.ts';
+import { schema as networkForwardProxy } from '../src/api/endpoints/network/forwardProxy.ts';
+import { schema as templateRender } from '../src/api/endpoints/template/render.ts';
 import { schema as systemExit } from '../src/api/endpoints/system/exit.ts';
 import { schema as notificationPushMsg } from '../src/api/endpoints/notification/pushMsg.ts';
 import { schema as importImportStdMd } from '../src/api/endpoints/import/importStdMd.ts';
 import { schema as attrBatchGetBlockAttrs } from '../src/api/endpoints/attr/batchGetBlockAttrs.ts';
 import { schema as blockGetBlockKramdowns } from '../src/api/endpoints/block/getBlockKramdowns.ts';
 import { schema as blockGetDocInfo } from '../src/api/endpoints/block/getDocInfo.ts';
+import { schema as blockGetDocBlocksOrders } from '../src/api/endpoints/block/getDocBlocksOrders.ts';
 import { schema as blockGetDocsInfo } from '../src/api/endpoints/block/getDocsInfo.ts';
 import { schema as blockGetTailChildBlocks } from '../src/api/endpoints/block/getTailChildBlocks.ts';
 import { schema as blockGetBlockSiblingID } from '../src/api/endpoints/block/getBlockSiblingID.ts';
 import { schema as filetreeDuplicateDoc } from '../src/api/endpoints/filetree/duplicateDoc.ts';
+import { schema as filetreeMoveDocsByID } from '../src/api/endpoints/filetree/moveDocsByID.ts';
 import { schema as assetStatAsset } from '../src/api/endpoints/asset/statAsset.ts';
 import { schema as assetResolveAssetPath } from '../src/api/endpoints/asset/resolveAssetPath.ts';
 import { schema as assetGetDocAssets } from '../src/api/endpoints/asset/getDocAssets.ts';
@@ -57,6 +62,25 @@ function makeEngine(client: any, permission?: PermissionConfig) {
     const engine = new PermissionEngine(rules, defaultEffect, client);
     return { config, engine };
 }
+
+test('getDocBlocksOrders rejects denied documents before fetching their order', async () => {
+    let orderCalls = 0;
+    const client = {
+        call: async (endpoint: string) => {
+            if (endpoint === '/api/query/sql') return [{ id: '20241016135347-zlrn2cz', box: 'nb', path: '/denied/doc.sy' }];
+            orderCalls++;
+            return [];
+        }
+    } as any;
+    const { config, engine } = makeEngine(client, {
+        rules: [{ action: 'read', path: '/denied/**', effect: 'deny' }]
+    });
+    await assert.rejects(() => executeEndpoint({
+        entry: registerOne(blockGetDocBlocksOrders),
+        payload: { id: '20241016135347-zlrn2cz' }, client, engine, config
+    }), ContentDeniedError);
+    assert.equal(orderCalls, 0);
+});
 
 test('moveBlock is normalized as content write move with three write targets', () => {
     const entry = registerOne(moveBlock);
@@ -103,10 +127,7 @@ test('query.sql remains global read query with declarative root-array response g
         cardinality: 'global'
     });
     assert.equal(entry.meta.severity, 'medium');
-    assert.deepEqual(querySql.guard?.response, {
-        itemsAt: '[*]',
-        fieldMap: { id: 'id', path: 'path', notebook: 'box' }
-    });
+    assert.equal(typeof querySql.guard?.filterResponse, 'function');
 });
 
 test('file.getFile and file.putFile use workspace-path targets', () => {
@@ -330,9 +351,155 @@ test('file.putFile uses workspace.write and dry-run runs guard before preview', 
         dryRun: true,
         endpoint: '/api/file/putFile',
         payload: { path: '/allowed/file.txt', file: 'abc' },
-        wouldRequestApproval: false
+        wouldRequestApproval: false,
+        decisionSource: 'default'
     });
     assert.equal(uploadCalls, 0);
+});
+
+test('file.putFile requires a local file for writes but not for directory creation', () => {
+    const path = '/data/assets/target';
+    assert.throws(
+        () => parsePayload({ schema: filePutFile, args: { path } }),
+        { errorType: 'PAYLOAD_INVALID' }
+    );
+    assert.deepEqual(
+        parsePayload({ schema: filePutFile, args: { path, isDir: 'true' }, positional: './local.txt' }),
+        { path, isDir: true, file: './local.txt' }
+    );
+    assert.deepEqual(
+        parsePayload({ schema: filePutFile, args: { path, isDir: 'true' } }),
+        { path, isDir: true }
+    );
+});
+
+test('file.putFile dispatches a multipart upload, with no file part for directories', async () => {
+    const uploaded: unknown[] = [];
+    const client = {
+        call: async () => assert.fail('putFile must not send JSON'),
+        upload: async (endpoint: string, files: unknown, fields: unknown) => {
+            uploaded.push({ endpoint, files, fields });
+            return null;
+        }
+    } as any;
+    const { config, engine } = makeEngine(client);
+    const entry = registerOne(filePutFile);
+    const path = '/data/assets/target';
+    for (const payload of [
+        parsePayload({ schema: filePutFile, args: { path, modTime: '1700000000000' }, positional: './local.txt' }),
+        parsePayload({ schema: filePutFile, args: { path, isDir: 'true' } })
+    ]) {
+        await executeEndpoint({ entry, payload, client, engine, config });
+    }
+    assert.deepEqual(uploaded, [
+        {
+            endpoint: '/api/file/putFile',
+            files: [{ field: 'file', path: './local.txt' }],
+            fields: { path, modTime: '1700000000000' }
+        },
+        {
+            endpoint: '/api/file/putFile',
+            files: [],
+            fields: { path, isDir: 'true' }
+        }
+    ]);
+});
+
+test('network.forwardProxy leaves kernel defaults unset and respects approval rules', async () => {
+    const url = 'https://example.com/';
+    const entry = registerOne(networkForwardProxy);
+    const payload = parsePayload({ schema: networkForwardProxy, args: { url } });
+    const client = { call: async () => assert.fail('request sent before approval') } as any;
+    const { config, engine } = makeEngine(client, {
+        rules: [{ endpoint: 'network.forwardProxy', action: 'invoke', effect: 'approval' }]
+    });
+    const preview = await executeEndpoint({ entry, payload, client, engine, config, dryRun: true });
+    assert.deepEqual(preview, {
+        dryRun: true,
+        endpoint: '/api/network/forwardProxy',
+        payload: { url },
+        wouldRequestApproval: true,
+        decisionSource: 'overrides',
+        decisionRuleId: 'rule #0'
+    });
+    await assert.rejects(
+        () => executeEndpoint({ entry, payload, client, engine, config }),
+        { errorType: 'APPROVAL_UNAVAILABLE' }
+    );
+});
+
+test('template.render requires document context and preserves the requested preview mode', async () => {
+    const id = '20241220120000-abcdefg';
+    const path = '/workspace/data/templates/example.md';
+    assert.throws(
+        () => parsePayload({ schema: templateRender, args: { path } }),
+        { errorType: 'PAYLOAD_INVALID' }
+    );
+    const entry = registerOne(templateRender);
+    for (const mode of [{}, { preview: false }, { preview: true }]) {
+        const expected = { id, path, ...mode };
+        const client = {
+            call: async (endpoint: string, payload: unknown) => {
+                if (endpoint === '/api/query/sql') {
+                    return [{ id, box: 'nb', path: '/allowed/doc.sy' }];
+                }
+                assert.equal(endpoint, '/api/template/render');
+                assert.deepEqual(payload, expected);
+                return { path, content: '<p>rendered</p>' };
+            }
+        } as any;
+        const { config, engine } = makeEngine(client);
+        const payload = parsePayload({ schema: templateRender, args: { json: JSON.stringify(expected) } });
+        const result = await executeEndpoint({ entry, payload, client, engine, config });
+        assert.deepEqual(result, { path, content: '<p>rendered</p>' });
+    }
+});
+
+test('template.render applies write permissions to the context document even in preview mode', async () => {
+    const id = '20241220120000-abcdefg';
+    const entry = registerOne(templateRender);
+    const client = {
+        call: async (endpoint: string) => {
+            assert.equal(endpoint, '/api/query/sql', 'denied rendering must not reach the template endpoint');
+            return [{ id, box: 'nb', path: '/denied/doc.sy' }];
+        }
+    } as any;
+    const { config, engine } = makeEngine(client, {
+        rules: [{ action: 'write', path: '/denied/**', effect: 'deny' }]
+    });
+    for (const mode of [{}, { preview: true }]) {
+        await assert.rejects(
+            () => executeEndpoint({
+                entry,
+                payload: { id, path: '/workspace/data/templates/example.md', ...mode },
+                client, engine, config, dryRun: true
+            }),
+            ContentDeniedError
+        );
+    }
+});
+
+test('template.render dry-run never renders and reports required write approval', async () => {
+    const id = '20241220120000-abcdefg';
+    const entry = registerOne(templateRender);
+    const client = {
+        call: async (endpoint: string) => {
+            assert.equal(endpoint, '/api/query/sql', 'dry-run must not render the template');
+            return [{ id, box: 'nb', path: '/allowed/doc.sy' }];
+        }
+    } as any;
+    const { config, engine } = makeEngine(client, {
+        rules: [{ endpoint: 'template.render', action: 'write', effect: 'approval' }]
+    });
+    const payload = { id, path: '/workspace/data/templates/example.md', preview: true };
+    assert.deepEqual(
+        await executeEndpoint({ entry, payload, client, engine, config, dryRun: true }),
+        { dryRun: true, endpoint: '/api/template/render', payload, wouldRequestApproval: true }
+    );
+    await assert.rejects(
+        () => executeEndpoint({ entry, payload, client, engine, config }),
+        { errorType: 'APPROVAL_UNAVAILABLE' }
+    );
 });
 
 test('importStdMd is write/content/single/create with notebook payload target', () => {
@@ -532,4 +699,110 @@ test('asset read endpoints guard document ids and workspace asset paths', () => 
         assetGetDocImageAssets.payload.properties.retainQueryStr,
         undefined
     );
+});
+
+test('filetree.moveDocsByID accepts notebook IDs as toID and enforces notebook write denials', async () => {
+    const docId = '20241220120000-abcdefg';
+    const targetNb = '20241220120001-abcdefg';
+    const deniedNb = '20241220120002-abcdefg';
+    let moveCalls = 0;
+    const client = {
+        call: async (endpoint: string, payload: { stmt?: string }) => {
+            if (endpoint === '/api/query/sql') {
+                return payload.stmt?.includes(`'${docId}'`)
+                    ? [{ id: docId, box: 'source-nb', path: '/doc.sy' }]
+                    : [];
+            }
+            moveCalls++;
+            return null;
+        }
+    } as any;
+    const entry = registerOne(filetreeMoveDocsByID);
+    const { config, engine } = makeEngine(client, {
+        rules: [{ action: 'write', notebook: deniedNb, effect: 'deny' }]
+    });
+
+    await executeEndpoint({
+        entry,
+        payload: { fromIDs: [docId], toID: targetNb },
+        client,
+        engine,
+        config,
+        yes: true
+    });
+    assert.equal(moveCalls, 1);
+
+    await assert.rejects(
+        () =>
+            executeEndpoint({
+                entry,
+                payload: { fromIDs: [docId], toID: deniedNb },
+                client,
+                engine,
+                config,
+                yes: true
+            }),
+        ContentDeniedError
+    );
+    assert.equal(moveCalls, 1);
+});
+
+test('filetree.duplicateDoc filters response using returned notebook/path without querying unindexed SQL IDs', async () => {
+    const srcId = '20241220120000-abcdefg';
+    const dupId = '20241220120009-abcdefg';
+    let sqlCalls = 0;
+    const client = {
+        call: async (endpoint: string, payload: { stmt?: string }) => {
+            if (endpoint === '/api/query/sql') {
+                sqlCalls++;
+                return payload.stmt?.includes(`'${srcId}'`)
+                    ? [{ id: srcId, box: 'nb-1', path: '/allowed/src.sy' }]
+                    : [];
+            }
+            return {
+                id: dupId,
+                notebook: 'nb-1',
+                path: '/allowed/dup.sy',
+                hPath: '/Allowed/Src (copy)'
+            };
+        }
+    } as any;
+    const entry = registerOne(filetreeDuplicateDoc);
+    const { config, engine } = makeEngine(client, {
+        rules: [{ action: 'read', path: '/denied/**', effect: 'deny' }]
+    });
+
+    const result = await executeEndpoint({
+        entry,
+        payload: { id: srcId },
+        client,
+        engine,
+        config,
+        yes: true
+    });
+    assert.deepEqual(result, {
+        id: dupId,
+        notebook: 'nb-1',
+        path: '/allowed/dup.sy',
+        hPath: '/Allowed/Src (copy)'
+    });
+    // Only the pre-execution payload guard queried SQL for srcId; response guard did not query dupId.
+    assert.equal(sqlCalls, 1);
+
+    // Pre-resolved path is still subject to read deny rules.
+    const { config: denyConfig, engine: denyEngine } = makeEngine(client, {
+        rules: [{ action: 'read', path: '/allowed/dup.sy', effect: 'deny' }]
+    });
+    const extra = createJsonPrintExtra();
+    const denied = await executeEndpoint({
+        entry,
+        payload: { id: srcId },
+        client,
+        engine: denyEngine,
+        config: denyConfig,
+        yes: true,
+        jsonExtra: extra
+    });
+    assert.equal(denied, null);
+    assert.equal(extra.warnings.length, 1);
 });

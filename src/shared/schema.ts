@@ -11,7 +11,314 @@ import type { JsonPrintExtra } from './output.js';
 
 export type InputSource = 'literal' | 'file' | 'stdin' | 'env';
 
-// ————— Permission rule model —————
+// ————— Config Schema v2 policy model —————
+
+export type OperationKind = 'read' | 'add' | 'edit' | 'delete';
+export type PolicyEffect = 'allow' | 'confirm' | 'deny';
+export type ApprovalMode = 'broker' | 'exit' | 'off';
+
+export const OPERATION_KINDS: readonly OperationKind[] = ['read', 'add', 'edit', 'delete'];
+export const POLICY_EFFECTS: readonly PolicyEffect[] = ['allow', 'confirm', 'deny'];
+export const APPROVAL_MODES: readonly ApprovalMode[] = ['broker', 'exit', 'off'];
+
+export type BaseActions = Partial<Record<OperationKind, PolicyEffect>>;
+
+export interface ReadonlyScope {
+    notebooks?: string[];
+    docs?: string[];
+    paths?: string[];
+}
+
+export interface DenyScope {
+    notebooks?: string[];
+    docs?: string[];
+    paths?: string[];
+    endpoints?: string[];
+}
+
+export interface OverrideWhen {
+    endpoint?: string;
+    tool?: string;
+    operation?: OperationKind;
+    notebook?: string;
+    doc?: string;
+    path?: string;
+    workspacePath?: string;
+    /** Match query.sql non-readonly mode. */
+    sqlWrite?: boolean;
+}
+
+export interface OverrideRule {
+    when: OverrideWhen;
+    effect: PolicyEffect;
+    note?: string;
+}
+
+export interface ApprovalConfig {
+    mode?: ApprovalMode;
+    allowBypass?: boolean;
+    timeout?: number;
+    autoOpen?: boolean;
+    openDebounceMs?: number;
+}
+
+export interface PolicyConfig {
+    baseActions?: BaseActions;
+    readonly?: ReadonlyScope;
+    deny?: DenyScope;
+    overrides?: OverrideRule[];
+    allowRawApi?: string[];
+    approval?: ApprovalConfig;
+}
+
+export interface ResolvedApprovalConfig {
+    mode: ApprovalMode;
+    allowBypass: boolean;
+    timeout: number;
+    autoOpen: boolean;
+    openDebounceMs: number;
+}
+
+export interface ResolvedPolicyConfig {
+    baseActions: Record<OperationKind, PolicyEffect>;
+    readonly: Required<ReadonlyScope>;
+    deny: Required<DenyScope>;
+    overrides: Array<{ rule: OverrideRule; source: string }>;
+    allowRawApi: string[];
+    approval: ResolvedApprovalConfig;
+    /** Fields explicitly relaxed relative to global policy by project patch. */
+    relaxed: string[];
+}
+
+export type DecisionSource =
+    | 'baseActions'
+    | 'builtin-default'
+    | 'readonly'
+    | 'deny'
+    | 'overrides'
+    | 'raw-api'
+    | 'default';
+
+export interface PolicyDecision {
+    effect: PolicyEffect;
+    source: DecisionSource;
+    ruleId?: string;
+    reason: string;
+}
+
+export const POLICY_KEYS = new Set([
+    'baseActions',
+    'readonly',
+    'deny',
+    'overrides',
+    'allowRawApi',
+    'approval'
+]);
+const BASE_ACTION_KEYS = new Set<string>(OPERATION_KINDS);
+const READONLY_KEYS = new Set(['notebooks', 'docs', 'paths']);
+const DENY_KEYS = new Set(['notebooks', 'docs', 'paths', 'endpoints']);
+const OVERRIDE_KEYS = new Set(['when', 'effect', 'note']);
+const OVERRIDE_WHEN_KEYS = new Set([
+    'endpoint',
+    'tool',
+    'operation',
+    'notebook',
+    'doc',
+    'path',
+    'workspacePath',
+    'sqlWrite'
+]);
+const APPROVAL_V2_KEYS = new Set([
+    'mode',
+    'allowBypass',
+    'timeout',
+    'autoOpen',
+    'openDebounceMs'
+]);
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+    return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function validateStringArrayField(
+    obj: Record<string, unknown>,
+    key: string,
+    scope: string,
+    errors: string[]
+): void {
+    const val = obj[key];
+    if (val === undefined) return;
+    if (!Array.isArray(val) || !val.every((item) => typeof item === 'string')) {
+        errors.push(`${scope}.${key} must be an array of strings.`);
+    }
+}
+
+function validateUnknownKeys(
+    obj: Record<string, unknown>,
+    allowed: Set<string>,
+    scope: string,
+    errors: string[]
+): void {
+    for (const key of Object.keys(obj)) {
+        if (!allowed.has(key)) {
+            errors.push(`${scope} has unknown field "${key}".`);
+        }
+    }
+}
+
+/**
+ * Strict validation for Config Schema v2 PolicyConfig fields.
+ * All errors are fatal (no silent fail-open on typos or invalid enums).
+ */
+export function validatePolicyConfigRaw(
+    obj: unknown,
+    scope: string,
+    extraAllowedKeys?: Set<string>
+): string[] {
+    if (obj === undefined || obj === null) return [];
+    if (!isPlainObject(obj)) {
+        return [`${scope} must be an object.`];
+    }
+    const errors: string[] = [];
+    const allowed = extraAllowedKeys
+        ? new Set([...POLICY_KEYS, ...extraAllowedKeys])
+        : POLICY_KEYS;
+    validateUnknownKeys(obj, allowed, scope, errors);
+
+    if (obj['baseActions'] !== undefined) {
+        if (!isPlainObject(obj['baseActions'])) {
+            errors.push(`${scope}.baseActions must be an object.`);
+        } else {
+            const ba = obj['baseActions'];
+            validateUnknownKeys(ba, BASE_ACTION_KEYS, `${scope}.baseActions`, errors);
+            for (const [k, v] of Object.entries(ba)) {
+                if (!BASE_ACTION_KEYS.has(k)) continue;
+                if (typeof v !== 'string' || !POLICY_EFFECTS.includes(v as PolicyEffect)) {
+                    errors.push(
+                        `${scope}.baseActions.${k} must be one of: ${POLICY_EFFECTS.join(', ')}.`
+                    );
+                }
+            }
+        }
+    }
+
+    if (obj['readonly'] !== undefined) {
+        if (!isPlainObject(obj['readonly'])) {
+            errors.push(`${scope}.readonly must be an object.`);
+        } else {
+            const ro = obj['readonly'];
+            validateUnknownKeys(ro, READONLY_KEYS, `${scope}.readonly`, errors);
+            validateStringArrayField(ro, 'notebooks', `${scope}.readonly`, errors);
+            validateStringArrayField(ro, 'docs', `${scope}.readonly`, errors);
+            validateStringArrayField(ro, 'paths', `${scope}.readonly`, errors);
+        }
+    }
+
+    if (obj['deny'] !== undefined) {
+        if (!isPlainObject(obj['deny'])) {
+            errors.push(`${scope}.deny must be an object.`);
+        } else {
+            const d = obj['deny'];
+            validateUnknownKeys(d, DENY_KEYS, `${scope}.deny`, errors);
+            validateStringArrayField(d, 'notebooks', `${scope}.deny`, errors);
+            validateStringArrayField(d, 'docs', `${scope}.deny`, errors);
+            validateStringArrayField(d, 'paths', `${scope}.deny`, errors);
+            validateStringArrayField(d, 'endpoints', `${scope}.deny`, errors);
+        }
+    }
+
+    if (obj['allowRawApi'] !== undefined) {
+        validateStringArrayField(obj, 'allowRawApi', scope, errors);
+    }
+
+    if (obj['approval'] !== undefined) {
+        if (!isPlainObject(obj['approval'])) {
+            errors.push(`${scope}.approval must be an object.`);
+        } else {
+            const a = obj['approval'];
+            validateUnknownKeys(a, APPROVAL_V2_KEYS, `${scope}.approval`, errors);
+            if (
+                a['mode'] !== undefined &&
+                (typeof a['mode'] !== 'string' || !APPROVAL_MODES.includes(a['mode'] as ApprovalMode))
+            ) {
+                errors.push(
+                    `${scope}.approval.mode must be one of: ${APPROVAL_MODES.join(', ')}.`
+                );
+            }
+            if (a['allowBypass'] !== undefined && typeof a['allowBypass'] !== 'boolean') {
+                errors.push(`${scope}.approval.allowBypass must be a boolean.`);
+            }
+            if (
+                a['timeout'] !== undefined &&
+                (typeof a['timeout'] !== 'number' || a['timeout'] < 1 || !Number.isInteger(a['timeout']))
+            ) {
+                errors.push(`${scope}.approval.timeout must be a positive integer.`);
+            }
+            if (a['autoOpen'] !== undefined && typeof a['autoOpen'] !== 'boolean') {
+                errors.push(`${scope}.approval.autoOpen must be a boolean.`);
+            }
+            if (
+                a['openDebounceMs'] !== undefined &&
+                (typeof a['openDebounceMs'] !== 'number' || a['openDebounceMs'] < 0 || !Number.isInteger(a['openDebounceMs']))
+            ) {
+                errors.push(`${scope}.approval.openDebounceMs must be a non-negative integer.`);
+            }
+        }
+    }
+
+    if (obj['overrides'] !== undefined) {
+        if (!Array.isArray(obj['overrides'])) {
+            errors.push(`${scope}.overrides must be an array.`);
+        } else {
+            for (const [i, item] of obj['overrides'].entries()) {
+                const itemScope = `${scope}.overrides[${i}]`;
+                if (!isPlainObject(item)) {
+                    errors.push(`${itemScope} must be an object.`);
+                    continue;
+                }
+                validateUnknownKeys(item, OVERRIDE_KEYS, itemScope, errors);
+                const eff = item['effect'];
+                if (typeof eff !== 'string' || !POLICY_EFFECTS.includes(eff as PolicyEffect)) {
+                    errors.push(
+                        `${itemScope}.effect must be one of: ${POLICY_EFFECTS.join(', ')}.`
+                    );
+                }
+                if (item['note'] !== undefined && typeof item['note'] !== 'string') {
+                    errors.push(`${itemScope}.note must be a string.`);
+                }
+                const when = item['when'];
+                if (!isPlainObject(when)) {
+                    errors.push(`${itemScope}.when must be an object.`);
+                } else {
+                    validateUnknownKeys(when, OVERRIDE_WHEN_KEYS, `${itemScope}.when`, errors);
+                    for (const [wk, wv] of Object.entries(when)) {
+                        if (!OVERRIDE_WHEN_KEYS.has(wk)) continue;
+                        if (wk === 'sqlWrite') {
+                            if (typeof wv !== 'boolean') {
+                                errors.push(`${itemScope}.when.sqlWrite must be a boolean.`);
+                            }
+                        } else if (wk === 'operation') {
+                            if (
+                                typeof wv !== 'string' ||
+                                !OPERATION_KINDS.includes(wv as OperationKind)
+                            ) {
+                                errors.push(
+                                    `${itemScope}.when.operation must be one of: ${OPERATION_KINDS.join(', ')}.`
+                                );
+                            }
+                        } else if (typeof wv !== 'string') {
+                            errors.push(`${itemScope}.when.${wk} must be a string.`);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return errors;
+}
+
+// ————— Permission rule model (v1 compat) —————
 export type PermissionEffect = 'allow' | 'deny' | 'approval';
 
 /**
@@ -227,8 +534,13 @@ export interface PermissionContext {
     endpoint?: string;
     tool?: string;
     action?: PermissionAction;
+    operation?: OperationKind;
     notebook?: string;
+    doc?: string;
     path?: string;
+    workspacePath?: string;
+    /** True when query.sql runs in non-readonly mode. */
+    sqlWrite?: boolean;
 }
 
 export type ToolTag = 'read' | 'write' | 'aggregate' | 'util';
@@ -287,7 +599,7 @@ export type RiskLabel =
     | 'elevated'
     | 'destructive'
     | 'critical';
-export type ResourceKind = 'id' | 'notebook' | 'path' | 'workspace-path';
+export type ResourceKind = 'id' | 'notebook' | 'id-or-notebook' | 'path' | 'workspace-path';
 
 // ————— JSONSchema subset (we rely on ajv for validation) —————
 export type JSONSchemaProperty = {
@@ -306,13 +618,16 @@ export type JSONSchemaProperty = {
     items?: JSONSchemaProperty;
     properties?: Record<string, JSONSchemaProperty>;
     required?: readonly string[];
-    additionalProperties?: boolean;
+    additionalProperties?: boolean | JSONSchemaProperty;
+    anyOf?: readonly JSONSchemaProperty[];
     format?: string;
 };
 
 export type JSONSchema = JSONSchemaProperty & {
     type: 'object';
     properties: Record<string, JSONSchemaProperty>;
+    if?: JSONSchemaProperty;
+    then?: JSONSchemaProperty;
 };
 
 // ————— CLI behavior —————
@@ -320,6 +635,8 @@ export interface CliBehavior {
     /** If the payload has exactly one required string field, allow positional. */
     primary?: string;
     examples?: Array<{ command: string; description?: string }>;
+    /** Free-form workflow advice shown before USAGE in endpoint and tool help. */
+    guideline?: string;
     /** Short-flag aliases, e.g. { stmt: "s" }. */
     aliases?: Record<string, string>;
     /** Fields to exclude from individual CLI flags; pass them via --json instead. */
@@ -394,6 +711,8 @@ export interface DerivedMeta {
     classification: EndpointClassification;
     tags: string[];
     severity: SeverityLabel;
+    /** Explicit or derived v2 operation kind (omitted for non-content builtin-default endpoints). */
+    operation?: OperationKind;
 }
 
 /**
@@ -406,12 +725,13 @@ export interface CallerContext {
 }
 
 export interface PermissionEngineLike {
-    checkEndpoint(id: string): void;
-    checkTool(id: string): void;
+    checkEndpoint(id: string, action?: PermissionAction, operation?: OperationKind): void;
+    checkTool(id: string, operation?: OperationKind): void;
     checkContentRef(
         ref: { kind: ResourceKind; value: string; access: 'read' | 'write' },
         caller?: CallerContext,
-        endpointAction?: PermissionAction
+        endpointAction?: PermissionAction,
+        operation?: OperationKind
     ): Promise<PermissionEffect>;
     resolveContentIds(
         ids: string[]
@@ -424,6 +744,7 @@ export interface PermissionEngineLike {
         access?: 'read' | 'write'
     ): Promise<{ kept: T[]; removed: number; reasons: Record<string, number> }>;
     evaluate(ctx: PermissionContext): PermissionEffect;
+    evaluateDecision?(ctx: PermissionContext): PolicyDecision;
 }
 
 /** Context handed to a custom transport strategy. */
@@ -445,10 +766,26 @@ export interface EndpointSchema<TResponseData = unknown> {
     description?: string;
     payload: JSONSchema;
 
-    /** Authored endpoint classification. */
-    classification: AuthoredEndpointClassification;
+    /** Authored operation kind for v2 policy evaluation (read | add | edit | delete). */
+    operation?: OperationKind;
+    /** Explicit marker replacing cardinality: 'global' for the global-read response-filter lint. */
+    globalRead?: boolean;
 
+    /** Authored endpoint classification (optional in v2; retained for compat/display). */
+    classification?: AuthoredEndpointClassification;
+
+    /** Prepare runtime payload/defaults, action, and optional operation before permission and dry-run checks. */
+    prepareRequest?: (payload: unknown) => {
+        payload: unknown;
+        action: PermissionAction;
+        operation?: OperationKind;
+        sqlWrite?: boolean;
+    };
     minKernelVersion?: string;
+    /** Additional field-specific minimum, evaluated only when those fields are used. */
+    requiredKernelVersion?: (payload: unknown) => string | undefined;
+    /** Whitelist and permission-filter structured kernel error data before display. */
+    filterError?: (data: unknown, engine: PermissionEngineLike, context: ResponseFilterContext) => Promise<unknown>;
     deprecated?: { replacement?: string; removeAt?: string; reason?: string };
     /** For endpoints that use multipart/form-data instead of JSON body. */
     multipart?: { fileFields: string[] };
@@ -499,6 +836,8 @@ export interface CallEndpointOptions {
 }
 
 export interface ToolContext {
+    /** Verified kernel-host workspace directory, when local materialization supplied it. */
+    workspaceDir?: string;
     client: unknown;
     registry: unknown;
     permission: PermissionEngineLike;
@@ -533,7 +872,9 @@ export interface ToolSchema {
     summary: string;
     description?: string;
     tags?: ToolTag[];
-    classification: ToolClassification;
+    /** Authored operation kind for v2 policy evaluation (read | add | edit | delete). */
+    operation?: OperationKind;
+    classification?: ToolClassification;
     guard?: Pick<FilterSpec, 'payloadTargets'>;
     input: JSONSchema;
     output?: JSONSchemaProperty;

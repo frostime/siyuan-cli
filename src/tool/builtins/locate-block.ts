@@ -1,8 +1,8 @@
 import type { ToolSchema } from '@/shared/schema.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
+import { getOrderedSiblingIds } from '@/shared/block-order.js';
 
 interface BlockRow {
-    rowid: number;
     id: string;
     parent_id: string;
     root_id: string;
@@ -61,12 +61,10 @@ function truncate(text: string, max: number): string {
 
 export const tool: ToolSchema = {
     id: 'locate-block',
-    summary: 'SiYuan grep: locate blocks by LIKE pattern on markdown field, with breadcrumb and sibling context',
-    description: `Search blocks using SQLite LIKE patterns against the markdown field.
-Patterns use % (any chars) and _ (single char). Wrap with % for substring match.
-Multiple patterns: separate with | for OR, add --all for AND.
-Scope: --id (document), --box (notebook), or omit both for global search.`,
-    tags: ['read'],
+    summary: 'Find blocks by LIKE pattern with breadcrumb and sibling context',
+    description: 'Searches Markdown by default, including formatting syntax. A block ID scopes the search to its entire document, not its subtree.',
+    tags: ['read'],    operation: 'read',
+
     classification: { action: 'read', domain: 'content' },
     guard: {
         payloadTargets: [
@@ -90,7 +88,7 @@ Scope: --id (document), --box (notebook), or omit both for global search.`,
             pattern: {
                 type: 'string',
                 description:
-                    'LIKE pattern(s) matched against markdown field. Use % for wildcard. Multiple patterns separated by "|". Examples: "%workspace%", "%```bash%", "%**bold**%"'
+                    'SQLite LIKE: % matches any sequence, _ one character. Use %phrase% for substrings and | to separate patterns.'
             },
             all: {
                 type: 'boolean',
@@ -127,6 +125,9 @@ Scope: --id (document), --box (notebook), or omit both for global search.`,
         }
     },
     cli: {
+        guideline: `Inspect a match before editing:
+  siyuan-cli tool get-block-content <id> --range context --showId true
+If several targets fit, see: siyuan-cli skill read recipes/find-target.md`,
         primary: 'pattern',
         allowSource: {
             pattern: ['literal', 'stdin']
@@ -225,7 +226,7 @@ Scope: --id (document), --box (notebook), or omit both for global search.`,
             };
         }
 
-        const sql = `SELECT rowid, id, parent_id, root_id, box, type, subtype, content, markdown, sort
+        const sql = `SELECT id, parent_id, root_id, box, type, subtype, content, markdown, sort
             FROM blocks
             WHERE ${conditions.join(' AND ')}
             ORDER BY sort ASC
@@ -281,36 +282,16 @@ Scope: --id (document), --box (notebook), or omit both for global search.`,
                     // sibling context is best-effort
                 }
 
-                // Some SiYuan block types return empty previous/next from getBlockSiblingID.
-                // Fall back to SQL sibling lookup so context mode remains useful for edit targeting.
-                if (!prevId) {
+                // Preserve native navigation neighbors; fill missing sides from the
+                // indexed parent group in document order, never from SQLite rowids.
+                if (!prevId || !nextId) {
                     try {
-                        const siblingRows = await ctx.callEndpoint<Array<{ id: string }>>('query.sql', {
-                            stmt: `SELECT id FROM blocks
-                                WHERE parent_id = '${escapeSqliteLiteral(row.parent_id)}'
-                                  AND id != '${escapeSqliteLiteral(row.id)}'
-                                  AND rowid < ${row.rowid}
-                                ORDER BY rowid DESC
-                                LIMIT 1`
-                        });
-                        prevId = siblingRows[0]?.id ?? '';
+                        const siblings = await getOrderedSiblingIds(ctx, row);
+                        const index = siblings.indexOf(row.id);
+                        if (!prevId) prevId = siblings[index - 1] ?? '';
+                        if (!nextId) nextId = siblings[index + 1] ?? '';
                     } catch {
-                        // SQL sibling fallback is best-effort
-                    }
-                }
-                if (!nextId) {
-                    try {
-                        const siblingRows = await ctx.callEndpoint<Array<{ id: string }>>('query.sql', {
-                            stmt: `SELECT id FROM blocks
-                                WHERE parent_id = '${escapeSqliteLiteral(row.parent_id)}'
-                                  AND id != '${escapeSqliteLiteral(row.id)}'
-                                  AND rowid > ${row.rowid}
-                                ORDER BY rowid ASC
-                                LIMIT 1`
-                        });
-                        nextId = siblingRows[0]?.id ?? '';
-                    } catch {
-                        // SQL sibling fallback is best-effort
+                        // Neighbor previews are best-effort; do not invent an order.
                     }
                 }
 

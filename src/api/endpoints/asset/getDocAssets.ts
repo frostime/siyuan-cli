@@ -3,8 +3,7 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema<string[] | null> = {
     endpoint: '/api/asset/getDocAssets',
     summary: 'List assets referenced by a document',
-    description:
-        'Walks the document tree and returns every referenced asset path — images, audio, video, iframes, widgets, links and file annotations. Results keep document order and are not de-duplicated, so a repeated asset appears once per reference. Only local `assets/` paths are reported; remote URLs are skipped. Returns `null` when the document references no asset.',
+    description: 'Returns local assets/ paths in document order, including repeated references. Excludes remote URLs. Returns null if none are found.',
     payload: {
         type: 'object',
         required: ['id'],
@@ -22,7 +21,8 @@ export const schema: EndpointSchema<string[] | null> = {
                     'Keep the query string on each asset path; `?box=<notebook-id>` identifies encrypted notebooks'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',

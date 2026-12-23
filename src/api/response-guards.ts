@@ -44,9 +44,19 @@ export async function filterObjectById<T extends Record<string, unknown>>(
 ): Promise<T | null> {
     const id = response[idField];
     if (typeof id !== 'string' || id === '') return response;
+    const notebook =
+        typeof response['notebook'] === 'string' && response['notebook'] !== ''
+            ? response['notebook']
+            : typeof response['box'] === 'string' && response['box'] !== ''
+              ? response['box']
+              : undefined;
+    const path =
+        typeof response['path'] === 'string' && response['path'] !== ''
+            ? response['path']
+            : undefined;
     const { kept, removed, reasons } = await engine.filterItems(
         [response],
-        (item) => ({ id: item[idField] as string }),
+        (item) => ({ id: item[idField] as string, notebook, path }),
         context?.caller,
         'read'
     );

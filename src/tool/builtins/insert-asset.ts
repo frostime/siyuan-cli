@@ -6,16 +6,13 @@ import { escapeSqliteLiteral } from '@/shared/sql.js';
 
 const BLOCK_ID_PATTERN = /^\d{14}-[0-9a-z]{7}$/;
 
-// Extensions the kernel renders as embedded media blocks from `![name](path)` markdown;
-// everything else becomes a paragraph block with a plain link `[name](path)`.
-const EMBED_EXTS = new Set([
-    // image
-    'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'avif', 'apng', 'ico',
-    // audio
-    'mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus',
-    // video
-    'mp4', 'webm', 'mov', 'mkv', 'm4v', 'avi', 'flv', 'ogv'
-]);
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'avif', 'apng', 'ico']);
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus']);
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'mkv', 'm4v', 'avi', 'flv', 'ogv']);
+
+function escapeHtmlAttribute(value: string): string {
+    return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 
 /**
  * Normalize a user-supplied assetsDirPath to the `assets` / `assets/<sub...>` form
@@ -51,15 +48,16 @@ function extensionOf(p: string): string {
 }
 
 /**
- * Build the markdown for the new block. Embeddable media (image/audio/video)
- * uses `![name](path)` so the kernel creates the matching block type; other
- * files use a plain link inside a paragraph block.
+ * Images use Markdown image syntax. SiYuan parses audio/video HTML elements
+ * into media blocks; using image syntax for those files only creates a paragraph.
  */
 export function buildAssetMarkdown(assetPath: string, displayName: string): string {
     const name = sanitizeLinkText(displayName);
-    return EMBED_EXTS.has(extensionOf(assetPath))
-        ? `![${name}](${assetPath})`
-        : `[${name}](${assetPath})`;
+    const ext = extensionOf(assetPath);
+    const src = escapeHtmlAttribute(assetPath);
+    if (AUDIO_EXTS.has(ext)) return `<audio controls="controls" src="${src}"></audio>`;
+    if (VIDEO_EXTS.has(ext)) return `<video controls="controls" src="${src}"></video>`;
+    return IMAGE_EXTS.has(ext) ? `![${name}](${assetPath})` : `[${name}](${assetPath})`;
 }
 
 /**
@@ -67,7 +65,7 @@ export function buildAssetMarkdown(assetPath: string, displayName: string): stri
  * PDF preview, ...). The kernel renders this as an `iframe` block.
  */
 export function buildIframeMarkdown(assetPath: string): string {
-    return `<iframe src="${assetPath}"></iframe>`;
+    return `<iframe src="${escapeHtmlAttribute(assetPath)}"></iframe>`;
 }
 
 /**
@@ -90,17 +88,9 @@ interface UploadResult {
 export const tool: ToolSchema = {
     id: 'insert-asset',
     summary: 'Upload a local file to assets and insert it after a block',
-    description: `Uploads a local file via /api/asset/upload and inserts the returned asset
-after afterBlockId as a new block. Image/audio/video files become embedded media blocks
-(![name](assets/...)); other files (PDF, zip, ...) become a paragraph block with a link.
+    description: 'Embeds supported images, audio and video by default; other files become links. The kernel deduplicates identical uploads.',
+    tags: ['write'],    operation: 'add',
 
-assetsDirPath, when given, must normalize to data/assets or a subdirectory of it
-(assets, assets/sub, /assets/sub — never notebook-local or parent paths).
-When omitted the kernel default (global data/assets) is used.
-
-If afterBlockId is a document block, the asset is appended to the end of that
-document instead. Same-content uploads are deduplicated by the kernel (hash).`,
-    tags: ['write'],
     classification: {
         action: 'write',
         domain: 'storage',
@@ -193,11 +183,15 @@ document instead. Same-content uploads are deduplicated by the kernel (hash).`,
         // Permission: the anchor block is both read (lookup) and write (insert) target.
         await ctx.permission.checkContentRef(
             { kind: 'id', value: afterBlockId, access: 'read' },
-            { tool: 'insert-asset' }
+            { tool: 'insert-asset' },
+            'read',
+            'read'
         );
         await ctx.permission.checkContentRef(
             { kind: 'id', value: afterBlockId, access: 'write' },
-            { tool: 'insert-asset' }
+            { tool: 'insert-asset' },
+            'write',
+            'add'
         );
 
         // Resolve the anchor block.
@@ -217,7 +211,7 @@ document instead. Same-content uploads are deduplicated by the kernel (hash).`,
             const ext = extensionOf(assetFile);
             const blockKind = asIframe
                 ? 'an inline iframe'
-                : EMBED_EXTS.has(ext) ? 'an embedded-media' : 'a paragraph';
+                : IMAGE_EXTS.has(ext) || AUDIO_EXTS.has(ext) || VIDEO_EXTS.has(ext) ? 'an embedded-media' : 'a paragraph';
             return {
                 content:
                     `[dry-run] Would upload ${assetFile} to ` +

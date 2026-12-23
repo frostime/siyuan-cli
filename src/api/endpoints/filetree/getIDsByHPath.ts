@@ -1,4 +1,5 @@
 import type { EndpointSchema } from '@/shared/schema.js';
+import { filterDocumentError } from '@/api/document-errors.js';
 
 // Phase 6 correction: local draft schema used `paths: string[]`, but upstream SDK accepts a single `path: string` hpath input.
 export const schema: EndpointSchema = {
@@ -16,7 +17,8 @@ export const schema: EndpointSchema = {
             },
             path: { type: 'string', description: 'Human-readable path (hpath)' }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'content',
@@ -26,6 +28,7 @@ export const schema: EndpointSchema = {
         payloadTargets: [{ path: 'notebook', kind: 'notebook', access: 'read' }]
         // `path` here is hpath, not SiYuan id-based path. Current ResourceKind cannot express hpath precisely.
     },
+    filterError: filterDocumentError,
     formatStrategy: 'direct'
 };
 

@@ -1,241 +1,85 @@
 ---
 title: Permission and Guard
 slug: permission
-summary: Permission rule syntax, evaluation order, explicit approval, two-phase checking, and debugging.
+summary: Config Schema v2 permission ladder, builtin-default rules, workspace-path matching, approval modes, and allowRawApi.
 ---
 
 # Permission and Guard
 
-> For workspace setup, token sources, behavior config, and project anchoring, see [`workspace-config.md`](workspace-config.md).
-> For extension schema coupling (classification, guard.payloadTargets, guard.response) → [`extension.md`](extension.md) §Permission schema coupling.
+## Evaluation ladder (lowest → highest precedence)
 
-## Overview
-
-The CLI enforces two layers of permission:
-
-1. **Config rules** (this doc) — user-authored YAML rules in `config.yaml` or `.siyuan-cli.yaml` that allow/deny/approve operations by endpoint, tool, notebook, path, and action.
-2. **Schema-level guard** — built into endpoint and tool schemas via `classification` (action/domain/severity) and `guard.payloadTargets` (resource resolution). Extension authors define what the user's rules can control. See `extension.md` for schema authoring.
-
-Config rules are optional. Without them, the default is `allow`. Approval is triggered by explicit permission rules with `effect: approval`.
-
-## Rule structure
-
-```yaml
-permission:
-  default: allow         # fallback when no rule matches; defaults to "allow"
-
-  rules:
-    - endpoint: "query.sql"
-      action: read
-      effect: allow
-
-    - endpoint: "block.append*"
-      notebook: "20260101215354-j0c5gvk"
-      effect: allow
-
-    - notebook: "20260101215354-bbb"
-      path: "**/20260107143325-zbrtqup.sy"
-      effect: deny
-
-    - action: write
-      effect: approval   # all writes open the Approval Center
-```
-
-## Rule fields
-
-| Field | Type | Match method | Omitted means |
-|-------|------|-------------|---------------|
-| `endpoint` | string | glob (micromatch) | any endpoint |
-| `tool` | string | glob (micromatch) | any tool (or direct API call) |
-| `action` | `"read"` \| `"write"` \| `"invoke"` | exact | any action |
-| `notebook` | string | exact match (must be kernel id format) | any notebook |
-| `path` | string | glob (micromatch) on raw `blocks.path` values (includes `.sy` for documents) | any path |
-| `root_id` | string | exact match document block id; normalized internally to `path: "**/<id>.sy"` | any document |
-| `effect` | `"allow"` \| `"deny"` \| `"approval"` | — | **required** |
-| `note` | string | — | human annotation, ignored by engine |
-
-### `path` semantics
-
-`path` is matched against the kernel's raw `blocks.path` column value. A document path ends with `.sy` (for example `/20230725154155-hq3iw5w.sy`).
-
-- Match one document by id: `path: "**/<docId>.sy"`
-- `path: "**/<docId>"` does not match that document
-- `path: "/<docId>/**"` matches descendants under that document id directory, not the document file itself
-- Without glob wildcards (`*`, `**`, `?`, `[]`, `{}`), matching is exact string only
-
-### `root_id` semantics
-
-`root_id` is a convenience alias for `path: "**/<docId>.sy"`. It matches any block whose owning document has the given `root_id`, regardless of where the document sits in the notebook tree.
-
-If both `root_id` and `path` are set on the same rule, `root_id` takes precedence and `path` is ignored.
-
-```yaml
-# These two rules are equivalent:
-- root_id: "20230725154155-hq3iw5w"
-  effect: deny
-
-- path: "**/20230725154155-hq3iw5w.sy"
-  effect: deny
-```
-
-## Evaluation: top-to-bottom, first match wins
+Every check produces `allow`, `confirm`, or `deny`, carrying its `source` and optional `ruleId`:
 
 ```text
-for each rule:
-  if every declared field matches the current context:
-    return rule.effect
-return default
+1. baseActions[operation]     (default: read/add/edit = allow, delete = confirm)
+2. builtin-default            (8 explicit high-impact / sensitive rules in source)
+3. readonly                   (notebooks / docs / paths; non-read -> deny)
+4. deny                       (notebooks / docs / paths / endpoints -> deny)
+5. overrides                  (defaults -> workspace -> project.patch; latter wins)
 ```
 
-Absent fields are wildcards. A rule with only `effect` matches everything — useful as a catch-all.
+Operation categories (`read`, `add`, `edit`, `delete`) are mutually exclusive and explicitly authored on endpoints and tools.
 
-**Order is the only priority mechanism.** There is no "deny beats allow" override.
+## Built-in default rules
+
+These 8 special rules live in `src/shared/default-rules.ts` (never injected into migrated YAML). Changing `baseActions` does **not** disable them; override any individual rule via `overrides`:
+
+| Rule ID | Match | Default |
+|---|---|---|
+| `default:system-exit` | `endpoint: "system.exit"` | `deny` |
+| `default:system-logout` | `endpoint: "system.logoutAuth"` | `confirm` |
+| `default:system-get-conf` | `endpoint: "system.getConf"` | `confirm` |
+| `default:network-proxy` | `endpoint: "network.forwardProxy"` | `confirm` |
+| `default:close-notebook` | `endpoint: "notebook.closeNotebook"` | `confirm` |
+| `default:flush-tx` | `endpoint: "sqlite.flushTransaction"` | `confirm` |
+| `default:transfer-block-ref` | `endpoint: "block.transferBlockRef"` | `confirm` |
+| `default:sql-non-readonly` | `endpoint: "query.sql"` with `sqlWrite: true` | `deny` |
+
+Run `siyuan-cli config explain` to inspect every active `builtin-default` rule and whether an override replaced it.
+
+## Document, `workspace-path`, and response filtering
+
+- **`docs`** (`readonly.docs` / `deny.docs` / `overrides[].when.doc`): matches the document file (`**/<docId>.sy`) **and** all descendant paths (`/<docId>/**`).
+- **`workspace-path`** (`readonly.paths` / `deny.paths` / `overrides[].when.workspacePath`): matches normalized workspace-relative paths (`/` separators). Paths under `data/<notebookId>/...` automatically resolve `notebook`, so `readonly.notebooks` / `deny.notebooks` also block `file.*` bypasses.
+- **Response filtering**: removes only items whose final decision is `deny` and emits `CONTENT_FILTERED`. Treat filtered results as valid but incomplete.
+
+## `overrides` shape
 
 ```yaml
-# Pattern A: broad allow + specific deny
-# The deny MUST come before the allow, or it is unreachable.
-rules:
-  - notebook: "A"
-    path: "/secret/**"
-    effect: deny         # ① checked first
-  - notebook: "A"
-    effect: allow        # ② reached only when ① doesn't match
-
-# Pattern B: specific allow + broad deny
-rules:
-  - endpoint: "block.append*"
-    notebook: "A"
-    effect: allow        # ① specific exception
-  - action: write
-    effect: deny         # ② broad catch-all
+overrides:
+  - when:
+      endpoint: "system.getConf"   # optional: endpoint | tool | operation | notebook | doc | path | workspacePath | sqlWrite
+    effect: allow                  # allow | confirm | deny
+    note: "optional explanation"
 ```
 
-## Glob patterns
+Project `patch.overrides` run after global overrides and can relax global or built-in restrictions; `config explain` marks them `[relaxed]`.
 
-| Pattern | Matches |
-|---------|---------|
-| `query.*` | `query.sql` |
-| `block.get*` | `block.getBlockKramdown`, `block.getBlockInfo` |
-| `**/20260107143325-zbrtqup.sy` | `/20260107143325-zbrtqup.sy`, `/parent/20260107143325-zbrtqup.sy` |
-| `/20260107143325-zbrtqup/**` | `/20260107143325-zbrtqup/child.sy`, `/20260107143325-zbrtqup/a/b.sy` |
+## Approval modes
 
-## Explicit approval
+- `approval.mode: broker` (default): lazily starts the local loopback approval broker and WebUI, emits `APPROVAL_PENDING` on stderr, and waits for human decision (`approval list|show|approve|reject|open|status|start|stop`).
+- `approval.mode: exit`: spawns no broker; returns exit `5` with `CONFIRMATION_REQUIRED` and structured details so the caller/host can confirm and re-run with `--yes`.
+- `approval.mode: off`: skips confirmation prompts.
+- `approval.allowBypass`: whether `--yes` bypasses confirmation (default `true`; when `false`, `--yes` emits `YES_BYPASSED`).
 
-Approval is controlled by permission rules:
+For write tools (`update-block`, `brute-edit`, `insert-asset`, `checkpoint-doc`), confirmation runs **upfront** before `run()` executes.
+
+## `allowRawApi` boundary
+
+`siyuan-cli api raw <endpoint-or-/api/path> -j '<json>'` bypasses payload validation, resource guards, and response filtering. Configure it with the standalone glob allowlist:
 
 ```yaml
-permission:
-  rules:
-    - action: write
-      effect: approval
-      note: "Confirm durable state changes"
-    - action: invoke
-      effect: approval
-      note: "Confirm capability invocations"
+allowRawApi:
+  - "lute.copyStdMarkdown"
 ```
 
-Passing `--yes` bypasses approval when `behavior.allowYes` is true. Set `behavior.allowYes: false` to enforce the approval flow (see `workspace-config.md`).
-
-Every endpoint also has a `classification` and derived `severity` for display and warnings. `severity` is not an approval gate. Run `siyuan-cli api list` to see endpoint classification and severity labels.
-
-## Raw API boundary
-
-`siyuan-cli api raw <endpoint>` bypasses endpoint schemas entirely:
-
-- no payload schema validation
-- no `guard.payloadTargets` → notebook/path-scoped rules cannot be enforced
-- no response filtering
-- no compact formatter
-
-Raw calls are controlled by `behavior.rawApi` config (see `workspace-config.md`). Use only as a one-off escape hatch. For repeated use, write an API extension instead.
-
-## Permission cascade
-
-Without a project override:
-
-```text
-final rules   = workspace.rules ++ defaults.rules
-final default = workspace.default ?? defaults.default ?? "allow"
-```
-
-When a project `.siyuan-cli.yaml` declares `permission`, it replaces workspace/defaults permission resolution entirely.
-
-## Two-phase evaluation
-
-Permission checks happen in two stages:
-
-1. **Phase 1** (caller check): only `endpoint`, `tool`, `action` are known. Pure-caller rules produce immediate verdicts. If resource-qualified rules exist, the check is deferred.
-2. **Phase 2** (content check): full context `{endpoint, tool, action, notebook, path}` is available after resolving block ids. First full-match rule wins.
-
-A rule with both `tool: "X"` and `notebook: "Y"` only fires in Phase 2, after the target notebook is resolved from the payload.
-
-### Effect asymmetry: `approval` applies to payload only
-
-All three effects work in both phases for **payload checks**. For **response filtering**, only `deny` is meaningful — items matched by `approval` are kept (treated as `allow`). Approval is a pre-execution gate; once the kernel has responded, there is nothing left to confirm.
-
-## Full config example
-
-```yaml
-defaults:
-  permission:
-    default: allow
-    rules:
-      - endpoint: "query.sql"
-        action: read
-        effect: allow
-      - endpoint: "block.get*"
-        action: read
-        effect: allow
-      - endpoint: "system.exit"
-        effect: deny
-
-workspaces:
-  main:
-    baseUrl: http://127.0.0.1:6806
-    tokenSource: { type: env, value: SIYUAN_TOKEN }
-    permission:
-      rules:
-        - endpoint: "block.append*"
-          notebook: "20260101215354-aaa"
-          effect: allow
-        - notebook: "20260101215354-aaa"
-          action: read
-          effect: allow
-        - notebook: "20260101215354-aaa"
-          action: write
-          effect: deny
-        - notebook: "20260101215354-bbb"
-          path: "/20260107143325-zbrtqup/**"
-          effect: deny
-        - notebook: "20260101215354-bbb"
-          effect: allow
-        - root_id: "20260107143334-l5eqs5i"
-          effect: deny
-```
-
-Final rule chain for workspace `main`: workspace rules (5) ++ defaults rules (3) = 8 rules, evaluated top-to-bottom.
+1. Empty or unmatched → `RAW_API_DISABLED` / `RAW_API_ENDPOINT_DENIED`.
+2. Matched by `deny.endpoints` → `ENDPOINT_DENIED`.
+3. Matched by caller-level `overrides` → honor `allow | confirm | deny`.
+4. Otherwise → allow directly (emits `RAW_API_NO_SCHEMA_GUARD` on stderr).
 
 ## Debugging permissions
 
-1. `siyuan-cli current which` — confirm the selected workspace, resolution source, and project config path
-2. Inspect the applicable `permission` blocks in `config.yaml` or `.siyuan-cli.yaml`
-3. `siyuan-cli api <id> --debug` — see endpoint id and assembled payload
-4. Read the error message: `ENDPOINT_DENIED` includes the rule index or "default deny" when the fallback `permission.default` is `deny`; `CONTENT_DENIED` includes resource kind/value and matching rule index
-5. Common fixes:
-   - `ENDPOINT_DENIED` → add an `allow` rule for this endpoint, or check glob pattern
-   - `CONTENT_DENIED` → add an `allow` rule scoped to the target notebook/path
-   - `APPROVAL_UNAVAILABLE` → inspect broker state with `siyuan-cli approval status`
-
-## Config smoke warnings
-
-On load, the CLI warns (stderr, non-fatal) about likely mistakes:
-
-- `LIKELY_HPATH_NOT_ID`: `notebook`/`root_id` value doesn't match `^\d{14}-[0-9a-z]{7}$`
-- `LIKELY_HPATH_NOT_ID_IN_PATH`: `path` value contains no id segment
-- `LIKELY_PATH_MISSING_SY_SUFFIX`: `path` ends on id without `.sy`
-
-## Related docs
-
-- [`workspace-config.md`](workspace-config.md) — config file setup, workspaces, tokens, behavior
-- [`cli-overview.md`](cli-overview.md) — Approval Center commands and broker lifecycle
-- [`extension.md`](extension.md) — extension authoring with `classification` and `guard` schema coupling
+1. `siyuan-cli current which` — confirm workspace, resolution `source`, and project config path.
+2. `siyuan-cli config explain` — inspect effective `baseActions`, `builtin-default` status, `readonly`/`deny`, `overrides`, `allowRawApi`, and `[relaxed]` entries.
+3. Combine `--debug` with `--dry-run` on write endpoints to preview `wouldRequestApproval`, `decisionSource`, and `decisionRuleId`.

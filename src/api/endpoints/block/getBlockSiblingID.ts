@@ -15,7 +15,8 @@ export const schema: EndpointSchema<BlockSiblingIDs> = {
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'meta',

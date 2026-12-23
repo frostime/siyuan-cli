@@ -1,4 +1,5 @@
 import type { ToolSchema } from '@/shared/schema.js';
+import { posix, win32 } from 'node:path';
 import { isRecord } from '@/shared/output.js';
 import {
     assertOutFileWritable,
@@ -8,13 +9,16 @@ import type { DownloadResult } from '@/shared/client.js';
 
 /**
  * Normalize an asset path to the `assets/<name>` form. Accepts the shapes
- * asset paths appear in documents, including the `?box=<id>` query suffix
- * emitted by asset.getDocAssets. Returns null for anything outside the
+ * asset paths appear in documents, retaining the `?box=<id>` notebook selector.
+ * Returns null for anything outside the
  * assets root (notebook paths, parent traversal, absolute paths, drive letters).
  */
 export function normalizeAssetPath(raw: string): string | null {
     let p = raw.trim().replace(/\\/g, '/');
     const queryStart = p.indexOf('?');
+    const query = queryStart >= 0 ? new URLSearchParams(p.slice(queryStart + 1)) : undefined;
+    const box = query?.get('box');
+    if (box && !/^\d{14}-[0-9a-z]{7}$/.test(box)) return null;
     if (queryStart >= 0) p = p.slice(0, queryStart);
     if (p.startsWith('/')) p = p.slice(1);
     if (p === '' || /^[a-zA-Z]:/.test(p)) return null;
@@ -23,21 +27,26 @@ export function normalizeAssetPath(raw: string): string | null {
     if (segments.length < 2 || segments.some((s) => s === '' || s === '.' || s === '..')) {
         return null;
     }
-    return segments.join('/');
+    return segments.join('/') + (box ? `?box=${box}` : '');
+}
+
+/** Compare paths on the kernel host; never open a remote absolute path locally. */
+export function assetWorkspacePath(workspaceDir: string, absoluteAssetPath: string): string {
+    const paths = /^[a-z]:[\\/]|^\\\\/i.test(workspaceDir) ? win32 : posix;
+    if (!paths.isAbsolute(workspaceDir) || !paths.isAbsolute(absoluteAssetPath)) throw new Error('Kernel asset resolution must return absolute paths.');
+    const relative = paths.relative(workspaceDir, absoluteAssetPath).replace(/\\/g, '/');
+    const parts = relative.split('/');
+    const inAssets = parts[0] === 'data' && (parts[1] === 'assets' || /^\d{14}-[0-9a-z]{7}$/.test(parts[1] ?? '') && parts.slice(2, -1).includes('assets'));
+    if (!inAssets || parts.includes('..') || paths.isAbsolute(relative)) throw new Error('Resolved asset is outside ordinary workspace asset directories; encrypted assets are not supported.');
+    return relative;
 }
 
 export const tool: ToolSchema = {
     id: 'get-asset',
     summary: 'Download a workspace asset to a local file',
-    description: `Fetches an asset (assets/...) through /api/file/getFile and routes the
-bytes to their destination: textual content prints, binary content goes to a temp file
-(path and sha256 printed); --outFile chooses the destination (overwrite requires --yes).
+    description: 'Resolves global, notebook and document-local assets through the kernel. Text prints to stdout by default. Plain assets/... paths read data/assets/... directly; ?box= and non-global asset paths require system.getWorkspaceInfo on a writable kernel. Resolution can hydrate cloud placeholders, including during dry-run; dry-run skips the final file transfer. Encrypted notebook assets are not accessible through this tool.',
+    tags: ['read'],    operation: 'read',
 
-assetPath accepts the forms asset paths appear in documents, including a trailing
-?box=<id> query (ignored — the kernel resolves the asset itself). Cloud-sync placeholder
-assets are downloaded to local storage first. Encrypted-box assets are refused by the
-kernel. For non-asset workspace files use api file.getFile directly.`,
-    tags: ['read'],
     classification: {
         action: 'read',
         domain: 'storage',
@@ -51,7 +60,7 @@ kernel. For non-asset workspace files use api file.getFile directly.`,
             assetPath: {
                 type: 'string',
                 description:
-                    'Asset path as it appears in documents, e.g. assets/foo.png or assets/foo.png?box=<notebook-id>'
+                    'Document asset path, e.g. assets/foo.png. A trailing ?box=<notebook-id> is retained for kernel resolution.'
             },
             outFile: {
                 type: 'string',
@@ -61,6 +70,7 @@ kernel. For non-asset workspace files use api file.getFile directly.`,
         }
     },
     cli: {
+        guideline: 'For other workspace files, use siyuan-cli api file.getFile with a workspace-relative path (e.g. data/...).',
         examples: [
             {
                 command:
@@ -100,9 +110,33 @@ kernel. For non-asset workspace files use api file.getFile directly.`,
             assertOutFileWritable(outFile, ctx.args.yes === true);
         }
 
-        const result = await ctx.callEndpoint('file.getFile', {
-            path: `data/${assetPath}`
-        });
+        let kernelPath: string;
+        let result: unknown;
+        if (!assetPath.includes('?')) {
+            const directPath = `data/${assetPath}`;
+            try {
+                result = await ctx.callEndpoint('file.getFile', { path: directPath });
+                kernelPath = directPath;
+            } catch (error) {
+                const isFileNotFound =
+                    isRecord(error) &&
+                    error['errorType'] === 'KERNEL_ERROR' &&
+                    ((isRecord(error['details']) && error['details']['kernelCode'] === 404) ||
+                        /no such file|not found|does not exist/i.test(
+                            typeof error['message'] === 'string' ? error['message'] : ''
+                        ));
+                if (!isFileNotFound) throw error;
+                const absolutePath = await ctx.callEndpoint<string>('asset.resolveAssetPath', { path: assetPath });
+                const workspaceDir = ctx.workspaceDir ?? (await ctx.callEndpoint<{ workspaceDir: string }>('system.getWorkspaceInfo', {})).workspaceDir;
+                kernelPath = assetWorkspacePath(workspaceDir, absolutePath);
+                result = await ctx.callEndpoint('file.getFile', { path: kernelPath });
+            }
+        } else {
+            const absolutePath = await ctx.callEndpoint<string>('asset.resolveAssetPath', { path: assetPath });
+            const workspaceDir = ctx.workspaceDir ?? (await ctx.callEndpoint<{ workspaceDir: string }>('system.getWorkspaceInfo', {})).workspaceDir;
+            kernelPath = assetWorkspacePath(workspaceDir, absolutePath);
+            result = await ctx.callEndpoint('file.getFile', { path: kernelPath });
+        }
 
         if (isRecord(result) && result['dryRun'] === true) {
             return {
@@ -112,7 +146,7 @@ kernel. For non-asset workspace files use api file.getFile directly.`,
                 details: {
                     dryRun: true,
                     assetPath,
-                    kernelPath: `data/${assetPath}`,
+                    kernelPath,
                     outFile: outFile ?? null
                 }
             };
@@ -120,8 +154,8 @@ kernel. For non-asset workspace files use api file.getFile directly.`,
 
         const output = await writeDownloadedFile({
             download: result as DownloadResult,
-            fileName: assetPath,
-            kernelPath: assetPath,
+            fileName: assetPath.split('?')[0]!,
+            kernelPath,
             outFile,
             jsonMode: ctx.args.print === 'json'
         });

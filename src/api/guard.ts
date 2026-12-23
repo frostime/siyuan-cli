@@ -7,9 +7,12 @@ import {
     evaluatePointerPath,
     runPointerFilterTerminal,
     type CallerContext,
+    type DecisionSource,
     type EndpointSchema,
+    type OperationKind,
     type PermissionAction,
     type PermissionEngineLike,
+    type PolicyDecision,
     type RegisteredEndpoint
 } from '../shared/schema.js';
 import { buildPreparedApprovalRequest, requestAndWait } from '../approval/index.js';
@@ -18,8 +21,9 @@ import {
     ContentDeniedError,
     type PermissionEngine
 } from '../shared/permission.js';
-import type { SiyuanClient } from '../shared/client.js';
-import { resolveEffectiveBehavior, type AppConfig, type ResolvedWorkspace } from '../workspace/config.js';
+import { KernelError, type SiyuanClient } from '../shared/client.js';
+import { type AppConfig, type ResolvedWorkspace } from '../workspace/config.js';
+import { resolveWorkspacePolicy } from '../shared/permission.js';
 import type { JsonPrintExtra } from '../shared/output.js';
 import { CliError, ExitCode } from '../shared/errors.js';
 import {
@@ -54,21 +58,21 @@ function emitDebug(jsonExtra: JsonPrintExtra | undefined, debug: Record<string, 
 function maybeWarnImplicitWorkspace(
     entry: RegisteredEndpoint,
     workspace: ResolvedWorkspace | undefined,
-    jsonExtra?: JsonPrintExtra
+    jsonExtra?: JsonPrintExtra,
+    action = entry.meta.classification.action,
+    operation = entry.meta.operation
 ): void {
     if (!workspace) return;
     if (workspace.source !== 'global-current') return;
-    if (
-        entry.meta.classification.action === 'read' &&
-        entry.meta.severity !== 'high'
-    ) {
+    const isRead = operation === 'read' || (operation === undefined && action === 'read');
+    if (isRead) {
         return;
     }
     emitWarning(jsonExtra, {
         warning: 'IMPLICIT_WORKSPACE',
         endpoint: entry.id,
         workspace: workspace.name,
-        severity: entry.meta.severity,
+        ...(operation ? { operation } : {}),
         hint: 'Resolved from global config.current. Pass --workspace, set $SIYUAN_CLI_WORKSPACE, or add .siyuan-cli.yaml to anchor the target.'
     });
 }
@@ -78,10 +82,19 @@ export async function applyPayloadGuard(
     payload: unknown,
     engine: PermissionEngineLike,
     endpointAction?: PermissionAction,
-    caller?: CallerContext
-): Promise<{ needsApproval: boolean }> {
+    caller?: CallerContext,
+    endpointOperation?: OperationKind
+): Promise<{
+    needsApproval: boolean;
+    decisionSource?: DecisionSource;
+    decisionRuleId?: string;
+    decisionReason?: string;
+}> {
     const targets = schema.guard?.payloadTargets;
     let needsApproval = false;
+    let decisionSource: DecisionSource | undefined;
+    let decisionRuleId: string | undefined;
+    let decisionReason: string | undefined;
     if (targets?.length) {
         for (const target of targets) {
             let values: unknown[];
@@ -102,16 +115,26 @@ export async function applyPayloadGuard(
                         `payload path "${target.path}" must not be empty`
                     );
                 }
+                const targetOp: OperationKind | undefined =
+                    target.access === 'read'
+                        ? 'read'
+                        : endpointOperation ?? (endpointAction === 'write' ? 'edit' : undefined);
                 const effect = await engine.checkContentRef(
                     { kind: target.kind, value, access: target.access },
                     caller,
-                    endpointAction
+                    endpointAction,
+                    targetOp
                 );
-                if (effect === 'approval') needsApproval = true;
+                if (effect === 'approval') {
+                    needsApproval = true;
+                    if (!decisionReason) {
+                        decisionReason = `target ${target.kind} "${value}" requires confirmation`;
+                    }
+                }
             }
         }
     }
-    return { needsApproval };
+    return { needsApproval, decisionSource, decisionRuleId, decisionReason };
 }
 
 /**
@@ -141,15 +164,12 @@ export async function applyResponseGuard(
             (item) => {
                 const i = item as Record<string, unknown>;
                 return {
-                    id: fieldMap.id
-                        ? (i[fieldMap.id] as string | undefined)
-                        : undefined,
-                    path: fieldMap.path
-                        ? (i[fieldMap.path] as string | undefined)
-                        : undefined,
-                    notebook: fieldMap.notebook
-                        ? (i[fieldMap.notebook] as string | undefined)
-                        : undefined
+                    id: fieldMap.id && typeof i[fieldMap.id] === 'string'
+                        ? i[fieldMap.id] as string : undefined,
+                    path: fieldMap.path && typeof i[fieldMap.path] === 'string'
+                        ? i[fieldMap.path] as string : undefined,
+                    notebook: fieldMap.notebook && typeof i[fieldMap.notebook] === 'string'
+                        ? i[fieldMap.notebook] as string : undefined
                 };
             },
             caller,
@@ -194,6 +214,10 @@ export interface ExecuteOptions {
 }
 
 function debugPreview(schema: EndpointSchema, payload: unknown, jsonExtra?: JsonPrintExtra): void {
+    if (schema.multipart) {
+        emitDebug(jsonExtra, { endpoint: schema.endpoint, payload, transport: 'multipart/form-data' });
+        return;
+    }
     const body = JSON.stringify(payload);
     const curl = `curl -X POST <baseUrl>${schema.endpoint} -H "Content-Type: application/json" --data ${JSON.stringify(body)}`;
     emitDebug(jsonExtra, {
@@ -203,15 +227,14 @@ function debugPreview(schema: EndpointSchema, payload: unknown, jsonExtra?: Json
     });
 }
 
-function isWriteLike(entry: RegisteredEndpoint): boolean {
-    return entry.meta.classification.action !== 'read';
-}
-
 async function assertSupportedKernelVersion(
     schema: EndpointSchema,
-    client: SiyuanClient
+    client: SiyuanClient,
+    payload: unknown
 ): Promise<void> {
-    const requiredVersion = schema.minKernelVersion;
+    const fieldVersion = schema.requiredKernelVersion?.(payload);
+    const requiredVersion = fieldVersion && (!schema.minKernelVersion || compareKernelVersions(fieldVersion, schema.minKernelVersion) > 0)
+        ? fieldVersion : schema.minKernelVersion;
     if (!requiredVersion) return;
 
     const responseData = await client.call<unknown>('/api/system/version', {});
@@ -248,7 +271,7 @@ async function assertSupportedKernelVersion(
 export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
     const {
         entry,
-        payload,
+        payload: originalPayload,
         client,
         engine,
         config,
@@ -261,79 +284,169 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
         bypassPermission
     } = opts;
     const { schema } = entry;
+    const prepared = schema.prepareRequest?.(originalPayload);
+    const payload = prepared ? prepared.payload : originalPayload;
     const { id } = deriveEndpointId(schema.endpoint);
     const caller: CallerContext = {
         endpoint: id,
         ...(callerTool ? { tool: callerTool } : {})
     };
-    const endpointAction = entry.meta.classification.action;
+    const endpointAction = prepared?.action ?? entry.meta.classification.action;
+    const endpointOperation = prepared?.operation ?? entry.meta.operation;
+    const sqlWrite = prepared?.sqlWrite;
 
-    maybeWarnImplicitWorkspace(entry, workspace, jsonExtra);
+    maybeWarnImplicitWorkspace(entry, workspace, jsonExtra, endpointAction, endpointOperation);
 
     let phase2NeedsApproval = false;
-    if (!bypassPermission) {
-        // Phase 1: caller-level gate
-        engine.checkEndpoint(id);
+    let phase2Reason: string | undefined;
+    let callerDecision: PolicyDecision = {
+        effect: 'allow',
+        source: 'default',
+        reason: 'bypassed'
+    };
 
-        // Phase 2: resource-level gate (payload targets)
-        ({ needsApproval: phase2NeedsApproval } = await applyPayloadGuard(schema, payload, engine, endpointAction, caller));
+    if (!bypassPermission) {
+        // Phase 1: early caller check (respects resource-scoped overrides in v2)
+        engine.checkEndpoint(id, endpointAction, endpointOperation);
+
+        // Phase 2: resource-level gate (payload targets with full operation context)
+        const p2 = await applyPayloadGuard(
+            schema,
+            payload,
+            engine,
+            endpointAction,
+            caller,
+            endpointOperation
+        );
+        phase2NeedsApproval = p2.needsApproval;
+        phase2Reason = p2.decisionReason;
+
+        // Caller/operation decision (only when no payloadTargets covered the target,
+        // or when a caller/builtin-default rule such as sqlWrite/transferBlockRef applies).
+        const fullDecision = engine.evaluateDecision
+            ? engine.evaluateDecision({
+                  ...caller,
+                  action: endpointAction,
+                  operation: endpointOperation,
+                  ...(sqlWrite !== undefined ? { sqlWrite } : {})
+              })
+            : {
+                  effect: (engine.evaluate({ ...caller, action: endpointAction }) === 'approval'
+                      ? 'confirm'
+                      : engine.evaluate({ ...caller, action: endpointAction })) as PolicyDecision['effect'],
+                  source: 'default' as const,
+                  reason: 'legacy evaluate'
+              };
+        callerDecision = fullDecision;
+
+        // If the endpoint has no payload targets, or builtin-default / explicit sqlWrite denies it, enforce now.
+        if (
+            fullDecision.effect === 'deny' &&
+            (!schema.guard?.payloadTargets?.length || fullDecision.source === 'builtin-default')
+        ) {
+            throw new ContentDeniedError(
+                `Endpoint "${id}" denied: ${fullDecision.reason}`,
+                {
+                    source: fullDecision.source,
+                    ...(fullDecision.ruleId ? { ruleId: fullDecision.ruleId } : {})
+                }
+            );
+        }
     }
 
     if (debug) debugPreview(schema, payload, jsonExtra);
 
-    // Approval gate: explicit permission sources only.
-    const ruleEffect = bypassPermission ? 'allow' : engine.evaluate({ ...caller, action: endpointAction });
-    const wouldRequestApproval =
-        ruleEffect === 'approval' ||
-        phase2NeedsApproval;
+    // Combine approval signal cleanly:
+    // - When write payloadTargets exist, resource-aware Phase 2 decides baseActions/resource effects,
+    //   and builtin-default / caller-only overrides still apply via callerDecision.
+    // - When there are no write targets (e.g. template.render has only read targets, or no targets),
+    //   the endpoint's own operation decision (including baseActions.add: confirm) applies.
+    const hasWriteTarget = Boolean(
+        schema.guard?.payloadTargets?.some((t) => t.access === 'write')
+    );
+    const wouldRequestApproval = bypassPermission
+        ? false
+        : hasWriteTarget
+          ? phase2NeedsApproval ||
+            (callerDecision.effect === 'confirm' &&
+                (callerDecision.source === 'builtin-default' ||
+                    callerDecision.source === 'overrides'))
+          : callerDecision.effect === 'confirm' || phase2NeedsApproval;
 
-    if (dryRun && (isWriteLike(entry) || schema.transport)) {
+    const decisionSource = phase2NeedsApproval
+        ? undefined
+        : callerDecision.source;
+    const decisionRuleId = phase2NeedsApproval
+        ? undefined
+        : callerDecision.ruleId;
+
+    if (dryRun && (endpointAction !== 'read' || schema.transport)) {
         return {
             dryRun: true,
             endpoint: schema.endpoint,
             payload,
-            wouldRequestApproval
+            wouldRequestApproval,
+            ...(decisionSource ? { decisionSource } : {}),
+            ...(decisionRuleId ? { decisionRuleId } : {})
         };
     }
 
-    await assertSupportedKernelVersion(schema, client);
+    await assertSupportedKernelVersion(schema, client, payload);
 
-    // Resolve effective behavior: Project > Workspace > Defaults > Built-in
-    const behavior = resolveEffectiveBehavior(
-        config.defaults?.behavior,
-        workspace?.behavior,
-        workspace?.effectiveBehavior
-    );
-    const allowYes = behavior.allowYes;
+    // Resolve effective v2 approval settings
+    const effectivePolicy = workspace
+        ? resolveWorkspacePolicy(config, workspace)
+        : undefined;
+    const approvalCfg = effectivePolicy?.approval ?? {
+        mode: 'broker' as const,
+        allowBypass: true,
+        timeout: 60,
+        autoOpen: true,
+        openDebounceMs: 1000
+    };
+    const allowYes = approvalCfg.allowBypass;
     const effectiveYes = Boolean(yes && allowYes);
 
-    if (wouldRequestApproval && !effectiveYes) {
-        // Notify when --yes was passed but ignored
+    if (wouldRequestApproval && approvalCfg.mode !== 'off' && !effectiveYes) {
         if (yes && !allowYes) {
             const source =
-                workspace?.effectiveBehavior?.allowYes !== undefined
-                    ? 'project'
-                    : workspace?.behavior?.allowYes !== undefined
+                workspace?.effectivePatch?.approval?.allowBypass !== undefined
+                    ? 'project.patch'
+                    : workspace?.approval?.allowBypass !== undefined
                       ? 'workspace'
-                      : config?.defaults?.behavior?.allowYes !== undefined
+                      : config.defaults?.approval?.allowBypass !== undefined
                         ? 'defaults'
                         : 'built-in';
             emitNotice(jsonExtra, {
                 notice: 'YES_BYPASSED',
-                reason: 'behavior.allowYes is false, --yes ignored',
+                reason: 'approval.allowBypass is false, --yes ignored',
                 source
             });
         }
+        const triggerReason =
+            phase2Reason ??
+            callerDecision.reason ??
+            'matched confirmation policy';
+
+        if (approvalCfg.mode === 'exit') {
+            throw new CliError(
+                ExitCode.PERMISSION,
+                'CONFIRMATION_REQUIRED',
+                `Confirmation required for "${id}": ${triggerReason}`,
+                'Re-run with --yes after human confirmation (or set approval.mode: broker).',
+                {
+                    endpoint: id,
+                    ...(callerTool ? { tool: callerTool } : {}),
+                    ...(decisionSource ? { source: decisionSource } : {}),
+                    ...(decisionRuleId ? { ruleId: decisionRuleId } : {}),
+                    reason: triggerReason
+                }
+            );
+        }
+
         if (!workspace) {
             throw new ApprovalUnavailableError(id);
         }
-        const timeoutSec = behavior.approval.timeout;
-        const autoOpen = behavior.approval.autoOpen;
-        const openDebounceMs = behavior.approval.openDebounceMs;
-
-        const triggerReasons: string[] = [];
-        if (ruleEffect === 'approval') triggerReasons.push('matched approval rule');
-        if (phase2NeedsApproval) triggerReasons.push('resource-level approval rule');
 
         await requestAndWait(
             buildPreparedApprovalRequest({
@@ -341,45 +454,63 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
                 entry,
                 payload,
                 ...(callerTool ? { callerTool } : {}),
-                timeoutSec,
-                triggerReason: triggerReasons.join('; ') || undefined
+                timeoutSec: approvalCfg.timeout,
+                triggerReason
             }),
-            { autoOpen, openDebounceMs, jsonExtra }
+            {
+                autoOpen: approvalCfg.autoOpen,
+                openDebounceMs: approvalCfg.openDebounceMs,
+                jsonExtra
+            }
         );
     }
 
     let response: unknown;
-    if (schema.transport) {
-        // Custom transport declared by the endpoint (e.g. raw-byte download):
-        // replaces the default JSON-envelope call step; everything else in the
-        // pipeline (permission, approval, dry-run, filters) stays shared.
-        response = await schema.transport({
-            endpoint: entry,
-            client,
-            payload,
-            effectiveYes,
-            jsonExtra
-        });
-    } else if (schema.multipart) {
-        const files = (schema.multipart.fileFields || []).flatMap((field) => {
-            const val = (payload as Record<string, unknown>)[field];
-            const paths = Array.isArray(val) ? val : [val];
-            return (paths as string[]).map((p) => ({ field, path: p }));
-        });
-        const fields: Record<string, string> = {};
-        for (const [k, v] of Object.entries(
-            payload as Record<string, unknown>
-        )) {
-            if (
-                !schema.multipart.fileFields.includes(k) &&
-                typeof v === 'string'
-            ) {
-                fields[k] = v;
+    try {
+        if (schema.transport) {
+            // Custom transport declared by the endpoint (e.g. raw-byte download):
+            // replaces the default JSON-envelope call step; everything else in the
+            // pipeline (permission, approval, dry-run, filters) stays shared.
+            response = await schema.transport({
+                endpoint: entry,
+                client,
+                payload,
+                effectiveYes,
+                jsonExtra
+            });
+        } else if (schema.multipart) {
+            const files = schema.multipart.fileFields.flatMap((field) => {
+                const val = (payload as Record<string, string | string[] | undefined>)[field];
+                if (val === undefined) return [];
+                const paths = Array.isArray(val) ? val : [val];
+                return paths.map((path) => ({ field, path }));
+            });
+            const fields: Record<string, string> = {};
+            for (const [k, v] of Object.entries(
+                payload as Record<string, unknown>
+            )) {
+                if (
+                    !schema.multipart.fileFields.includes(k) &&
+                    (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+                ) {
+                    fields[k] = String(v);
+                }
             }
+            response = await client.upload(schema.endpoint, files, fields);
+        } else {
+            response = await client.call(schema.endpoint, payload, {
+                onQueryLimit: (info) => {
+                    if (jsonExtra) emitNotice(jsonExtra, { notice: 'SQL_LIMIT', endpoint: id, ...(callerTool ? { tool: callerTool } : {}), ...info });
+                    if (info.truncated) emitWarning(jsonExtra, { warning: 'SQL_TRUNCATED', endpoint: id, limit: info.limit, hint: 'Use an explicit LIMIT or narrow the query before treating these rows as complete.' });
+                }
+            });
         }
-        response = await client.upload(schema.endpoint, files, fields);
-    } else {
-        response = await client.call(schema.endpoint, payload);
+    } catch (error) {
+        if (error instanceof KernelError && schema.filterError) {
+            const data = await schema.filterError(error.kernelData, engine, { caller, emitWarning: warning => emitWarning(jsonExtra, warning) });
+            throw new CliError(error.code, error.errorType, error.message, error.hint, { kernelCode: error.kernelCode, kernelMessage: error.kernelMessage, ...(data !== undefined ? { data } : {}) });
+        }
+        throw error;
     }
 
     if (bypassPermission) return response;

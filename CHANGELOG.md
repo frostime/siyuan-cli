@@ -7,6 +7,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-22
+
+### Added
+
+- `api system.getWorkspaceInfo` and `api block.getDocBlocksOrders` endpoints for runtime workspace metadata and kernel document-tree block ordering.
+- `api filetree.createDailyNote` `--date` (SiYuan >=3.8.7) and ambiguity `--selection` (>=3.8.10) options, with pre-write kernel version gating.
+- `api block.getBlockKramdown` `--mode md|textmark` option, matching the batch endpoint.
+- `api filetree.listDocsByPath` `--showHidden` and `--ignoreMaxListHint` options.
+- `api query.sql` JSON notices for kernel `limit`/`truncated` metadata, with `SQL_TRUNCATED` warnings when results are capped.
+- Filtered structured error details on document endpoints (`reason`, `cleanIDs`, `unsupportedIDs`, `ambiguity`), read-filtered before display without masking kernel errors.
+- Compatibility warnings when connected to SiYuan kernels older than `3.8.0`.
+- `cli.guideline` schema field for custom endpoints and tools to surface workflow advice in `--help`.
+- Config Schema v2 (`schemaVersion: 2`) with symmetric `baseActions < builtin-default < readonly < deny < overrides` precedence across global `defaults`, `workspaces.<name>`, and project `.siyuan-cli.yaml` (`patch`).
+- `siyuan-cli config migrate` (`--global`, `--project`, `--file`, `--dry-run`) to upgrade v1 configs with `.v1.bak` backups, folding reports, and post-write validation.
+- `siyuan-cli config explain` to inspect effective policy, `builtin-default` entries and override status, decision sources, and project `[relaxed]` overrides.
+- Shipped `config.schema.json` for editor validation and autocomplete.
+- Optional sibling `auth.json` (`{ "<workspace>": "<token>" }`) next to `config.yaml`; `workspace add --token` stores literal tokens there so `config.yaml` stays credential-free.
+- Unified `token` reference syntax (`@env:VAR`, `@file:PATH`, `@cmd:CMD`, `@@` escape) in global `config.yaml`.
+- `workspacePath` / `readonly.paths` / `deny.paths` glob matching for workspace-relative paths on `file.*` endpoints, with automatic notebook extraction under `data/<notebookId>/...`.
+- `approval.mode` (`broker`, `exit`, `off`), returning `CONFIRMATION_REQUIRED` in `exit` mode without spawning the broker.
+- Bundled `recipes/configure-policy.md` guiding agents to configure, migrate, and verify v2 policies without reading or printing credentials.
+
+### Changed
+
+- **Breaking:** `api query.sql` now defaults to `readonly` mode. Explicit `""` or `multiple` modes require write permissions and support `--dry-run`.
+- **Breaking:** `tool checkpoint-doc` now reports accepted kernel history requests as `kernelHistory.status: "accepted"` (previously `"created"`), keeping local recovery status independent.
+- **Breaking:** `api template.render` now requires a document `id` and write permissions even with `--preview true`.
+- **Breaking:** `api network.forwardProxy` now uses kernel method and timeout defaults, `--payload` instead of `--body`, header object arrays, and millisecond timeouts.
+- **Breaking:** Config Schema v2 replaces `permission` and `behavior` with flat `baseActions`, `readonly`, `deny`, `overrides`, `allowRawApi`, and `approval`, rejecting unknown keys and invalid enums with `CONFIG_PARSE_ERROR`. Existing `schemaVersion: 1` configs continue working via in-memory migration (emitting a one-shot `CONFIG_SCHEMA_LEGACY` notice) until upgraded with `siyuan-cli config migrate`.
+- **Breaking:** `allowRawApi` replaces `behavior.rawApi`, removing `RAW_API_ALLOW_REQUIRED` in favor of `RAW_API_DISABLED` while honoring `deny.endpoints` and `overrides`.
+- **Breaking:** `approval.allowBypass` replaces `behavior.allowYes`, and default `baseActions` sets `read`/`add`/`edit` to `allow` and `delete` to `confirm` (previously `workspace add` generated `write`/`invoke` approval rules).
+- **Breaking:** Eight sensitive/high-impact operations (`system.exit`, `system.logoutAuth`, `system.getConf`, `network.forwardProxy`, `notebook.closeNotebook`, `sqlite.flushTransaction`, `block.transferBlockRef`, and non-readonly `query.sql`) are enforced by built-in defaults regardless of `baseActions` unless explicitly overridden.
+- `readonly.docs` and `deny.docs` now match both a document and its descendants from a single document ID.
+- `IMPLICIT_WORKSPACE` warnings now trigger for non-read operations resolved from `config.current` instead of relying on severity labels.
+- Extensions may declare `operation` (`read | add | edit | delete`) and `globalRead` instead of `classification`; legacy `classification` remains optional for compatibility and display.
+- `tool brute-edit` now blocks rewrites when child blocks have `bookmark`, `name`, `alias`, `memo`, or `style` attributes and lists all blocking reasons in compact output.
+- `tool update-block` now preserves built-in block attributes (`bookmark`, `name`, `alias`, `memo`, `style`) alongside `custom-*` attributes.
+- API and tool `--help` now places the summary, description, and workflow guidelines ahead of `USAGE` and parameters.
+- Workspace verification now reports structured failure reasons (`connection`, `timeout`, `authentication`, `access-denied`, `http-error`, `kernel-error`, `invalid-response`, `workspace-mismatch`) in single-workspace checks and `workspace verify --all`.
+- Bundled agent skill streamlined around task routing and safety rules, delegating parameter syntax to `--help`.
+
+### Removed
+
+- **Breaking:** `tool brute-edit --maxSize` and its 50 KiB document cap; byte lengths remain informational.
+- **Breaking:** `siyuan-guide/siyuan-block.md` and `siyuan-guide/sql-query-guide.md` from `skill read`; use `siyuan-guide/data-model.md` and `siyuan-guide/markdown.md` instead.
+
+### Fixed
+
+- Write tools ignored `--dry-run` and executed real writes instead of returning a preview.
+- `api filetree.moveDocsByID` rejected notebook IDs in `--toID` with `BLOCK_NOT_FOUND`.
+- `api filetree.duplicateDoc` failed with `BLOCK_NOT_FOUND` on newly created documents before SQL indexing caught up.
+- `tool get-block-info` dropped deeply nested outline headings, leaked HTML tags and zero-width editor markers in TOC text, and fell back to `rowid` ordering capped at 64 rows.
+- `tool list-doc-tree` ignored `--includeMeta true`, split document titles containing `/`, and inherited the default SQL row cap.
+- `tool get-block-content` and `tool locate-block` used SQL index order instead of document order, returned extra siblings for `--range context --limit 1`, and capped unlimited sibling reads.
+- `tool get-asset` failed on non-global assets or attempted local filesystem reads for remote workspaces.
+- `tool insert-asset` embedded audio and video files with Markdown image syntax instead of media HTML.
+- `tool list-dailynote` shifted explicit calendar dates in western time zones and accepted invalid dates.
+- Batch block lookups and `tool update-block` existence checks misreported IDs past the default SQL row cap as missing.
+- `api block.moveBlock` rejected moves specified by `previousID` alone, and `api block.insertBlock` allowed missing `data`.
+- `api attr.setBlockAttrs` and `api attr.batchSetBlockAttrs` forwarded non-string/non-null attribute values to the kernel.
+- `api file.putFile` failed to upload positional/`file` inputs and required a file for `--isDir true`.
+- `api filetree.getPathByID` printed `[object Object]` in compact output instead of the notebook and storage path.
+- Workspace verification misclassified POSIX path casing, plain kernel version strings, and unreachable ports.
+- Approval evaluation missed resource-scoped allow rules, and tool entry checks discarded pending confirmation requirements (`insert-asset` silently skipped approval on internal bypasses).
+- `tool update-block` restored block attributes via raw calls instead of controlled `attr.*` endpoints.
+- `workspace-path` targets ignored `readonly` and `deny` rules for `file.*` endpoints.
+- Invalid `permission.default`, `effect`, or `action` values and misspelled workspace keys (such as `url`) failed open or were silently dropped.
+
 ## [0.17.1] - 2026-11-08
 
 ### Fixed
@@ -137,7 +205,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial feature set: workspace management, Kernel API proxying, workflow tools, and Agent SKILL installation.
 
-[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/frostime/siyuan-cli/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/frostime/siyuan-cli/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/frostime/siyuan-cli/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/frostime/siyuan-cli/compare/v0.15.4...v0.16.0

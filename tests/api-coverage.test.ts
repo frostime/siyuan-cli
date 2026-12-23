@@ -151,7 +151,7 @@ test('phase 6 holdouts are fully migrated with explicit array targets', () => {
     ]);
     assert.deepEqual(filetreeMoveDocsByID.guard?.payloadTargets, [
         { path: 'fromIDs[*]', kind: 'id', access: 'write' },
-        { path: 'toID', kind: 'id', access: 'write' }
+        { path: 'toID', kind: 'id-or-notebook', access: 'write' }
     ]);
     assert.deepEqual(filetreeGetIDsByHPath.guard?.payloadTargets, [
         { path: 'notebook', kind: 'notebook', access: 'read' }

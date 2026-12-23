@@ -1,7 +1,7 @@
 ---
 name: EndpointSchema
 description: Authored contract for siyuan-cli endpoint definitions, including identity derivation, classification metadata, permission guard coupling, CLI behavior, output semantics, and extension cache boundaries
-updated: 2026-08-09
+updated: 2026-12-22
 scope:
   - /src/shared/schema.ts
   - /src/shared/kernel-version.ts
@@ -81,7 +81,18 @@ Rules:
 
 Code refs: `/src/shared/schema.ts#deriveEndpointId`, `/src/api/registry.ts#register`, `/src/api/registry.ts#registerExtension`.
 
-### 2. `classification` is authored endpoint metadata
+### 2. `operation` and `globalRead` (Config Schema v2)
+
+In Config Schema v2, policy decisions rely only on two explicit endpoint facts:
+
+- `operation?: 'read' | 'add' | 'edit' | 'delete'` — explicit content/data operation kind used by `baseActions`, `readonly`, and `overrides[].when.operation`. Non-content special endpoints governed by `src/shared/default-rules.ts` (`system.exit`, `system.logoutAuth`, `network.forwardProxy`, `sqlite.flushTransaction`, `notebook.closeNotebook`) omit `operation`.
+- `globalRead?: boolean` — explicit marker (equivalent to `cardinality: 'global'` on reads) requiring `guard.response` or `guard.filterResponse`.
+
+Legacy `classification` (`action`, `domain`, `concerns`, `cardinality`, `severity`) is now **optional** metadata kept for display, extension compatibility, and `api list --tag` filtering. It does not drive permission or approval decisions. When an extension omits `operation`, the registry falls back to `classification.action` (`read` → `read`; `write` → `edit`; `invoke` → omitted).
+
+`IMPLICIT_WORKSPACE` now checks `source === 'global-current' && operation !== 'read'` rather than `severity`.
+
+### 2b. `classification` (optional legacy/display metadata)
 
 `classification` describes endpoint facts. It does not decide approval policy.
 
@@ -190,6 +201,12 @@ New built-in endpoint schemas SHOULD author the normalized shape directly. Legac
 
 Code refs: `/src/api/registry.ts#normalizeLegacyClassification`, `/src/extension/cache.ts#readSchemaCache`.
 
+### 2b. Request-dependent actions
+
+An endpoint whose payload selects a materially different operation may declare `prepareRequest(payload)`, returning the effective `payload` and permission `action`. `executeEndpoint` runs it once before caller/resource checks, approval, debug, dry-run and transport. It is synchronous endpoint-owned logic, not an SQL parser or a place to perform I/O. Static `classification` continues to describe the default mode for list/help output; source execution supplies the actual action.
+
+`query.sql` uses this to set an omitted `mode` to `readonly` for internal tool calls as well as the CLI. Explicit native empty-string and `multiple` modes execute under `write` permission and write dry-run handling; response filtering still evaluates returned content as reads. A write-capable request without declared resource targets cannot rely on a path-qualified allow to authorize a global database operation under default deny.
+
 ### 3. Global read endpoints require a response guard
 
 If an endpoint is:
@@ -264,7 +281,7 @@ Runtime effect:
 - `executeEndpoint()` resolves each declared target and checks permission before the kernel call.
 - Each target uses its own `access` (`read`/`write`) when calling `checkContentRef`.
 - Endpoint `action: invoke` remains `invoke` for caller-level rule matching; resource access remains `read|write`.
-- `kind: workspace-path` currently checks caller/action only; path-conditional matching is reserved for a later phase.
+- `kind: workspace-path` matches normalized workspace-relative paths (`/` separators) against `readonly.paths`, `deny.paths`, and `overrides[].when.workspacePath`. When the path falls under `data/<notebookId>/...`, the engine also extracts `notebook` so notebook-level `readonly`/`deny` rules apply.
 - `skipEmpty` is explicit per target; it is not a global permission shortcut.
 
 Code refs: `/src/api/registry.ts#validateSchema`, `/src/api/guard.ts#applyPayloadGuard`, `/src/shared/permission.ts#checkContentRef`.
@@ -339,6 +356,10 @@ cli: { skipFields: ['file'] }
 
 Code refs: `/src/shared/argv.ts#parsePayload`, `/src/api/command.ts#buildEndpointSubCommand`.
 
+#### 6.4 `cli.guideline`
+
+Endpoint and tool help opens with `summary` and an optional `description` paragraph, without a heading. An optional `GUIDELINE` section follows before `USAGE`. Use `description` for results, limits or side effects that affect command choice. Use `cli.guideline` for alternatives, next steps or resource links, and `cli.examples` for invocations of this command. Omit text that adds nothing beyond the summary and parameters. Help preserves explicit line breaks; leave prose unwrapped. The extension cache preserves `guideline` with the rest of `cli`.
+
 ### 7. `minKernelVersion` is an executable compatibility gate
 
 When present, `minKernelVersion` MUST use a `major.minor.patch` version string.
@@ -352,6 +373,8 @@ The minimum appears in endpoint help, grouped API help, API list output, and
 extension schema caches. Callers receive `UNSUPPORTED_KERNEL_VERSION` with the
 current and required versions in `details`; malformed kernel version responses
 use `KERNEL_VERSION_UNRECOGNIZED`.
+
+For options introduced after the endpoint itself, source schemas can declare `requiredKernelVersion(payload)`. The runtime checks the higher of that result and `minKernelVersion`, only when the field is used. `createDailyNote` gates `date` at 3.8.7 and `selection` at 3.8.10; omission retains the old behavior without a new version request. Field minima are explained in parameter help. This function is source-only, not cache metadata.
 
 Code refs: `/src/shared/kernel-version.ts`, `/src/api/registry.ts#validateSchema`,
 `/src/api/guard.ts#executeEndpoint`.
@@ -367,8 +390,8 @@ multipart: { fileFields: ['file[]'] }
 request execution switches from JSON POST to multipart upload.
 
 Effects:
-- listed `fileFields` are treated as upload file paths,
-- other string fields become form fields,
+- provided values for listed `fileFields` are treated as upload file paths; absent fields do not produce file parts,
+- other string, number, and boolean values become text form fields,
 - API command collision logic treats multipart endpoints specially.
 
 This is a transport-mode switch, not a display hint.
@@ -390,6 +413,12 @@ Rules:
 
 Code refs: `/src/api/command.ts#callEndpoint`, `/src/shared/output.ts#preparePrintedOutput`, `/src/shared/output.ts#applyFormatStrategy`.
 
+### 9a. Kernel response metadata and errors
+
+`SiyuanClient.call` continues to return only `data`. Its optional `onQueryLimit` observer reports the SQL envelope fields `limit` and `truncated` when the kernel provides both. The guarded boundary records these in JSON `extra.notices` as `SQL_LIMIT` and emits `SQL_TRUNCATED` for incomplete results; older kernels without them get no invented completeness flag. Tools still need explicit query limits or a native API for complete datasets.
+
+Kernel failures retain numeric `kernelCode` and `kernelMessage` in `details`. Raw failure data does not enter printed errors by default. An endpoint may declare source-only `filterError(data, engine, context)` to whitelist known fields and permission-filter candidates, returning the safe `details.data`; it must not expose all arbitrary response data. Document addressing failures share `src/api/document-errors.ts`.
+
 ### 10. Cache serialization is intentionally lossy
 
 Extension schema cache files store only serializable metadata.
@@ -409,6 +438,9 @@ Cache-safe fields include:
 Non-cacheable behavior stays in source modules:
 - `format`
 - `guard.filterResponse`
+- `prepareRequest`
+- `requiredKernelVersion`
+- `filterError`
 
 Consequence:
 - discovery/help/list can operate from cache,

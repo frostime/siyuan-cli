@@ -3,8 +3,7 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema<string[] | null> = {
     endpoint: '/api/asset/getDocImageAssets',
     summary: 'List image assets referenced by a document',
-    description:
-        'Returns the destination of every image node in the document — narrower than `asset.getDocAssets`, but it also keeps remote image URLs. Results keep document order and are not de-duplicated. Returns `null` when the document has no images.',
+    description: 'Returns image destinations in document order, including duplicates and remote URLs. Returns null if there are no images.',
     payload: {
         type: 'object',
         required: ['id'],
@@ -16,7 +15,8 @@ export const schema: EndpointSchema<string[] | null> = {
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
             }
         }
-    },
+    },    operation: 'read',
+
     classification: {
         action: 'read',
         domain: 'storage',
