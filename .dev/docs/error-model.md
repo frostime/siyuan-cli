@@ -1,7 +1,7 @@
 ---
 name: error-model
 description: "Process-level error contract for structured stderr output, exit categories, agent handling, and framework warnings."
-updated: 2026-12-22
+updated: 2026-12-23
 scope:
   - /src/shared/errors.ts
   - /src/shared/permission.ts
@@ -34,9 +34,13 @@ Approval and warning events may also be emitted as JSON lines on stderr during a
 
 `--print json` promises JSON on stdout or a failure; it never degrades to text.
 
-- `api <endpoint>`, `tool <id>`, and `current *` implement both modes. The mode is parsed once from the full argv at the entry point (`--` excludes positional tokens), so `--print=json` behaves the same before or after the command name; a typo'd or valueless flag fails as `PRINT_MODE_INVALID` with empty stdout.
-- Commands with one fixed JSON shape (`api list`/`describe`, `tool list`/`describe`, `workspace *`, `approval *`, `skill install`/`uninstall`) accept `--print` and ignore it.
-- Commands whose output is text (`skill list`/`read`/`targets`, `extension *`, `--help`) reject `--print` with `PRINT_MODE_UNSUPPORTED`, because they cannot honour a JSON request.
+- Registered API endpoints, workflow tools, `current *`, and `config explain`/`migrate` implement both modes. The CLI reads `--print json` and `--print=json` before or after the command name; tokens after `--` stay positional. An unknown mode or missing value fails as `PRINT_MODE_INVALID` with empty stdout.
+- Fixed-JSON commands (`api list`/`describe`/`raw`, `tool list`/`describe`, `workspace *`, public `approval` commands, and `skill install`/`uninstall`) accept `--print` without changing their output shapes.
+- `skill list`/`read`/`targets`, `extension *`, and `--help` reject `--print` with `PRINT_MODE_UNSUPPORTED`.
+
+## Command option errors
+
+The CLI checks options against the selected command's argument definitions before it runs the command. An invalid option fails with empty stdout and an actionable stderr error; it must not silently default to a different workspace or skip a requested operation mode. `src/cli.ts` owns command selection, and `src/shared/cli-options.ts` owns option validation. Workspace resolution and payload validation remain separate.
 
 ## Exit mechanics
 
@@ -63,6 +67,7 @@ The complete set of codes is owned by their source call sites; this document rec
 
 | Family | Representative codes | Recovery meaning |
 |---|---|---|
+| Command options | `OPTION_MISPLACED`, `UNKNOWN_OPTION`, `OPTION_VALUE_REQUIRED`, `OPTION_VALUE_INVALID` | Fix placement, spelling, command choice, or the value before retrying. |
 | Input and transport | `INVALID_JSON`, `PAYLOAD_INVALID`, `STDIN_CONFLICT`, `STDIN_IS_TTY`, `ENV_NOT_SET`, `FILE_READ_ERROR`, `PRINT_MODE_INVALID`, `PRINT_MODE_UNSUPPORTED` | Fix invocation input before retrying. |
 | Workspace/config | `NO_WORKSPACE`, `WORKSPACE_NOT_FOUND`, `WORKSPACE_MISSING_CONNECTION`, `CONF_JSON_UNREADABLE`, `PORT_NOT_FOUND`, `WORKSPACE_VERIFY_FAILED`, `PROJECT_CONFIG_*`, `TOKEN_MODE_CONFLICT`, `VERIFY_MODE_CONFLICT`, `CURRENT_SELECTION_CONFLICT` | Correct local configuration or make the target explicit. |
 | Process binding | `PROCESS_TREE_UNSUPPORTED`, `PROCESS_TREE_UNAVAILABLE`, `PROCESS_BINDING_NONCE_INVALID`, `PROCESS_BINDING_PENDING_*`, `PROCESS_BINDING_SAME_CALL`, `PROCESS_BINDING_NO_COMMON_ANCESTOR`, `PROCESS_BINDING_OBSERVATION_*`, `PROCESS_BINDING_STATE_UNAVAILABLE`, `PROCESS_BINDING_PERSISTENCE_FAILED` | Follow the structured retry/cancel details when pending state survives. Use a project file or explicit `--workspace` when implicit caller scope cannot be established; do not treat unknown state as absent. |

@@ -71,7 +71,8 @@ const addCommand = defineCommand({
         token: {
             type: 'string',
             description: 'Authentication token (optional)',
-            alias: 't'
+            alias: 't',
+            allowEmpty: true
         },
         'token-env': {
             type: 'string',

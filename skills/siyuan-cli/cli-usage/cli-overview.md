@@ -26,17 +26,19 @@ siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true
 
 ## Output modes
 
+Use `--print json` to automate calls to registered API endpoints and workflow tools, or `--print compact` for readable text. The discovery commands `api list`, `api describe`, `tool list`, and `tool describe`, along with `api raw`, already return JSON. They keep their own response shapes and do not wrap the result in `{ ok, data, extra }`, even with `--print json`.
+
 | Commands | stdout | `--print` |
 |----------|--------|-----------|
-| `api <endpoint>`, `tool <id>`, `current *` | compact text by default | `compact` or `json`; `json` prints `{ ok, data, extra }` |
-| `api list`/`describe`, `api raw`, `tool list`/`describe`, `workspace *`, `approval *`, `skill install`/`uninstall` | fixed shape (mostly JSON) | accepted and ignored |
+| `api <endpoint>`, `tool <id>`, `current *`, `config explain`, `config migrate` | compact text by default | `compact` or `json`; `json` prints `{ ok, data, extra }` |
+| `api list`/`describe`, `api raw`, `tool list`/`describe`, `workspace *`, public `approval` commands, `skill install`/`uninstall` | fixed JSON | accepted; does not change stdout |
 | `skill list`/`read`/`targets`, `extension init`/`list`/`cache`, any `--help` | fixed output (`extension init` prints JSON) | rejected with `PRINT_MODE_UNSUPPORTED` |
 
-`--print json` is a promise: stdout is JSON or the command fails with empty stdout. Unknown or valueless `--print` fails with `PRINT_MODE_INVALID`; it never falls back to text. `--print` is invocation-scoped: `--print=json` works before or after the command name, tokens after `--` are positional input, and the last occurrence wins.
+`--print json` is a promise: stdout is JSON or the command fails with empty stdout. Unknown or valueless `--print` fails with `PRINT_MODE_INVALID`; it never falls back to text. `--print` is invocation-scoped: `--print json` and `--print=json` work before or after the command name. The last occurrence wins. Put `--` after the complete command name and its options to pass literal positional values.
 
-## Global flags
+## Endpoint and tool options
 
-Registered `api <endpoint>` and `tool <id>` accept:
+Place command options after the full command name, as in `siyuan-cli api notebook.lsNotebooks --workspace local`. Registered `api <endpoint>` and `tool <id>` accept:
 
 | Flag | Short | Meaning |
 |------|-------|---------|
@@ -49,7 +51,6 @@ Registered `api <endpoint>` and `tool <id>` accept:
 | `--debug` | | Emit endpoint, payload, and curl-equivalent preview |
 | `--json` | `-j` | Whole payload/input as inline JSON |
 | `--file` | `-f` | Whole payload/input from JSON file; `-` reads stdin |
-| `--print` | | Output mode: `compact` or `json` |
 
 `api raw` accepts `--workspace`, `--baseUrl`, `--token`, `--config`, `-j`, and `-f`, but has no approval, dry-run, debug, or formatting controls.
 
@@ -110,6 +111,7 @@ On failure, stdout stays empty. Look for the JSON error on stderr alongside any 
 
 | `error` | Exit | Action |
 |---------|------|--------|
+| `OPTION_MISPLACED`, `UNKNOWN_OPTION`, `OPTION_VALUE_REQUIRED`, `OPTION_VALUE_INVALID` | 1 | Fix the option before retrying: move it after the specific command, use that command's supported options, or supply a valid value |
 | `INVALID_JSON`, `PAYLOAD_INVALID`, `FILE_READ_ERROR`, `STDIN_CONFLICT`, `STDIN_IS_TTY`, `ENV_NOT_SET` | 1 | Fix invocation input before retrying |
 | `PRINT_MODE_INVALID`, `PRINT_MODE_UNSUPPORTED` | 1 | Use a supported mode, or drop `--print` |
 | `APPROVAL_*` | 1 | See `permission.md` §Approval failures |
