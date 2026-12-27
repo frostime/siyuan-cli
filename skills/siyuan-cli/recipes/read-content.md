@@ -30,7 +30,7 @@ siyuan-cli tool get-block-content <id> --range children --limit=-1 --bodyOnly tr
 - `truncated: true` = bounded result; follow its `next:` hint or raise `--limit` only if needed. `limit: unlimited` = intentional full read. `CONTENT_FILTERED` = partial view under permission rules: report partiality, never infer absence.
 - `--- BEGIN BLOCK CONTENT ---` = raw Markdown; `--- BEGIN ANNOTATED BLOCK CONTENT ---` = annotated for targeting only.
 - Exact source markup, refs, or attrs: `api block.getBlockKramdown --id <id>` or batch `api block.getBlockKramdowns --ids '["<id1>","<id2>"]'`. Pass `--mode textmark` to retain tabs syntax, inline span IALs, and rich-table cell metadata (note: mindmaps still render as lists in textmark mode).
-- Native DOM structure (required before editing mindmaps, tabs, or rich tables via DOM): `api block.getBlockDOM --id <id>`.
+- Native DOM inspection (read-only structure inspection): `api block.getBlockDOM --id <id>`.
 
 # Reference navigation
 

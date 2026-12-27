@@ -3,9 +3,11 @@ import { CliError, ExitCode } from '@/shared/errors.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
 import {
     PRESERVED_BLOCK_NAMED_ATTRS,
+    PHYSICAL_CONTAINER_BLOCK_TYPES,
+    SAFE_UPDATE_LEAF_BLOCK_TYPES,
     TABLE_UNSAFE_ATTRS,
     TABS_UNSAFE_ATTRS,
-    UNSAFE_UPDATE_BLOCK_TYPES,
+    normalizeBlockType,
     parseIalAttrKeys
 } from '@/shared/block-safety.js';
 
@@ -23,9 +25,9 @@ interface ExistingBlockRow {
 
 export const tool: ToolSchema = {
     id: 'update-block',
-    summary: 'Update block content (preserves attributes and locks block types by default)',
+    summary: 'Update safe leaf block content (preserves attributes and locks block types by default)',
     description:
-        'Restores custom-* and built-in block attributes (bookmark, name, alias, memo, style, fold, heading-fold) after updating Markdown. Sends lockType=true by default (SiYuan >= 3.8.0; empty paragraphs remain exempt). Rejects document roots, native/opaque structures (tabs, mindmap, av, custom, html, query_embed, media/embed blocks), and rich or layout-attributed tables. If restoration fails, the content may already have changed.',
+        'Updates ordinary Markdown leaf blocks (p, h, c, m, tb) and restores custom-* and built-in block attributes (bookmark, name, alias, memo, style, fold, heading-fold). Sends lockType=true per item by default (SiYuan >= 3.8.0; empty paragraphs remain exempt; pass per-item "lockType": false to intentionally change block type). Rejects document roots, container blocks that may hold protected descendants, tables, and native/opaque blocks. If attribute restoration fails, the content may already have changed.',
     tags: ['write'],
     operation: 'edit',
 
@@ -38,19 +40,13 @@ export const tool: ToolSchema = {
             blocks: {
                 type: 'string',
                 description:
-                    'JSON array of {id, data, lockType?} objects (block ID, new Markdown, and optional per-item lockType override). Use --dry-run to preview target IDs and preserved attributes.'
-            },
-            allowTypeChange: {
-                type: 'boolean',
-                description:
-                    'Allow Markdown updates to change block types by setting lockType=false when an item omits lockType. Default: false.',
-                default: false
+                    'JSON array of {id, data, lockType?} objects (leaf block ID, new Markdown, and optional per-item lockType; defaults to true). Use --dry-run to preview target IDs and preserved attributes.'
             }
         }
     },
     cli: {
         guideline: `Check each target with tool get-block-info and a bounded tool get-block-content --showId true.
-For tabs, mindmaps, rich tables, or other unsupported structures, inspect with api block.getBlockDOM (or api block.getBlockKramdown --mode textmark) and update via api block.updateBlock --dataType dom --lockType true, or edit in SiYuan.
+Target individual leaf blocks rather than containers. Unsupported structures (tables, tabs, mindmaps, databases, custom/HTML/embed blocks) should be edited directly in SiYuan.
 For broad rewrites on clean plain-block documents, first read: siyuan-cli skill read recipes/edit-content.md`,
         allowSource: { blocks: ['literal', 'file', 'stdin'] },
         examples: [
@@ -66,11 +62,9 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
         ]
     },
     run: async (ctx, input) => {
-        const { blocks: blocksJson, allowTypeChange } = input as {
+        const { blocks: blocksJson } = input as {
             blocks: string;
-            allowTypeChange?: boolean;
         };
-        const defaultLockType = !(allowTypeChange ?? false);
 
         // 1. Parse and validate input
         let parsed: unknown;
@@ -132,25 +126,29 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
             throw new Error(`Block(s) not found: ${missingIds.join(', ')}`);
         }
 
-        // 2b. Reject document roots and unsafe native/opaque block types before reading/writing
+        // 2b. Reject document roots, containers, tables, and unsafe native/opaque block types before reading/writing
         for (const id of ids) {
             const row = existingById.get(id)!;
-            const blockType = row.type ?? '';
+            const blockType = normalizeBlockType(row.type);
             if (blockType === 'd') {
                 throw new CliError(
                     ExitCode.GENERAL,
                     'UNSAFE_UPDATE_TARGET',
                     `Refusing to update document root ${id} with update-block: replacing a document block regenerates its entire child tree.`,
-                    'Target individual child block IDs instead, or check whether the document qualifies for `siyuan-cli tool brute-edit <doc-id> --check true`.',
+                    'Target individual leaf child block IDs instead, or check whether the document qualifies for `siyuan-cli tool brute-edit <doc-id> --check true`.',
                     { id, type: blockType }
                 );
             }
-            if (blockType && UNSAFE_UPDATE_BLOCK_TYPES.has(blockType)) {
+            if (blockType && !SAFE_UPDATE_LEAF_BLOCK_TYPES.has(blockType)) {
+                const isContainer = PHYSICAL_CONTAINER_BLOCK_TYPES.has(blockType);
+                const hint = isContainer
+                    ? `Inspect child leaf blocks with \`siyuan-cli tool get-block-content ${id} --range children --showId true\` and update leaf block IDs individually, or edit in SiYuan.`
+                    : `Table and native/opaque block updates are not safely supported by update-block. Edit block ${id} directly in SiYuan.`;
                 throw new CliError(
                     ExitCode.GENERAL,
                     'UNSAFE_UPDATE_TARGET',
-                    `Refusing to update block ${id} (type="${blockType}") as Markdown: update-block cannot preserve this structure safely.`,
-                    'Inspect with `siyuan-cli api block.getBlockDOM --id ' + id + '` and update with `siyuan-cli api block.updateBlock --dataType dom --lockType true`, or edit this block in SiYuan.',
+                    `Refusing to update block ${id} (type="${blockType}") as Markdown: update-block only accepts safe leaf blocks (p, h, c, m, tb).`,
+                    hint,
                     { id, type: blockType }
                 );
             }
@@ -176,7 +174,7 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
                     ExitCode.GENERAL,
                     'UNSAFE_UPDATE_TARGET',
                     `Refusing to update block ${id} as Markdown: detected tabs attribute "${tabsAttr}".`,
-                    'Inspect with `siyuan-cli api block.getBlockDOM --id ' + id + '` (or `api block.getBlockKramdown --id ' + id + ' --mode textmark`) and update with `api block.updateBlock --dataType dom --lockType true`, or edit in SiYuan.',
+                    'Target individual leaf paragraphs inside the tab, or edit this tabs block directly in SiYuan.',
                     { id, type: blockType || 'tabs', attribute: tabsAttr }
                 );
             }
@@ -191,7 +189,7 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
                     ExitCode.GENERAL,
                     'UNSAFE_UPDATE_TARGET',
                     `Refusing to update table block ${id} as Markdown: detected "${tableUnsafeAttr}", which Markdown replacement can corrupt or drop.`,
-                    'Inspect with `siyuan-cli api block.getBlockDOM --id ' + id + '` and update with `siyuan-cli api block.updateBlock --dataType dom --lockType true`, or edit this table in SiYuan.',
+                    'Edit this table directly in SiYuan.',
                     { id, type: blockType || 't', attribute: tableUnsafeAttr }
                 );
             }
@@ -218,8 +216,8 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
             });
             const withAttrs = preview.filter((p) => p.customAttrs.length > 0 || (p.namedAttrs?.length ?? 0) > 0).length;
             return {
-                content: `[dry-run] Would update ${blocks.length} block(s) (${withAttrs} with attrs to preserve, default lockType=${defaultLockType}).`,
-                details: { dryRun: true, lockType: defaultLockType, blocks: preview }
+                content: `[dry-run] Would update ${blocks.length} block(s) (${withAttrs} with attrs to preserve, lockType=true by default).`,
+                details: { dryRun: true, blocks: preview }
             };
         }
 
@@ -229,7 +227,7 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
                 id: b.id,
                 data: b.data,
                 dataType: 'markdown',
-                lockType: b.lockType ?? defaultLockType
+                lockType: b.lockType ?? true
             }))
         });
 

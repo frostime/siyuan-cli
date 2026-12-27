@@ -17,8 +17,7 @@ Flags and INPUT SOURCES: `<command> --help`.
 |---|---|---|
 | Append to known doc/block | `api block.appendBlock` | markdown by default |
 | Append to today's daily note | `api block.appendDailyNoteBlock` | `--notebook` required; today only |
-| Replace known ordinary blocks | `tool update-block` | Preserves `custom-*` and built-in attrs (`bookmark`/`name`/`alias`/`memo`/`style`/`fold`/`heading-fold`); locks block types by default (`lockType=true`, empty paragraphs exempt); rejects document roots, native/opaque structures, and rich/layout-attributed tables |
-| Update native/rich structures | `api block.getBlockDOM` + `api block.updateBlock --dataType dom --lockType true` | Required for tabs, mindmaps, rich tables, or other structures rejected by `tool update-block`; restore custom attrs if needed, or edit in SiYuan |
+| Replace known ordinary leaf blocks | `tool update-block` | Leaf blocks only (`p`, `h`, `c`, `m`, `tb`); preserves `custom-*` and built-in attrs (`bookmark`/`name`/`alias`/`memo`/`style`/`fold`/`heading-fold`); sends `lockType=true` per item by default (empty paragraphs exempt); rejects document roots, containers, tables, and native/opaque blocks |
 | Insert before/after; prepend | `api block.insertBlock` / `api block.prependBlock` | `--nextID` inserts before, `--previousID` after |
 | Clean plain-block document rewrite | `tool brute-edit` | `--check` SAFE → checkpoint once → `--dry-run` → `--yes`; plain-block whitelist only (`p`, `h`, `l`, `i`, `b`, `c`, `m`, `tb`); regenerates all child IDs |
 | Create document | `api filetree.createDocWithMd` | Notebook ID and new human path |
@@ -30,9 +29,9 @@ For multiline Markdown use `@stdin` or `@file:path` where supported. Preview an 
 
 ## Replace blocks
 
-Use `tool update-block` even if another command suggests `block.updateBlock` or `block.batchUpdateBlock`: those endpoints erase custom and built-in block attributes. The tool saves and restores `custom-*`, `bookmark`, `name`, `alias`, `memo`, `style`, `fold`, and `heading-fold`, and sends `lockType=true` by default (SiYuan >= 3.8.0; empty paragraphs remain exempt). Preview the target IDs and preserved attribute names with `--dry-run`. Pass `--allowTypeChange` (or per-item `"lockType": false`) only when you intentionally convert a block's type.
+Use `tool update-block` even if another command suggests `block.updateBlock` or `block.batchUpdateBlock`: those endpoints erase custom and built-in block attributes. The tool only updates safe leaf blocks (`p`, `h`, `c`, `m`, `tb`), saves and restores `custom-*`, `bookmark`, `name`, `alias`, `memo`, `style`, `fold`, and `heading-fold`, and sends `lockType=true` per item by default (SiYuan >= 3.8.0; empty paragraphs remain exempt). Preview the target IDs and preserved attribute names with `--dry-run`. Pass per-item `"lockType": false` only when you intentionally convert a leaf block's type.
 
-`tool update-block` refuses document root IDs (`type=d`), native/opaque blocks (`tabs`, `tab`, `mindmap`, `mindmap_item`, `av`, `custom`, `html`, `query_embed`, `audio`, `video`, `iframe`, `widget`), and tables carrying `custom-sy-table-rich`, `caption`, or `colgroup`. For those targets, inspect with `api block.getBlockDOM` (or `api block.getBlockKramdown --mode textmark` where applicable) and update with `api block.updateBlock --dataType dom --lockType true`, or edit directly in SiYuan.
+`tool update-block` refuses document root IDs (`type=d`), containers (`l`, `i`, `b`, `s`, `callout`, `tabs`, `tab`, `mindmap`, `mindmap_item`), tables (`t`), and opaque/media/embed blocks (`av`, `custom`, `html`, `query_embed`, `audio`, `video`, `iframe`, `widget`). For containers, target individual leaf child blocks instead; for unsupported structures (such as rich tables, mindmaps, databases, or custom blocks), stop and edit directly in SiYuan rather than bypassing safety checks with raw DOM overwrites.
 
 ```bash
 siyuan-cli tool update-block --blocks @stdin --yes <<'EOF'
@@ -46,7 +45,7 @@ Use only when block-level edits are fragile or inefficient (for example, whole-d
 
 `--check` enforces a strict plain-block whitelist (`p`, `h`, `l`, `i`, `b`, `c`, `m`, `tb`) and blocks documents with any non-system `blocks.ial` attributes, indexed block/span attributes (including `custom-avs` and `custom-riff-decks`), inline `spans.ial`, or inbound `refs`. Tables, tabs, mindmaps, callouts, superblocks, databases, custom blocks, HTML, and embeds are rejected. SQL-backed checks can lag briefly after recent edits and cannot detect external `siyuan://blocks/<id>` links.
 
-**UNSAFE:** use block-level edits (`tool update-block` or DOM updates). A checkpoint does not make a rewrite safe.
+**UNSAFE:** use block-level edits on safe leaf blocks (`tool update-block`), or edit unsupported structures directly in SiYuan. A checkpoint does not make a rewrite safe.
 
 **SAFE:** checkpoint once, then preview:
 

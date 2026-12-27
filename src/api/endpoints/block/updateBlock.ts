@@ -38,8 +38,7 @@ export const schema: EndpointSchema = {
     },
     cli: {
         allowSource: { data: ['literal', 'file', 'stdin'] },
-        guideline: `For ordinary Markdown edits, use siyuan-cli tool update-block to preserve block attributes and lock block types by default.
-For native or rich structures (tabs, mindmaps, rich tables), inspect with api block.getBlockDOM and pass --dataType dom --lockType true.
+        guideline: `For ordinary Markdown leaf edits, use siyuan-cli tool update-block to preserve block attributes and lock block types by default.
 For document rewrites, first read: siyuan-cli skill read recipes/edit-content.md`
     },
     guard: {

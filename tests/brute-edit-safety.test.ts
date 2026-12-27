@@ -166,3 +166,20 @@ test('block-safety IAL parser extracts non-system keys and ignores malformed or 
         ['colgroup', 'fold']
     );
 });
+
+test('brute-edit fails closed when SQL safety queries hit their truncation cap', async () => {
+    const manyBlocks = Array.from({ length: 10001 }, (_, idx) => ({
+        id: `child-${idx}`,
+        type: 'p',
+        ial: `{: id="child-${idx}" updated="20241220120000"}`
+    }));
+    const { ctx, writes } = fixture({ childBlocks: manyBlocks });
+    const audit = await tool.run(ctx, { id, check: true });
+    assert.equal((audit.details as any).safeForBruteEdit, false);
+    assert.ok((audit.details as any).blockingReasons.includes('safety-check-truncated'));
+    assert.deepEqual((audit.details as any).truncatedChecks, ['blocks']);
+
+    const applied = await tool.run(ctx, { id, overwrite: 'new body' });
+    assert.equal((applied.details as any).canApply, false);
+    assert.deepEqual(writes, []);
+});

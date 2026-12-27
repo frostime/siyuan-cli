@@ -264,7 +264,6 @@ test('update-block preserves custom-* and built-in named attrs (including fold) 
     const preview = await updateBlock.run(makeCtx(true), {
         blocks: JSON.stringify([{ id, data: '# Updated' }])
     });
-    assert.equal((preview.details as any).lockType, true);
     assert.deepEqual((preview.details as any).blocks, [{
         id,
         exists: true,
@@ -297,25 +296,16 @@ test('update-block preserves custom-* and built-in named attrs (including fold) 
         }]
     });
 
-    // allowTypeChange=true sets default lockType=false; per-item lockType still overrides
+    // Per-item lockType=false explicitly allows intentional type conversion
     await updateBlock.run(makeCtx(false), {
-        blocks: JSON.stringify([{ id, data: 'Paragraph now' }]),
-        allowTypeChange: true
+        blocks: JSON.stringify([{ id, data: 'Paragraph now', lockType: false }])
     });
     assert.deepEqual(batchPayload, {
         blocks: [{ id, data: 'Paragraph now', dataType: 'markdown', lockType: false }]
     });
-
-    await updateBlock.run(makeCtx(false), {
-        blocks: JSON.stringify([{ id, data: 'Still locked', lockType: true }]),
-        allowTypeChange: true
-    });
-    assert.deepEqual(batchPayload, {
-        blocks: [{ id, data: 'Still locked', dataType: 'markdown', lockType: true }]
-    });
 });
 
-test('update-block rejects document roots, unsafe native/opaque types, and rich/layout-attributed tables', async () => {
+test('update-block rejects document roots, containers, tables, and unsafe native/opaque types', async () => {
     const id = '20241220120000-abcdefg';
 
     const runWith = async (
@@ -340,11 +330,11 @@ test('update-block rejects document roots, unsafe native/opaque types, and rich/
         assert.deepEqual(writes, []);
     };
 
-    for (const type of ['d', 'tabs', 'tab', 'mindmap', 'mindmap_item', 'av', 'custom', 'html', 'query_embed']) {
+    for (const type of ['d', 't', 'l', 'i', 'b', 's', 'callout', 'tabs', 'tab', 'mindmap', 'mindmap_item', 'av', 'custom', 'html', 'query_embed']) {
         await runWith({ id, type });
     }
-    await runWith({ id, type: 't' }, { 'custom-sy-table-rich': '1' });
-    await runWith({ id, type: 't', ial: `{: id="${id}" caption="Sales"}` });
-    await runWith({ id, type: 't', ial: `{: id="${id}" colgroup="|:|"}` });
+    await runWith({ id, type: '' }, { 'custom-sy-table-rich': '1' });
+    await runWith({ id, type: '', ial: `{: id="${id}" caption="Sales"}` });
+    await runWith({ id, type: '', ial: `{: id="${id}" colgroup="|:|"}` });
     await runWith({ id, type: 'p', ial: `{: id="${id}" tabs-active-id="20241220120000-bbbbbbb"}` });
 });

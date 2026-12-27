@@ -161,13 +161,22 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         // STEP 2: Safety — child block type whitelist + full blocks.ial inspection.
         // SQL `attributes` omits keys such as `caption`, `colgroup`, and `tabs-*`,
         // so inspecting `blocks.ial` directly closes that blind spot.
-        const childBlockRows = await ctx.callEndpoint<
+        // Fetch cap+1 rows and fail closed if truncated so tail blocks are never missed.
+        const CHILD_BLOCKS_CAP = 10000;
+        const SECONDARY_CAP = 1000;
+        const truncatedChecks: string[] = [];
+
+        const rawChildBlockRows = await ctx.callEndpoint<
             Array<{ id: string; type: string; subtype?: string; ial?: string }>
         >('query.sql', {
             stmt: `SELECT id, type, subtype, ial FROM blocks
                     WHERE root_id = '${escapedId}' AND type != 'd'
-                    LIMIT 10000`
+                    LIMIT ${CHILD_BLOCKS_CAP + 1}`
         });
+        if (rawChildBlockRows.length > CHILD_BLOCKS_CAP) {
+            truncatedChecks.push('blocks');
+        }
+        const childBlockRows = rawChildBlockRows.slice(0, CHILD_BLOCKS_CAP);
 
         const unsupportedTypeMap = new Map<string, { id: string; type: string; subtype?: string }>();
         const blockIalBlocks: Array<{ id: string; type: string; keys: string[] }> = [];
@@ -187,14 +196,18 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
 
         // STEP 3: Safety — all indexed block & span attributes (including custom-avs,
         // custom-riff-decks, fold, heading-fold, style, and type='s' span attributes).
-        const attributeRows = await ctx.callEndpoint<
+        const rawAttributeRows = await ctx.callEndpoint<
             Array<{ id: string; name: string; value: string; type?: string }>
         >('query.sql', {
             stmt: `SELECT a.block_id AS id, a.name, a.value, a.type FROM attributes a
                     JOIN blocks b ON a.block_id = b.id
                     WHERE b.root_id = '${escapedId}' AND b.type != 'd'
-                    LIMIT 1000`
+                    LIMIT ${SECONDARY_CAP + 1}`
         });
+        if (rawAttributeRows.length > SECONDARY_CAP) {
+            truncatedChecks.push('attributes');
+        }
+        const attributeRows = rawAttributeRows.slice(0, SECONDARY_CAP);
 
         const customRows = attributeRows.filter((row) => row.name.startsWith('custom-'));
         const namedRows = attributeRows.filter((row) => !row.name.startsWith('custom-'));
@@ -212,13 +225,17 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             .filter((entry) => entry.keys.length > 0);
 
         // STEP 4: Safety — span-level IALs on images/textmarks not covered by `blocks.ial`
-        const spanRows = await ctx.callEndpoint<
+        const rawSpanRows = await ctx.callEndpoint<
             Array<{ id: string; block_id: string; type?: string; ial?: string }>
         >('query.sql', {
             stmt: `SELECT id, block_id, type, ial FROM spans
                     WHERE root_id = '${escapedId}' AND ial != ''
-                    LIMIT 1000`
+                    LIMIT ${SECONDARY_CAP + 1}`
         });
+        if (rawSpanRows.length > SECONDARY_CAP) {
+            truncatedChecks.push('spans');
+        }
+        const spanRows = rawSpanRows.slice(0, SECONDARY_CAP);
         const spanAttrRows = spanRows
             .map((row) => ({
                 id: row.id,
@@ -229,12 +246,16 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             .filter((row) => row.keys.length > 0);
 
         // STEP 5: Safety — inbound refs (includes block refs and AV rich-text block refs)
-        const refRows = await ctx.callEndpoint<Array<{ def_block_id: string }>>('query.sql', {
+        const rawRefRows = await ctx.callEndpoint<Array<{ def_block_id: string }>>('query.sql', {
             stmt: `SELECT DISTINCT r.def_block_id FROM refs r
                     WHERE r.def_block_id IN (
                       SELECT id FROM blocks WHERE root_id = '${escapedId}' AND type != 'd'
-                    ) LIMIT 1000`
+                    ) LIMIT ${SECONDARY_CAP + 1}`
         });
+        if (rawRefRows.length > SECONDARY_CAP) {
+            truncatedChecks.push('refs');
+        }
+        const refRows = rawRefRows.slice(0, SECONDARY_CAP);
 
         // STEP 6: Read live Markdown children and cross-check top-level types against the whitelist
         // so recently added unsafe blocks are caught even if SQL indexing has not caught up yet.
@@ -256,6 +277,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         const byteLength = Buffer.byteLength(markdown, 'utf8');
         const overwriteByteLength = overwriteMode ? Buffer.byteLength(overwrite, 'utf8') : undefined;
         const blockingReasons = [
+            ...(truncatedChecks.length > 0 ? ['safety-check-truncated'] : []),
             ...(unsupportedTypeBlocks.length > 0 ? ['unsupported-block-types'] : []),
             ...(customRows.length > 0 ? ['custom-attrs'] : []),
             ...(namedRows.length > 0 ? ['child-attrs'] : []),
@@ -266,6 +288,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         const safety = {
             safeForBruteEdit: blockingReasons.length === 0,
             blockingReasons,
+            ...(truncatedChecks.length > 0 ? { truncatedChecks } : {}),
             unsupportedTypeBlocks,
             customAttrBlocks: customRows,
             childAttrBlocks: namedRows,
@@ -292,6 +315,9 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
 
         if (blockingReasons.length > 0) {
             const descriptions: string[] = [];
+            if (truncatedChecks.length > 0) {
+                descriptions.push(`truncated safety queries (${truncatedChecks.join(', ')})`);
+            }
             if (unsupportedTypeBlocks.length > 0) {
                 const types = [...new Set(unsupportedTypeBlocks.map((b) => b.type))].join(', ');
                 descriptions.push(`non-whitelist block types (${types})`);
@@ -307,7 +333,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
                 {
                     canApply: false,
                     ...safety,
-                    hint: 'Use siyuan-cli tool update-block on individual safe blocks, or api block.getBlockDOM + api block.updateBlock --dataType dom --lockType true for native/rich structures.'
+                    hint: 'Use siyuan-cli tool update-block on individual safe leaf blocks, or edit unsupported structures directly in SiYuan.'
                 }
             );
         }

@@ -51,8 +51,8 @@ export const schema: EndpointSchema = {
         cardinality: 'batch',
     },
     cli: {
-        guideline: `For ordinary Markdown batches, use siyuan-cli tool update-block to preserve block attributes and lock block types by default.
-Use dataType="dom" with lockType=true for native or rich structures (tabs, mindmaps, rich tables). For document rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
+        guideline: `For ordinary Markdown leaf batches, use siyuan-cli tool update-block to preserve block attributes and lock block types by default.
+For document rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
         examples: [
             {
                 command:
