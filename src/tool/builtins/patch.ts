@@ -94,7 +94,9 @@ function formatPlanPreview(
     if (plan.riskFlags.length > 0) {
         lines.push(`Risk flags: ${plan.riskFlags.join(', ')}${plan.highRisk ? ' (high-risk)' : ''}`);
     }
-    if (plan.highRisk) lines.push('Will request kernel history before writing. This does not guarantee rollback.');
+    if (plan.highRisk) {
+        lines.push(`High-risk plan: run \`siyuan-cli tool checkpoint-doc ${plan.docId}\` before confirming if you want a recovery snapshot.`);
+    }
     if (preflight.approvalRequired) {
         lines.push(`Approval required on apply: ${preflight.reasons.join('; ')}`);
     }
@@ -120,9 +122,7 @@ async function runPreflight(
         throw new Error('Patch requires guarded batch execution.');
     }
     if (!plan.actions.length || !plan.endpointCalls.length) throw new Error('Patch has no executable actions.');
-    return ctx.preflightEndpoints(plan.highRisk
-        ? [{ endpoint: 'history.createDocHistory', payload: { id: plan.docId } }, ...plan.endpointCalls]
-        : plan.endpointCalls);
+    return ctx.preflightEndpoints(plan.endpointCalls);
 }
 
 async function executeValidatedPlan(
@@ -163,9 +163,6 @@ async function executeValidatedPlan(
 
     checkPlanExpiry(plan);
     beforeWrite?.();
-    if (plan.highRisk) {
-        await ctx.callEndpoint('history.createDocHistory', { id: plan.docId }, { approvalReceipt });
-    }
     const { completed, createdBlockIds } = await executeEditPlan(ctx, plan, approvalReceipt);
     const verification = await verifyExecutedPlan(ctx, plan, createdBlockIds);
     return {
@@ -174,12 +171,11 @@ async function executeValidatedPlan(
             `Document: ${plan.docTitle} (${plan.docId})`,
             `Updated: ${plan.summary.updates}, Insertions: ${plan.summary.inserts}, Deleted: ${plan.summary.deletes}`,
             ...(createdBlockIds.length ? [`New block(s): ${createdBlockIds.join(', ')}`] : []),
-            ...(plan.highRisk ? ['Kernel history requested; disk persistence not verified.'] : []),
             `Verified ${verification.checkedBlocks} block(s).`
         ].join('\n'),
         details: {
             applied: true, directApply: !beforeWrite, planId: plan.planId, docId: plan.docId,
-            historyRequested: plan.highRisk, completed, createdBlockIds, summary: plan.summary, verification
+            completed, createdBlockIds, summary: plan.summary, verification
         },
         warnings: plan.warnings
     };
@@ -224,7 +220,7 @@ export const tool: ToolSchema = {
         allowSource: { patch: ['literal', 'file', 'stdin'] },
         guideline: `Inspect the document first with: siyuan-cli tool get-block-content <doc-id> --edit true
 Use --patch @stdin or --patch @file:path. An inline flag needs @@@ on its first header because the CLI escapes a leading @.
-Delete and container replacement always require confirmation and request kernel history before writing.
+Delete and container replacement always require plan confirmation; run tool checkpoint-doc <doc-id> explicitly before high-risk edits (tool patch never creates a checkpoint implicitly).
 Supported verbs: text [id] [textmark], set <leaf-id> [textmark], set-container <container-id> [textmark], before/after/prepend/append <id>, delete <id>.
 Full guide: siyuan-cli skill read recipes/edit-content.md`,
         examples: [
@@ -274,8 +270,8 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
                 // Re-authorize every planned real endpoint & target against current policy
                 const preflight = await runPreflight(ctx, claim.plan);
 
-                // Consume before the first write. An exit-mode approval prompt must
-                // leave the identical plan available for the documented --yes retry.
+                // Consume before the first write. An exit-mode CONFIRMATION_REQUIRED prompt
+                // or broker timeout leaves the identical plan retryable until it expires.
                 const result = await executeValidatedPlan(ctx, claim.plan, preflight, () => claim.markStatus('failed'));
                 claim.markStatus('applied');
                 return result;
@@ -283,7 +279,10 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
                 if (claim.plan.status === 'executing' && error instanceof CliError) {
                     if (error.errorType === 'PLAN_STALE' || error.errorType === 'PLAN_EXPIRED') {
                         claim.markStatus('stale');
-                    } else if (error.errorType === 'APPROVAL_REJECTED') {
+                    } else if (
+                        error.errorType === 'APPROVAL_REJECTED' ||
+                        error.errorType === 'APPROVAL_CANCELLED'
+                    ) {
                         claim.markStatus('rejected');
                     }
                 }

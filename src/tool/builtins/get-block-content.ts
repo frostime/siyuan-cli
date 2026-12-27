@@ -475,6 +475,15 @@ async function runEditView(
         `format: ${editFormat}`,
         `body: physical block-tree edit view with real IDs and capability markers`,
         ...warnings.map((w) => `warning: ${w}`),
+        ...(truncated && selected.length > 0
+            ? [
+                  range === 'before'
+                      ? `next: siyuan-cli tool get-block-content ${selected[0]!.id} --range before --limit ${displayLimit(limit)} --edit true${editFormat === 'textmark' ? ' --format textmark' : ''}`
+                      : range === 'children' || range === 'after'
+                        ? `next: siyuan-cli tool get-block-content ${selected[selected.length - 1]!.id} --range after --limit ${displayLimit(limit)} --edit true${editFormat === 'textmark' ? ' --format textmark' : ''}`
+                        : 'hint: context truncated; increase --limit if more neighboring blocks are needed.'
+              ]
+            : []),
         '--- BEGIN ANNOTATED BLOCK CONTENT ---'
     ];
 

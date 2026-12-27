@@ -112,3 +112,9 @@ test('get-block-content --edit on heading expands physical children without dupl
     assert.equal(new Set(ids).size, ids.length);
     assert.match(res.content, /<span data-type="text" style="color: red;">styled<\/span>/);
 });
+
+test('get-block-content --edit emits a next continuation hint when truncated', async () => {
+    const res = await getBlockContent.run(makeEditViewCtx(), { id: DOC_ID, edit: true, limit: 2 });
+    assert.equal((res.details as any).truncated, true);
+    assert.match(res.content, /next: siyuan-cli tool get-block-content .* --range after --limit 2 --edit true/);
+});

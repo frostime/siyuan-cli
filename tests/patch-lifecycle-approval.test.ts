@@ -369,10 +369,17 @@ test('permission re-auth on confirm, approval mode exit, and post-approval stale
         );
         assert.deepEqual(delH.state.writes, []);
 
-        const authorized = makeGuardHarness({ configDir: dir, yes: true });
+        const authorized = makeGuardHarness({
+            configDir: dir,
+            yes: true,
+            policyPatch: {
+                // Pure delete must not require `add` permission (no implicit history.createDocHistory)
+                baseActions: { read: 'allow', add: 'deny', edit: 'allow', delete: 'confirm' },
+                approval: { mode: 'exit', allowBypass: true, timeout: 5, autoOpen: false, openDebounceMs: 0 }
+            }
+        });
         await patchTool.run(authorized.ctx, { confirm: delPlanId });
-        assert.deepEqual(authorized.state.writes.map(w => w.endpoint),
-            ['/api/history/createDocHistory', '/api/block/deleteBlock']);
+        assert.deepEqual(authorized.state.writes.map(w => w.endpoint), ['/api/block/deleteBlock']);
 
         // 3. Post-approval staleness: doc mutates during approval window -> PLAN_STALE and 0 writes!
         const stalePrepH = makeGuardHarness({ configDir: dir, yes: true });
@@ -449,6 +456,60 @@ test('confirm re-authorizes tightened policy, enforces allowBypass=false, and bl
         );
         assert.deepEqual(strictApprovalH.state.writes, []);
     } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('broker cancellation consumes the plan as rejected so it cannot be replayed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'siyuan-patch-broker-cancel-'));
+    const prior = process.env.SIYUAN_CLI_CONFIG;
+    process.env.SIYUAN_CLI_CONFIG = dir;
+    const h = makeGuardHarness({
+        configDir: dir,
+        policyPatch: {
+            baseActions: { read: 'allow', add: 'allow', edit: 'allow', delete: 'confirm' },
+            approval: { mode: 'broker', autoOpen: false, timeout: 5, allowBypass: false }
+        }
+    });
+    const server = createServer(async (req, res) => {
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/api/approval/status') return res.end('{"running":true}');
+        if (req.url === '/api/approval/requests' && req.method === 'POST') {
+            for await (const _chunk of req) { /* drain */ }
+            return res.end(JSON.stringify({
+                requestId: 'apr_cancel',
+                status: 'pending',
+                url: 'http://127.0.0.1/approval',
+                expiresAt: new Date(Date.now() + 5000).toISOString()
+            }));
+        }
+        if (req.url?.startsWith('/api/approval/requests/apr_cancel/wait')) {
+            return res.end(JSON.stringify({ status: 'cancelled', actor: 'human-cli', decidedAt: new Date().toISOString() }));
+        }
+        res.writeHead(404).end();
+    });
+    try {
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        assert.ok(address && typeof address !== 'string');
+        ensureApprovalStateDirs();
+        writeBrokerState(process.pid, address.port, 'local-test');
+        const prep = await patchTool.run(h.ctx, { id: DOC, patch: `@@ delete ${P2}` });
+        const planId = (prep.details as any).planId as string;
+
+        await assert.rejects(
+            () => patchTool.run(h.ctx, { confirm: planId }),
+            (e: unknown) => e instanceof CliError && e.errorType === 'APPROVAL_CANCELLED'
+        );
+        await assert.rejects(
+            () => patchTool.run(h.ctx, { confirm: planId }),
+            (e: unknown) => e instanceof CliError && e.errorType === 'PLAN_ALREADY_USED'
+        );
+        assert.deepEqual(h.state.writes, []);
+    } finally {
+        server.close();
+        if (prior === undefined) delete process.env.SIYUAN_CLI_CONFIG;
+        else process.env.SIYUAN_CLI_CONFIG = prior;
         rmSync(dir, { recursive: true, force: true });
     }
 });

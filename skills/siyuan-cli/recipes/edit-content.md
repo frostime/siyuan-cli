@@ -32,7 +32,7 @@ For multiline Markdown use `@stdin` or `@file:path` where supported. Preview an 
 
 Inspect the document with `tool get-block-content <doc-id> --edit true`. The physical edit view distinguishes list items (`i`) from child paragraphs (`p`), marks `[textmark-required]` blocks, and flags `[anchor-only]` blocks (tables, databases, custom blocks, mindmaps, embeds). Reading Markdown is for inspection and targeting, not a lossless backup.
 
-Submit one declarative Patch DSL against the original document state (`--patch @stdin` or `@file:<path>`):
+Submit one declarative Patch DSL against the original document state (`--patch @stdin` or `@file:<path>`; if passed inline on the CLI, prefix the first header with `@@@` because the CLI escapes a leading `@@`):
 
 ```text
 @@ text [block-id] [textmark]
@@ -55,7 +55,7 @@ New Markdown content (multi-block allowed).
 ```
 
 Rules and safety boundaries:
-- **Plan workflow**: default `tool patch <doc-id> --patch @stdin` validates and saves a short-lived local plan (`PLAN READY: ep_...`) without modifying SiYuan. Review the preview, then run `siyuan-cli tool patch --confirm <plan-id>`. Pass `--dry-run` to validate without saving a plan file. Pass `--apply` only for low-risk plans (plans containing `delete` or `set-container` always stop at `PLAN READY`).
+- **Plan workflow**: default `tool patch <doc-id> --patch @stdin` validates and saves a short-lived local plan (`PLAN READY: ep_...`) without modifying SiYuan. Review the preview, then run `siyuan-cli tool patch --confirm <plan-id>`. Pass `--dry-run` to validate without saving a plan file. Pass `--apply` only for low-risk plans (plans containing `delete` or `set-container` always stop at `PLAN READY`). Before confirming a high-risk plan, call `tool checkpoint-doc <doc-id>` explicitly once per edit group (`tool patch` never creates a checkpoint implicitly).
 - **Text & leaf safety**: `@@ text` matches visible text uniquely without modifying link URLs, block-ref IDs, IALs, or code fences; use longer delimiters (`<<<<`/`====`/`>>>>`) if content contains `===` or `>>>`. `@@ set` only accepts safe single leaf blocks (`p`, `h`, `c`, `m`) and rejects multi-block or single-newline block-splitting inputs.
 - **Rich & unsupported structures**: blocks with inline span IALs or styled marks require `textmark` mode (errors inline the current textmark source for small blocks). Unsupported blocks (rich/layout tables, databases, mindmaps, custom/HTML/embed blocks) are rejected for content edits but still work as `before`/`after` anchors; edit their contents directly in SiYuan instead of bypassing checks.
 - **Permissions, staleness & partial failures**: `--confirm` re-checks current permission policy and verifies live block fingerprints **after** any human approval completes. Concurrent changes reject as `PLAN_STALE` with 0 writes. Plans are single-use and process-locked. Requires SiYuan >= 3.8.0 for updates and >= 3.8.8 for structural inserts/deletes. Multi-step patches are not atomic; on `PATCH_PARTIAL_FAILURE`, never replay the plan — inspect the live document first.
