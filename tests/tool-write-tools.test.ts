@@ -330,7 +330,7 @@ test('update-block rejects document roots, containers, tables, and unsafe native
         assert.deepEqual(writes, []);
     };
 
-    for (const type of ['d', 't', 'l', 'i', 'b', 's', 'callout', 'tabs', 'tab', 'mindmap', 'mindmap_item', 'av', 'custom', 'html', 'query_embed']) {
+    for (const type of ['d', 't', 'tb', 'l', 'i', 'b', 's', 'callout', 'tabs', 'tab', 'mindmap', 'mindmap_item', 'av', 'custom', 'html', 'query_embed']) {
         await runWith({ id, type });
     }
     await runWith({ id, type: '' }, { 'custom-sy-table-rich': '1' });

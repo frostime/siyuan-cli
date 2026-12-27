@@ -57,22 +57,8 @@ export const SAFE_BRUTE_EDIT_BLOCK_TYPES = new Set([
     'tb'
 ]);
 
-/** Leaf block types safe for direct Markdown updates in `update-block`. */
-export const SAFE_UPDATE_LEAF_BLOCK_TYPES = new Set([
-    'p',
-    'h',
-    'c',
-    'm',
-    'tb'
-]);
-
-/** Leaf block types that carry editable text/body content in `tool patch` `text`/`set`. */
-export const PATCH_EDITABLE_LEAF_TYPES = new Set([
-    'p',
-    'h',
-    'c',
-    'm'
-]);
+/** Both update-block and patch replace bodies only on these leaf types. */
+export const EDITABLE_LEAF_TYPES = new Set(['p', 'h', 'c', 'm']);
 
 /** Physical container block types in SiYuan's AST (headings are NOT physical containers). */
 export const PHYSICAL_CONTAINER_BLOCK_TYPES = new Set([

@@ -4,7 +4,7 @@ import { escapeSqliteLiteral } from '@/shared/sql.js';
 import {
     PRESERVED_BLOCK_NAMED_ATTRS,
     PHYSICAL_CONTAINER_BLOCK_TYPES,
-    SAFE_UPDATE_LEAF_BLOCK_TYPES,
+    EDITABLE_LEAF_TYPES,
     findUnrestorableBlockAttrs,
     normalizeBlockType
 } from '@/shared/block-safety.js';
@@ -27,7 +27,7 @@ export const tool: ToolSchema = {
     id: 'update-block',
     summary: 'Update safe leaf block content (preserves attributes and locks block types by default)',
     description:
-        'Updates ordinary Markdown leaf blocks (p, h, c, m, tb) and restores custom-* and built-in block attributes (bookmark, name, alias, memo, style, fold, heading-fold). Sends lockType=true per item by default (SiYuan >= 3.8.0; empty paragraphs remain exempt; pass per-item "lockType": false to intentionally change block type). Rejects document roots, container blocks that may hold protected descendants, tables, and native/opaque blocks. If attribute restoration fails, the content may already have changed.',
+        'Updates ordinary Markdown leaf blocks (p, h, c, m) and restores custom-* and built-in block attributes (bookmark, name, alias, memo, style, fold, heading-fold). Sends lockType=true per item by default (SiYuan >= 3.8.0; empty paragraphs remain exempt; pass per-item "lockType": false to intentionally change block type). Rejects document roots, container blocks that may hold protected descendants, tables, and native/opaque blocks. If attribute restoration fails, the content may already have changed.',
     tags: ['write'],
     operation: 'edit',
 
@@ -139,15 +139,16 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
                     { id, type: blockType }
                 );
             }
-            if (!SAFE_UPDATE_LEAF_BLOCK_TYPES.has(blockType)) {
-                const isContainer = PHYSICAL_CONTAINER_BLOCK_TYPES.has(blockType);
-                const hint = isContainer
-                    ? `Inspect child leaf blocks with \`siyuan-cli tool get-block-content ${id} --range children --showId true\` and update leaf block IDs individually, or edit in SiYuan.`
-                    : `Table and native/opaque block updates are not safely supported by update-block. Edit block ${id} directly in SiYuan.`;
+            if (!EDITABLE_LEAF_TYPES.has(blockType)) {
+                const hint = blockType === 'tb'
+                    ? 'A thematic break has no editable body. Use it as a before/after anchor to insert content nearby.'
+                    : PHYSICAL_CONTAINER_BLOCK_TYPES.has(blockType)
+                      ? `Inspect child leaf blocks with \`siyuan-cli tool get-block-content ${id} --range children --edit true\` and update leaf block IDs individually, or edit in SiYuan.`
+                      : `This block type cannot be safely replaced as Markdown. Edit block ${id} directly in SiYuan.`;
                 throw new CliError(
                     ExitCode.GENERAL,
                     'UNSAFE_UPDATE_TARGET',
-                    `Refusing to update block ${id} (type="${blockType}") as Markdown: update-block only accepts safe leaf blocks (p, h, c, m, tb).`,
+                    `Refusing to update block ${id} (type="${blockType}") as Markdown: update-block only accepts leaf blocks with editable bodies (p, h, c, m).`,
                     hint,
                     { id, type: blockType }
                 );

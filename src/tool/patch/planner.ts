@@ -16,7 +16,7 @@ import { CliError, ExitCode } from '@/shared/errors.js';
 import { compareKernelVersions, extractKernelVersion } from '@/shared/kernel-version.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
 import {
-    PATCH_EDITABLE_LEAF_TYPES,
+    EDITABLE_LEAF_TYPES,
     PHYSICAL_CONTAINER_BLOCK_TYPES,
     PREPEND_APPEND_CONTAINER_TYPES,
     PRESERVED_BLOCK_NAMED_ATTRS,
@@ -456,7 +456,7 @@ export async function prepareEditPlan(
                     id,
                     type,
                     snippet: makeSnippet(splitTrailingBlockIal(mdRaw).body, 90),
-                    supported: cap.mode !== 'unsupported' && PATCH_EDITABLE_LEAF_TYPES.has(type),
+                    supported: cap.mode !== 'unsupported' && EDITABLE_LEAF_TYPES.has(type),
                     reason: cap.reason
                 });
             }
@@ -715,7 +715,7 @@ export async function prepareEditPlan(
             continue;
         }
 
-        if (!PATCH_EDITABLE_LEAF_TYPES.has(type) || cap.mode === 'unsupported') {
+        if (!EDITABLE_LEAF_TYPES.has(type) || cap.mode === 'unsupported') {
             const directKids = tree.childrenByParent.get(targetId) ?? [];
             for (const op of textOps) {
                 issues.push({
@@ -878,7 +878,7 @@ export async function prepareEditPlan(
                 });
                 continue;
             }
-            if (!PATCH_EDITABLE_LEAF_TYPES.has(type) || cap.mode === 'unsupported') {
+            if (!EDITABLE_LEAF_TYPES.has(type) || cap.mode === 'unsupported') {
                 issues.push({
                     opIndex: op.index,
                     verb: 'set',
@@ -974,7 +974,7 @@ export async function prepareEditPlan(
                 targetId,
                 code: 'UNSUPPORTED_CONTAINER_EDIT',
                 message: `Block ${targetId} (type="${type}") cannot be replaced with @@ set-container.`,
-                hint: PATCH_EDITABLE_LEAF_TYPES.has(type)
+                hint: EDITABLE_LEAF_TYPES.has(type)
                     ? `Use @@ set ${targetId} for leaf blocks.`
                     : 'Edit this structure directly in SiYuan.'
             });

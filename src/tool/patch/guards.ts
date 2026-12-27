@@ -165,8 +165,8 @@ export function validateLeafSetContent(opts: {
     return {
         ok: false,
         code: 'UNSUPPORTED_SET_TARGET',
-        message: `@@ set does not support block type "${targetType}".`,
-        hint: 'Only safe leaf blocks (p, h, c, m) support @@ set.'
+        message: `Cannot replace the body of block type "${targetType}".`,
+        hint: 'Target a paragraph, heading, code block, or math block.'
     };
 }
 
