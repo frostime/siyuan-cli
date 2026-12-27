@@ -339,6 +339,42 @@ test('update-block rejects document roots, containers, tables, and unsafe native
     await runWith({ id, type: 'p', ial: `{: id="${id}" tabs-active-id="20241220120000-bbbbbbb"}` });
 });
 
+test('update-block --dry-run warns on rich inline content without blocking intentional whole-block replacement', async () => {
+    const id = '20241220120000-rich001';
+    let batchPayload: unknown = null;
+    const makeCtx = (dryRun: boolean) => ({
+        args: { dryRun },
+        permission: { checkContentRef: async () => 'allow' },
+        callEndpoint: async (endpoint: string, payload: unknown) => {
+            if (endpoint === 'query.sql') return [{ id, type: 'p', ial: `{: id="${id}"}`, markdown: '今天甲<sup>（备注）</sup>' }];
+            if (endpoint === 'attr.batchGetBlockAttrs') return { [id]: {} };
+            if (endpoint === 'block.getBlockKramdowns') {
+                return {
+                    [id]: `今天 <span data-type="inline-memo" data-inline-memo-content="备注">甲</span>\n{: id="${id}"}`
+                };
+            }
+            if (endpoint === 'block.batchUpdateBlock') {
+                batchPayload = payload;
+                return null;
+            }
+            throw new Error(`Unexpected endpoint: ${endpoint}`);
+        }
+    } as any);
+
+    const preview = await updateBlock.run(makeCtx(true), {
+        blocks: JSON.stringify([{ id, data: 'Plain intentional replacement' }])
+    });
+    assert.equal((preview.details as any).blocks[0].contentFormat, 'textmark');
+    assert.ok(preview.warnings && preview.warnings.some((w) => /inline-memo/.test(w)));
+
+    // Actual whole-block replacement is NOT blocked
+    const applied = await updateBlock.run(makeCtx(false), {
+        blocks: JSON.stringify([{ id, data: 'Plain intentional replacement' }])
+    });
+    assert.deepEqual((applied.details as any).updated, [{ id, attrsPreserved: 0 }]);
+    assert.ok(batchPayload);
+});
+
 test('update-block rejects multi-block silent truncation and non-restorable block IAL attrs', async () => {
     const id = '20241220120000-abcdefg';
 

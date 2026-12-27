@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, appendFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { ensureApprovalStateDirs, writeBrokerState } from '../src/approval/broker-paths.ts';
 import { tmpdir } from 'node:os';
@@ -510,6 +510,68 @@ test('broker cancellation consumes the plan as rejected so it cannot be replayed
         server.close();
         if (prior === undefined) delete process.env.SIYUAN_CLI_CONFIG;
         else process.env.SIYUAN_CLI_CONFIG = prior;
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('R2 lifecycle: .yml configPath, slim JSON preview, expired plan content erasure, and post-approval doc move rejection', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'siyuan-patch-r2-lifecycle-'));
+    try {
+        // 1. Non-.yaml config file path (./custom.yml) works cleanly and JSON preview omits internal arrays/bodies
+        const h = makeGuardHarness({ configDir: dir });
+        h.ctx.workspaceIdentity = {
+            name: h.wsName,
+            baseUrl: h.baseUrl,
+            configPath: join(dir, 'custom.yml')
+        };
+
+        const prep = await patchTool.run(h.ctx, {
+            id: DOC,
+            patch: `@@ text ${P1}\n<<<\nOriginal\n===\nUpdated\n>>>\n\n@@ after ${P2}\nNew paragraph`
+        });
+        const details = prep.details as any;
+        assert.equal(details.planReady, true);
+        assert.match(String(details.planPath), /edit-plans/);
+        // Slim JSON preview keeps verb/targetId/preview but drops internal preInsertParentChildren/oldBody/newData
+        assert.equal(details.actions[0].verb, 'text');
+        assert.equal(details.actions[0].oldBody, undefined);
+        assert.equal(details.actions[0].newData, undefined);
+        assert.equal(details.actions[1].verb, 'after');
+        assert.equal(details.actions[1].preInsertParentChildren, undefined);
+
+        // 2. Expired plan claim erases stored note contents on disk before throwing PLAN_EXPIRED
+        const planPath = details.planPath as string;
+        const planId = details.planId as string;
+        const raw = JSON.parse(readFileSync(planPath, 'utf8'));
+        raw.expiresAt = new Date(Date.now() - 60_000).toISOString();
+        const expiredJson = JSON.stringify(raw);
+        // Re-save under its content-addressed handle so integrity check passes before expiry check
+        const expiredPlanDir = join(dir, 'edit-plans');
+        const { createHash } = await import('node:crypto');
+        const expiredId = `ep_${createHash('sha256').update(expiredJson).digest('hex').slice(0, 24)}`;
+        const expiredPath = join(expiredPlanDir, `${expiredId}.json`);
+        writeFileSync(expiredPath, expiredJson);
+
+        await assert.rejects(
+            () => patchTool.run(h.ctx, { confirm: expiredId }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'PLAN_EXPIRED'
+        );
+        assert.equal(readFileSync(expiredPath, 'utf8'), 'used:stale');
+
+        // 3. Document moved to another notebook before confirm triggers PLAN_STALE even with cached permission IDs
+        const origCall = h.ctx.callEndpoint;
+        h.ctx.callEndpoint = async (endpoint: string, payload: unknown, opts?: any) => {
+            if (endpoint === 'block.getBlockInfo') {
+                return { rootID: DOC, rootTitle: 'Harness Doc', box: 'nb-readonly', path: `/${DOC}.sy` } as any;
+            }
+            return origCall(endpoint, payload, opts);
+        };
+        await assert.rejects(
+            () => patchTool.run(h.ctx, { confirm: planId }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'PLAN_STALE'
+        );
+        assert.deepEqual(h.state.writes, []);
+    } finally {
         rmSync(dir, { recursive: true, force: true });
     }
 });

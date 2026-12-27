@@ -7,6 +7,7 @@ import {
     validateInsertForParent,
     validateLeafSetContent
 } from '../src/tool/patch/guards.ts';
+import { classifyBlockEditCapability } from '../src/shared/block-safety.ts';
 
 const ID1 = '20260101000001-aaaaaaa';
 const ID2 = '20260101000002-bbbbbbb';
@@ -383,4 +384,139 @@ test('general rich-inline textmark replacement stays working for styled text and
         mode: 'textmark'
     });
     assert.equal(linkLabel.ok, true);
+});
+
+test('R2 guards: query-embed truncation, list indent/marker switches, paren URLs, quoted block-refs, escaped math, and inline-memo', () => {
+    // Query embed after single newline rejected
+    assert.equal(
+        validateLeafSetContent({ targetType: 'p', currentBody: 'old', newContent: 'first\n{{SELECT * FROM blocks}}' }).ok,
+        false
+    );
+
+    // List item (`i`) requires indentation >= opening marker width
+    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '- first\n - second' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '1. first\n  2. second' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '1. first\n   continuation' }).ok, true);
+
+    // List (`l`) rejects switching unordered bullet or ordered delimiter
+    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '- first\n* second' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '1. first\n2) second' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '1. first\n2. second' }).ok, true);
+
+    // Markdown link URL containing balanced parentheses is fully protected
+    const parenUrl = matchSafeTextEdit({
+        body: 'See [manual](https://example.org/wiki/Title_(sub)/suffix) here',
+        oldText: 'suffix',
+        newText: 'newpath',
+        targetType: 'p',
+        mode: 'md'
+    });
+    assert.equal(parenUrl.ok, false);
+    if (!parenUrl.ok) assert.equal(parenUrl.code, 'PROTECTED_SYNTAX_MATCH');
+
+    // Bare URL with parentheses is protected
+    const bareParenUrl = matchSafeTextEdit({
+        body: 'Visit https://example.org/wiki/Title_(sub)/tail now',
+        oldText: 'tail',
+        newText: 'other',
+        targetType: 'p',
+        mode: 'md'
+    });
+    assert.equal(bareParenUrl.ok, false);
+    if (!bareParenUrl.ok) assert.equal(bareParenUrl.code, 'PROTECTED_SYNTAX_MATCH');
+
+    // Block ref with parentheses in quoted anchor text protects BOTH ID and anchor
+    const refBody = 'Check ((20241016135347-zlrn2cz "函数 f(x) 定义")) done';
+    for (const token of ['20241016135347-zlrn2cz', '函数 f(x) 定义', '定义']) {
+        const refHit = matchSafeTextEdit({
+            body: refBody,
+            oldText: token,
+            newText: 'changed',
+            targetType: 'p',
+            mode: 'md'
+        });
+        assert.equal(refHit.ok, false, `Expected block-ref token "${token}" to be protected`);
+        if (!refHit.ok) assert.equal(refHit.code, 'PROTECTED_SYNTAX_MATCH');
+    }
+
+    // Inline math containing escaped \$ stays protected
+    const mathHit = matchSafeTextEdit({
+        body: 'Cost is $x + \\$5 + y$ total',
+        oldText: '+ y',
+        newText: '+ z',
+        targetType: 'p',
+        mode: 'md'
+    });
+    assert.equal(mathHit.ok, false);
+    if (!mathHit.ok) assert.equal(mathHit.code, 'PROTECTED_SYNTAX_MATCH');
+
+    // Textmark: file-annotation-ref is fully protected; inline-memo locks memo attr while allowing visible text edit
+    const fileRefHit = matchSafeTextEdit({
+        body: 'See <span data-type="file-annotation-ref" data-id="assets/a.pdf/123">quote</span> end',
+        oldText: 'quote',
+        newText: 'edited',
+        targetType: 'p',
+        mode: 'textmark'
+    });
+    assert.equal(fileRefHit.ok, false);
+    if (!fileRefHit.ok) assert.equal(fileRefHit.code, 'PROTECTED_SYNTAX_MATCH');
+
+    const memoBody = 'Read <span data-type="inline-memo" data-inline-memo-content="校勘说明">甲文</span> end';
+    const memoAttrHit = matchSafeTextEdit({
+        body: memoBody,
+        oldText: '校勘说明',
+        newText: '改了',
+        targetType: 'p',
+        mode: 'textmark'
+    });
+    assert.equal(memoAttrHit.ok, false);
+    if (!memoAttrHit.ok) assert.equal(memoAttrHit.code, 'PROTECTED_SYNTAX_MATCH');
+
+    const memoVisibleHit = matchSafeTextEdit({
+        body: memoBody,
+        oldText: '甲文',
+        newText: '乙文',
+        targetType: 'p',
+        mode: 'textmark'
+    });
+    assert.equal(memoVisibleHit.ok, true);
+});
+
+test('R2 block-safety: MD-first for plain refs/math/sup/sub; textmark for inline-memo, multiline math, quoted static ref, and span IAL', () => {
+    assert.equal(
+        classifyBlockEditCapability({
+            type: 'p',
+            textmarkKramdown: 'See <span data-type="block-ref" data-subtype="s" data-id="20241016135347-zlrn2cz">函数 f(x)</span> and <span data-type="inline-math" data-subtype="math" data-content="x + \\$y"></span> H<span data-type="sub">2</span>O x<span data-type="sup">2</span>'
+        }).mode,
+        'md'
+    );
+
+    assert.equal(
+        classifyBlockEditCapability({
+            type: 'p',
+            textmarkKramdown: '今天 <span data-type="inline-memo" data-inline-memo-content="校勘">甲</span>'
+        }).mode,
+        'textmark'
+    );
+    assert.equal(
+        classifyBlockEditCapability({
+            type: 'p',
+            textmarkKramdown: 'Formula <span data-type="inline-math" data-subtype="math" data-content="a_esc_newline_b"></span>'
+        }).mode,
+        'textmark'
+    );
+    assert.equal(
+        classifyBlockEditCapability({
+            type: 'p',
+            textmarkKramdown: 'Ref <span data-type="block-ref" data-subtype="s" data-id="20241016135347-zlrn2cz">他说 &quot;ok&quot;</span>'
+        }).mode,
+        'textmark'
+    );
+    assert.equal(
+        classifyBlockEditCapability({
+            type: 'p',
+            textmarkKramdown: '<span data-type="a" data-href="https://example.org">link</span>{:custom-source="keep"}'
+        }).mode,
+        'textmark'
+    );
 });

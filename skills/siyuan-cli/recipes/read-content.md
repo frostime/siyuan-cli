@@ -5,7 +5,7 @@ summary: Read located documents or blocks safely, with structure inspection, sta
 
 # Reading rule
 
-Target must be a stable id; otherwise use `recipes/find-target.md`. Direct entry: confirm workspace (`siyuan-cli current which`). Choose the smallest read that satisfies the task; start with `tool get-block-info <id>` if type/scope is unconfirmed.
+Target must be a stable id; otherwise use `recipes/find-target.md`. Direct entry: confirm workspace (`siyuan-cli current which`). Choose the smallest read that satisfies the task; start with `tool get-block-info <id>` if type, scope, or format requirements are unconfirmed (for single blocks it reports advisory `content format: md|textmark|anchor-only`; for documents it reports indexed `special structures` and `textmark recommended` block IDs).
 
 `tool get-block-content <id> [--range self|children|context|before|after] [--limit N|--limit=-1] [--showId true] [--edit true] [--cursor <id>] [--format md|textmark] [--bodyOnly true]`
 
@@ -26,7 +26,7 @@ siyuan-cli tool get-block-content <id> --range children --limit=-1 --bodyOnly tr
 # Flags and output
 
 - `--showId true` injects `@@id@@type` markers for edit targeting: use for edits, structure citations/comparisons, or search-hit context. Markers are not source text; never use annotated output as brute-edit search/overwrite content.
-- `--edit true` renders a physical block-tree edit view (using `getBlockTreeInfos` parent-child hierarchy without duplicating heading sections), distinguishes list items (`i`) from child paragraphs (`p`), and annotates `[textmark-required]` or `[anchor-only]` blocks. Pass `--format textmark` to read textmark source in edit view. Reading output is not a lossless backup.
+- `--edit true` renders a physical block-tree edit view (using `getBlockTreeInfos` parent-child hierarchy without duplicating heading sections), distinguishes list items (`i`) from child paragraphs (`p`), and annotates `[textmark-required]` or `[anchor-only]` blocks. Keep the default `--format md` for ordinary content (including normal links, code, single-line math, and ordinary block-refs); pass `--format textmark` on the specific block(s) marked `[textmark-required]` (such as `inline-memo`, span/image IALs, styled spans, multiline inline math, quoted static block-refs, or tabs structures). Reading output is not a lossless backup.
 - For a truncated edit view, follow `next:` or pass the JSON `nextCursor` as `--cursor <id>` with the **original anchor and range**. `children` and `after` advance; `before` returns earlier pages. Do not use a nested cursor ID as a new sibling anchor. If the tree changed, restart the read. For `context`, increase `--limit` instead.
 - `--bodyOnly true` omits header and BEGIN marker for clean Markdown round-trip files; not for partiality diagnostics.
 - `truncated: true` = bounded result; follow its `next:` hint or raise `--limit` only if needed. `limit: unlimited` = intentional full read. `CONTENT_FILTERED` = partial view under permission rules: report partiality, never infer absence.

@@ -183,3 +183,28 @@ test('brute-edit fails closed when SQL safety queries hit their truncation cap',
     assert.equal((applied.details as any).canApply, false);
     assert.deepEqual(writes, []);
 });
+
+test('brute-edit blocks documents containing inline-memo spans even without span IAL', async () => {
+    const { ctx, writes } = fixture({
+        childBlocks: [{ id: 'child-memo', type: 'p', ial: '{: id="child-memo"}' }],
+        spans: [
+            {
+                id: 'span-memo-1',
+                block_id: 'child-memo',
+                type: 'textmark inline-memo',
+                ial: ''
+            }
+        ],
+        children: [{ id: 'child-memo', type: 'p', markdown: '今天甲<sup>（备注）</sup>' }]
+    });
+    const audit = await tool.run(ctx, { id, check: true });
+    const details = audit.details as any;
+    assert.equal(details.safeForBruteEdit, false);
+    assert.ok(details.blockingReasons.includes('span-attrs'));
+    assert.equal(details.spanAttrBlocks.length, 1);
+    assert.deepEqual(details.spanAttrBlocks[0].lossyTypes, ['inline-memo']);
+
+    const applied = await tool.run(ctx, { id, overwrite: 'new body' });
+    assert.equal((applied.details as any).canApply, false);
+    assert.deepEqual(writes, []);
+});

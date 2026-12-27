@@ -583,3 +583,180 @@ test('planner rejects @@ text <doc-id> explicitly (never silent 0/0) and blocks 
         }
     }
 });
+
+test('R2 planner rejects @@ after on self-folded headings (fold=1 && heading-fold!=1) and binds doc box/path', async () => {
+    const H_FOLDED = '20260101000020-hd00001';
+    const H_LEGACY = '20260101000021-hd00002';
+    const base = makeDocCtx();
+    // Inject two headings into the mock tree
+    base.treeInfos[H_FOLDED] = { id: H_FOLDED, type: 'NodeHeading', parentID: DOC, parentType: 'NodeDocument' };
+    base.treeInfos[H_LEGACY] = { id: H_LEGACY, type: 'NodeHeading', parentID: DOC, parentType: 'NodeDocument' };
+    base.tmData[H_FOLDED] = `# Folded\n{: id="${H_FOLDED}" fold="1"}`;
+    base.tmData[H_LEGACY] = `## Legacy\n{: id="${H_LEGACY}" fold="1" heading-fold="1"}`;
+    base.attrs[H_FOLDED] = { fold: '1' };
+    base.attrs[H_LEGACY] = { fold: '1', 'heading-fold': '1' };
+
+    let currentBox = 'box1';
+    let currentPath = `/${DOC}.sy`;
+    const wrappedCtx = {
+        ...base.ctx,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.getBlockInfo') {
+                return { rootID: DOC, rootTitle: 'Test Doc', box: currentBox, path: currentPath };
+            }
+            if (endpoint === 'block.getDocBlocksOrders') {
+                const orig = (await base.ctx.callEndpoint(endpoint, payload)) as string[];
+                return [H_FOLDED, H_LEGACY, ...orig];
+            }
+            if (endpoint === 'block.getBlockKramdowns' && payload.mode === 'md') {
+                const orig = (await base.ctx.callEndpoint(endpoint, payload)) as Record<string, string>;
+                return { ...orig, [H_FOLDED]: '# Folded', [H_LEGACY]: '## Legacy' };
+            }
+            return base.ctx.callEndpoint(endpoint, payload);
+        }
+    } as any;
+
+    // Self-folded heading (fold=1, heading-fold!=1) rejects @@ after
+    const foldedAfter = await prepareEditPlan(wrappedCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ after ${H_FOLDED}\nInserted`).ops
+    });
+    assert.equal(foldedAfter.ok, false);
+    if (!foldedAfter.ok) assert.equal(foldedAfter.issues[0]!.code, 'FOLDED_HEADING_AFTER_UNSUPPORTED');
+
+    // Legacy descendant marker (fold=1 && heading-fold=1) is NOT self-folded and remains allowed
+    const legacyAfter = await prepareEditPlan(wrappedCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ after ${H_LEGACY}\nInserted`).ops
+    });
+    assert.equal(legacyAfter.ok, true);
+    if (!legacyAfter.ok) return;
+    assert.equal(legacyAfter.plan.docBox, 'box1');
+    assert.equal(legacyAfter.plan.docPath, `/${DOC}.sy`);
+
+    // Moving document to another notebook/path fails verifyPlanFreshness
+    currentBox = 'box2';
+    const moved = await verifyPlanFreshness(wrappedCtx, legacyAfter.plan);
+    assert.equal(moved.fresh, false);
+    if (!moved.fresh) {
+        assert.match(moved.staleBlocks[0]!.reason, /notebook changed/i);
+    }
+});
+
+test('R2 pre-delete verification halts before deletes on truncation or unverifiable insert IDs, and insert order is checked by opIndex', async () => {
+    // 1. Mixed update + delete where update is silently truncated -> pre-delete verify blocks deleteBlock!
+    const { ctx, writeCalls, tmData } = makeDocCtx();
+    const prep = await prepareEditPlan(ctx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ set ${P1}\nLine one\nLine two\n\n@@ delete ${P2}`).ops
+    });
+    assert.equal(prep.ok, true);
+    if (!prep.ok) return;
+
+    const truncCtx = {
+        ...ctx,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.batchUpdateBlock') {
+                writeCalls.push({ endpoint, payload });
+                // Kernel silently drops "Line two"
+                tmData[P1] = `Line one\n{: id="${P1}"}`;
+                return [{ timestamp: 1, doOperations: [] }];
+            }
+            if (endpoint === 'block.getBlockKramdowns') {
+                const ids = payload.ids as string[];
+                const out: Record<string, string> = {};
+                for (const id of ids) out[id] = id === P1 ? `Line one\n{: id="${P1}"}` : (tmData[id] ?? '');
+                return out;
+            }
+            return ctx.callEndpoint(endpoint, payload);
+        }
+    } as any;
+
+    await assert.rejects(
+        () =>
+            executeEditPlan(truncCtx, prep.plan, undefined, {
+                beforeDeletes: async ({ completed, createdBlockIds, skippedDeletes }) => {
+                    await verifyExecutedPlan(truncCtx, prep.plan, createdBlockIds, {
+                        phase: 'pre-delete',
+                        completed,
+                        skippedDeletes
+                    });
+                }
+            }),
+        (err: unknown) =>
+            err instanceof CliError &&
+            err.errorType === 'PATCH_VERIFICATION_FAILED' &&
+            (err.details as any).partial === true &&
+            (err.details as any).skipped.length === 1 &&
+            (err.details as any).skipped[0].endpoint === 'block.deleteBlock'
+    );
+    assert.equal(writeCalls.some((c) => c.endpoint === 'block.deleteBlock'), false, 'deleteBlock must not run after failed pre-delete verify');
+
+    // 2. Same-slot insert order mismatch is caught via opIndex mapping
+    const { ctx: orderCtx, treeInfos: orderTree } = makeDocCtx();
+    const insPrep = await prepareEditPlan(orderCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ after ${P1}\nFirst\n\n@@ after ${P1}\nSecond`).ops
+    });
+    assert.equal(insPrep.ok, true);
+    if (!insPrep.ok) return;
+
+    const op1 = insPrep.plan.actions[0]!;
+    const op2 = insPrep.plan.actions[1]!;
+    assert.equal(op1.kind, 'insert');
+    assert.equal(op2.kind, 'insert');
+    if (op1.kind !== 'insert' || op2.kind !== 'insert') return;
+
+    const NEW_1 = '20260101000081-new0001';
+    const NEW_2 = '20260101000082-new0002';
+    orderTree[NEW_1] = { id: NEW_1, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument' };
+    orderTree[NEW_2] = { id: NEW_2, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument' };
+    const reversedOrderCtx = {
+        ...orderCtx,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.getDocBlocksOrders') {
+                // NEW_2 landed BEFORE NEW_1 (reversed!)
+                return [P1, NEW_2, NEW_1, P2, LIST, ITEM, ITEM_P, RICH_P, TABLE, TABS, TAB_ITEM, TAB_P, AV];
+            }
+            return orderCtx.callEndpoint(endpoint, payload);
+        }
+    } as any;
+
+    await assert.rejects(
+        () =>
+            verifyExecutedPlan(reversedOrderCtx, insPrep.plan, [NEW_2, NEW_1], {
+                phase: 'full',
+                completed: [
+                    { stepIndex: 1, label: 'ins2', endpoint: 'block.insertBlock', targetIds: [P1], opIndex: op2.opIndex, createdBlockIds: [NEW_2] },
+                    { stepIndex: 2, label: 'ins1', endpoint: 'block.insertBlock', targetIds: [P1], opIndex: op1.opIndex, createdBlockIds: [NEW_1] }
+                ]
+            }),
+        (err: unknown) =>
+            err instanceof CliError &&
+            err.errorType === 'PATCH_VERIFICATION_FAILED' &&
+            (err.details as any).verification.issues.some((i: any) => i.code === 'VERIFY_INSERT_ORDER_MISMATCH')
+    );
+
+    // 3. Pure insert without returned IDs passes gap count with explicit limited-verification warning
+    const noIdRes = await verifyExecutedPlan(reversedOrderCtx, insPrep.plan, [], {
+        phase: 'full',
+        completed: [
+            { stepIndex: 1, label: 'ins2', endpoint: 'block.insertBlock', targetIds: [P1], opIndex: op2.opIndex },
+            { stepIndex: 2, label: 'ins1', endpoint: 'block.insertBlock', targetIds: [P1], opIndex: op1.opIndex }
+        ]
+    });
+    assert.equal(noIdRes.passed, true);
+    assert.ok(noIdRes.warnings && noIdRes.warnings.some((w) => /order not verified/i.test(w)));
+
+    // 4. Unaddressed @@ text ignores HTML span attributes (data-href) so it does not cause false AMBIGUOUS_MATCH
+    const { ctx: attrCtx, tmData: attrTm } = makeDocCtx();
+    attrTm[RICH_P] = `Click <span data-type="a" data-href="https://example.org/Unique">here</span>{: custom-source="keep"}\n{: id="${RICH_P}"}`;
+    const unaddr = await prepareEditPlan(attrCtx, {
+        docId: DOC,
+        ops: parsePatchDsl('@@ text\n<<<\nUnique\n===\nUpdated\n>>>').ops
+    });
+    assert.equal(unaddr.ok, true);
+    if (unaddr.ok) {
+        assert.equal(unaddr.plan.actions[0]!.targetId, P2);
+    }
+});
