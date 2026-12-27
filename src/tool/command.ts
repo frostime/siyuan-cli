@@ -348,7 +348,7 @@ function buildToolSubCommand(tool: ToolSchema) {
                 Object.entries(tool.input.properties).map(([field, prop]) => [
                     field,
                     prop.type === 'boolean'
-                        ? { type: 'boolean', description: prop.description ?? field, default: false }
+                        ? { type: 'boolean', description: prop.description ?? field }
                         : { type: 'string', allowEmpty: true, description: prop.description ?? field }
                 ])
             )

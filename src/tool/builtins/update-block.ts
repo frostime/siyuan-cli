@@ -5,6 +5,7 @@ import {
     PRESERVED_BLOCK_NAMED_ATTRS,
     PHYSICAL_CONTAINER_BLOCK_TYPES,
     EDITABLE_LEAF_TYPES,
+    classifyBlockEditCapability,
     findUnrestorableBlockAttrs,
     normalizeBlockType
 } from '@/shared/block-safety.js';
@@ -27,7 +28,7 @@ export const tool: ToolSchema = {
     id: 'update-block',
     summary: 'Update safe leaf block content (preserves attributes and locks block types by default)',
     description:
-        'Updates ordinary Markdown leaf blocks (p, h, c, m) and restores custom-* and built-in block attributes (bookmark, name, alias, memo, style, fold, heading-fold). Sends lockType=true per item by default (SiYuan >= 3.8.0; empty paragraphs remain exempt; pass per-item "lockType": false to intentionally change block type). Rejects document roots, container blocks that may hold protected descendants, tables, and native/opaque blocks. If attribute restoration fails, the content may already have changed.',
+        'Replaces the full body of leaf blocks (p, h, c, m) with the supplied Markdown or TextMark content, preserving block-level custom-* and built-in attributes (bookmark, name, alias, memo, style, fold, heading-fold). Inline styles, memos, and span attributes are part of block content and are not auto-restored when omitted from new data. Sends lockType=true per item by default (SiYuan >= 3.8.0; empty paragraphs remain exempt; pass per-item "lockType": false to intentionally change block type). Rejects document roots, container blocks, tables, and native/opaque blocks.',
     tags: ['write'],
     operation: 'edit',
 
@@ -40,14 +41,16 @@ export const tool: ToolSchema = {
             blocks: {
                 type: 'string',
                 description:
-                    'JSON array of {id, data, lockType?} objects (leaf block ID, new Markdown, and optional per-item lockType; defaults to true). Use --dry-run to preview target IDs and preserved attributes.'
+                    'JSON array of {id, data, lockType?} objects (leaf block ID, complete new Markdown or TextMark body, and optional per-item lockType; defaults to true). Use --dry-run to preview target IDs, preserved block attrs, and rich-inline format hints.'
             }
         }
     },
     cli: {
-        guideline: `Check each target with tool get-block-info and a bounded tool get-block-content --showId true.
-Target individual leaf blocks rather than containers. Unsupported structures (tables, tabs, mindmaps, databases, custom/HTML/embed blocks) should be edited directly in SiYuan.
-For broad rewrites on clean plain-block documents, first read: siyuan-cli skill read recipes/edit-content.md`,
+        guideline: `Use tool update-block when intentionally replacing the complete body of known leaf blocks (p, h, c, m).
+For small local text edits that must preserve untouched links, styles, memos, or span attributes, prefer: siyuan-cli tool patch
+Inspect targets first with tool get-block-info and tool get-block-content <id> --edit true (add --format textmark when preserving rich inline content).
+Unsupported structures (tables, tabs, mindmaps, databases, custom/HTML/embed blocks) should be edited directly in SiYuan.
+Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         allowSource: { blocks: ['literal', 'file', 'stdin'] },
         examples: [
             {
@@ -208,23 +211,55 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
             if (preserved) savedAttrs.set(id, preserved);
         }
 
-        // 4. Dry-run: report what would happen
+        // 4. Dry-run: report what would happen (plus non-blocking format hint if target needs TextMark)
         if (ctx.args.dryRun) {
+            let tmMap: Record<string, string> | undefined;
+            try {
+                tmMap = await ctx.callEndpoint<Record<string, string>>(
+                    'block.getBlockKramdowns',
+                    { ids, mode: 'textmark' },
+                    { bypassPermission: true }
+                );
+            } catch {
+                // Advisory dry-run format hint is best-effort
+            }
+
+            const dryRunWarnings: string[] = [];
             const preview = ids.map((id) => {
                 const keys = savedAttrs.get(id) ? Object.keys(savedAttrs.get(id)!) : [];
                 const customAttrs = keys.filter((k) => k.startsWith('custom-'));
                 const namedAttrs = keys.filter((k) => !k.startsWith('custom-'));
+                const row = existingById.get(id)!;
+                const tmRaw = tmMap?.[id];
+                const cap =
+                    typeof tmRaw === 'string'
+                        ? classifyBlockEditCapability({
+                              type: normalizeBlockType(row.type),
+                              attrs: attrsResponse[id],
+                              ial: row.ial,
+                              textmarkKramdown: tmRaw
+                          })
+                        : undefined;
+                if (cap?.mode === 'textmark') {
+                    dryRunWarnings.push(
+                        `Block ${id}: ${cap.reason ?? 'contains rich inline markup'}. Whole-block replacement with plain Markdown will overwrite existing inline markup/attributes; pass TextMark data (read via \`tool get-block-content ${id} --edit true --format textmark\`) or use \`tool patch @@ text\` to preserve untouched parts.`
+                    );
+                }
                 return {
                     id,
                     exists: true,
                     customAttrs,
-                    ...(namedAttrs.length > 0 ? { namedAttrs } : {})
+                    ...(namedAttrs.length > 0 ? { namedAttrs } : {}),
+                    ...(cap ? { contentFormat: cap.mode, ...(cap.mode === 'textmark' && cap.reason ? { formatReason: cap.reason } : {}) } : {})
                 };
             });
             const withAttrs = preview.filter((p) => p.customAttrs.length > 0 || (p.namedAttrs?.length ?? 0) > 0).length;
+            const richCount = dryRunWarnings.length;
+            const richNote = richCount > 0 ? `; ${richCount} with rich inline content (see warnings)` : '';
             return {
-                content: `[dry-run] Would update ${blocks.length} block(s) (${withAttrs} with attrs to preserve, lockType=true by default).`,
-                details: { dryRun: true, blocks: preview }
+                content: `[dry-run] Would update ${blocks.length} block(s) (${withAttrs} with attrs to preserve, lockType=true by default${richNote}).`,
+                details: { dryRun: true, blocks: preview },
+                ...(dryRunWarnings.length > 0 ? { warnings: dryRunWarnings } : {})
             };
         }
 

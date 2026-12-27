@@ -12,12 +12,22 @@ import type { BlockTreeInfo } from '@/api/endpoints/block/getBlockTreeInfos.js';
 import { CliError, ExitCode } from '@/shared/errors.js';
 import { normalizeBlockType, splitTrailingBlockIal } from '@/shared/block-safety.js';
 import type {
+    ExecutedStepRecord,
     PatchVerificationResult,
     ResolvedDeleteOp,
     ResolvedInsertOp,
     ResolvedUpdateOp,
     StoredEditPlan
 } from './types.js';
+import type { SkippedStepRecord } from './executor.js';
+
+export type VerifyPhase = 'full' | 'pre-delete' | 'post-delete';
+
+export interface VerifyPlanOptions {
+    phase?: VerifyPhase;
+    completed?: ExecutedStepRecord[];
+    skippedDeletes?: SkippedStepRecord[];
+}
 
 function normalizeBodyForCompare(raw: string): string {
     return splitTrailingBlockIal(raw)
@@ -47,16 +57,126 @@ function bodyContainsToken(liveBody: string, livePlain: string, token: string): 
     return plainToken.length > 0 && livePlain.includes(plainToken);
 }
 
+function resolveInsertGapBounds(
+    ins: ResolvedInsertOp,
+    survivingPre: string[]
+): { leftBound: string | null; rightBound: string | null; anchorMissing: boolean } {
+    if (ins.verb === 'prepend') {
+        return { leftBound: null, rightBound: survivingPre[0] ?? null, anchorMissing: false };
+    }
+    if (ins.verb === 'append') {
+        return {
+            leftBound: survivingPre.length > 0 ? survivingPre[survivingPre.length - 1]! : null,
+            rightBound: null,
+            anchorMissing: false
+        };
+    }
+    const idx = survivingPre.indexOf(ins.targetId);
+    if (idx === -1) {
+        return { leftBound: null, rightBound: null, anchorMissing: true };
+    }
+    if (ins.verb === 'before') {
+        return {
+            leftBound: idx > 0 ? survivingPre[idx - 1]! : null,
+            rightBound: ins.targetId,
+            anchorMissing: false
+        };
+    }
+    return {
+        leftBound: ins.targetId,
+        rightBound: idx + 1 < survivingPre.length ? survivingPre[idx + 1]! : null,
+        anchorMissing: false
+    };
+}
+
 export async function verifyExecutedPlan(
     ctx: ToolContext,
     plan: StoredEditPlan,
-    createdBlockIds: string[]
+    createdBlockIds: string[],
+    opts: VerifyPlanOptions = {}
 ): Promise<PatchVerificationResult> {
+    const phase: VerifyPhase = opts.phase ?? 'full';
     const updates = plan.actions.filter((a): a is ResolvedUpdateOp => a.kind === 'update');
     const inserts = plan.actions.filter((a): a is ResolvedInsertOp => a.kind === 'insert');
     const deletes = plan.actions.filter((a): a is ResolvedDeleteOp => a.kind === 'delete');
     const issues: Array<{ id: string; code: string; message: string }> = [];
+    const warnings: string[] = [];
 
+    // Fast post-delete verification: deletes disappeared AND previously verified update/insert IDs survive.
+    if (phase === 'post-delete') {
+        let docOrder: string[];
+        try {
+            docOrder = await ctx.callEndpoint<string[]>('block.getDocBlocksOrders', { id: plan.docId });
+            if (!Array.isArray(docOrder)) throw new Error('Document traversal is unavailable.');
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            throw new CliError(
+                ExitCode.GENERAL,
+                'PATCH_VERIFICATION_FAILED',
+                `Post-delete verification failed during read-back: ${message}. Writes HAVE ALREADY OCCURRED — do NOT replay this plan.`,
+                'Inspect the live document (`tool get-block-content <doc-id> --edit true`) before taking any further action.',
+                {
+                    planId: plan.planId,
+                    docId: plan.docId,
+                    writesOccurred: true,
+                    createdBlockIds,
+                    readError: message
+                }
+            );
+        }
+        const docOrderSet = new Set(docOrder);
+        for (const d of deletes) {
+            if (docOrderSet.has(d.targetId)) {
+                issues.push({
+                    id: d.targetId,
+                    code: 'VERIFY_DELETE_STILL_EXISTS',
+                    message: `Deleted block ${d.targetId} still appears in the live document tree.`
+                });
+            }
+        }
+        for (const u of updates) {
+            if (!docOrderSet.has(u.targetId)) {
+                issues.push({
+                    id: u.targetId,
+                    code: 'VERIFY_BLOCK_MISSING',
+                    message: `Updated block ${u.targetId} disappeared from the live document tree after deletes.`
+                });
+            }
+        }
+        for (const cid of createdBlockIds) {
+            if (!docOrderSet.has(cid)) {
+                issues.push({
+                    id: cid,
+                    code: 'VERIFY_CREATED_MISSING',
+                    message: `Previously confirmed inserted block ${cid} disappeared from the live document tree after deletes.`
+                });
+            }
+        }
+        const verification: PatchVerificationResult = {
+            passed: issues.length === 0,
+            checkedBlocks: deletes.length + updates.length + createdBlockIds.length,
+            issues
+        };
+        if (!verification.passed) {
+            const summary = issues.map((i) => `${i.code} (${i.id}): ${i.message}`).join('; ');
+            throw new CliError(
+                ExitCode.GENERAL,
+                'PATCH_VERIFICATION_FAILED',
+                `Post-delete verification failed (${issues.length} issue(s)): ${summary}. Writes HAVE ALREADY OCCURRED — do NOT replay this plan.`,
+                'Inspect the live document (`tool get-block-content <doc-id> --edit true`) before issuing any new patch.',
+                {
+                    planId: plan.planId,
+                    docId: plan.docId,
+                    writesOccurred: true,
+                    createdBlockIds,
+                    verification
+                }
+            );
+        }
+        return verification;
+    }
+
+    const checkDeletes = phase === 'full' && deletes.length > 0;
     const treeInfos: Record<string, BlockTreeInfo> = {};
     const liveMd: Record<string, string> = {};
     const liveTm: Record<string, string> = {};
@@ -74,7 +194,7 @@ export async function verifyExecutedPlan(
     try {
         // SiYuan rejects the entire getBlockTreeInfos request if it names a deleted ID.
         // Check absence against the live document traversal, not a failed lookup.
-        if (inserts.length || deletes.length) {
+        if (inserts.length || checkDeletes) {
             docOrder = await ctx.callEndpoint<string[]>('block.getDocBlocksOrders', { id: plan.docId });
             if (!Array.isArray(docOrder)) throw new Error('Document traversal is unavailable.');
         }
@@ -116,15 +236,17 @@ export async function verifyExecutedPlan(
         }
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        const label = phase === 'pre-delete' ? 'Pre-delete verification' : 'Post-write verification';
         throw new CliError(
             ExitCode.GENERAL,
             'PATCH_VERIFICATION_FAILED',
-            `Post-write verification failed during read-back: ${message}. Writes HAVE ALREADY OCCURRED — do NOT replay this plan.`,
+            `${label} failed during read-back: ${message}. Writes HAVE ALREADY OCCURRED — do NOT replay this plan.`,
             'Inspect the live document (`tool get-block-content <doc-id> --edit true`) before taking any further action.',
             {
                 planId: plan.planId,
                 docId: plan.docId,
                 writesOccurred: true,
+                ...(phase === 'pre-delete' ? { partial: true, completed: opts.completed ?? [], skipped: opts.skippedDeletes ?? [] } : {}),
                 createdBlockIds,
                 readError: message
             }
@@ -232,18 +354,20 @@ export async function verifyExecutedPlan(
         }
     }
 
-    // 2. Verify deletes disappeared from live tree
-    for (const d of deletes) {
-        if (docOrder.includes(d.targetId)) {
-            issues.push({
-                id: d.targetId,
-                code: 'VERIFY_DELETE_STILL_EXISTS',
-                message: `Deleted block ${d.targetId} still appears in the live document tree.`
-            });
+    // 2. Verify deletes disappeared from live tree (only when deletes have already executed)
+    if (checkDeletes) {
+        for (const d of deletes) {
+            if (docOrder.includes(d.targetId)) {
+                issues.push({
+                    id: d.targetId,
+                    code: 'VERIFY_DELETE_STILL_EXISTS',
+                    message: `Deleted block ${d.targetId} still appears in the live document tree.`
+                });
+            }
         }
     }
 
-    // 3. Verify inserts (never pass with 0 checks when createdBlockIds is empty!)
+    // 3. Verify inserts: anchor-bounded gaps, per-op direct new IDs, and declared opIndex order
     if (inserts.length > 0) {
         const liveChildrenByParent = new Map<string, string[]>();
         for (const id of docOrder) {
@@ -264,46 +388,153 @@ export async function verifyExecutedPlan(
             }
         }
 
-        // Check each target parent gained at least as many new child IDs as insert ops into that parent
-        const insertCountByParent = new Map<string, { count: number; preChildren: Set<string> }>();
-        for (const ins of inserts) {
-            const entry = insertCountByParent.get(ins.parentId) ?? {
-                count: 0,
-                preChildren: new Set(ins.preInsertParentChildren)
-            };
-            entry.count++;
-            insertCountByParent.set(ins.parentId, entry);
+        // Map per-op createdBlockIds via explicit opIndex on completed steps
+        const createdByOpIndex = new Map<number, string[]>();
+        const hasCompletedMap = Array.isArray(opts.completed);
+        if (opts.completed) {
+            for (const step of opts.completed) {
+                if (step.opIndex !== undefined && step.createdBlockIds?.length) {
+                    createdByOpIndex.set(step.opIndex, step.createdBlockIds);
+                }
+            }
         }
-        for (const [parentId, info] of insertCountByParent.entries()) {
+
+        const deletedSet = checkDeletes ? new Set(deletes.map((d) => d.targetId)) : new Set<string>();
+
+        // Group inserts by canonical slot (parentId + verb + targetId) in declared opIndex order
+        const slotGroups = new Map<string, ResolvedInsertOp[]>();
+        for (const ins of inserts) {
+            const key = `${ins.parentId}|${ins.verb}|${ins.targetId}`;
+            const list = slotGroups.get(key) ?? [];
+            list.push(ins);
+            slotGroups.set(key, list);
+        }
+
+        for (const slotOps of slotGroups.values()) {
+            slotOps.sort((a, b) => a.opIndex - b.opIndex);
+            const sample = slotOps[0]!;
+            const parentId = sample.parentId;
+            const preSet = new Set(sample.preInsertParentChildren);
+            const survivingPre = sample.preInsertParentChildren.filter((id) => !deletedSet.has(id));
             const liveKids = liveChildrenByParent.get(parentId) ?? [];
-            const newKids = liveKids.filter((kid) => !info.preChildren.has(kid));
-            if (newKids.length < info.count) {
+
+            const bounds = resolveInsertGapBounds(sample, survivingPre);
+            if (bounds.anchorMissing) {
+                issues.push({
+                    id: sample.targetId,
+                    code: 'VERIFY_INSERT_ANCHOR_MISSING',
+                    message: `Insert anchor ${sample.targetId} was missing from surviving parent children.`
+                });
+                continue;
+            }
+
+            const leftPos = bounds.leftBound ? liveKids.indexOf(bounds.leftBound) : -1;
+            const rightPos = bounds.rightBound ? liveKids.indexOf(bounds.rightBound) : liveKids.length;
+            if (
+                (bounds.leftBound !== null && leftPos === -1) ||
+                (bounds.rightBound !== null && rightPos === -1) ||
+                leftPos >= rightPos
+            ) {
+                issues.push({
+                    id: sample.targetId,
+                    code: 'VERIFY_INSERT_ANCHOR_MISSING',
+                    message: `Expected insert gap around ${sample.verb} ${sample.targetId} under parent ${parentId} could not be located in live tree.`
+                });
+                continue;
+            }
+
+            const gapKids = liveKids.slice(leftPos + 1, rightPos);
+            const newKidsInGap = gapKids.filter((kid) => !preSet.has(kid));
+            if (newKidsInGap.length < slotOps.length) {
                 issues.push({
                     id: parentId,
                     code: 'VERIFY_INSERT_NOT_OBSERVED',
-                    message: `Expected at least ${info.count} newly inserted block(s) under parent ${parentId}, but observed ${newKids.length} new child block(s) in live tree.`
+                    message: `Expected at least ${slotOps.length} newly inserted block(s) at ${sample.verb} ${sample.targetId} under parent ${parentId}, but observed ${newKidsInGap.length} new child block(s) in that gap.`
                 });
+            }
+
+            // Per-op direct ID placement & declared-order checks when step records are available
+            if (hasCompletedMap) {
+                let prevMaxPos: number | undefined;
+                for (const op of slotOps) {
+                    const rawIds = createdByOpIndex.get(op.opIndex) ?? [];
+                    const directIds = rawIds.filter((cid) => treeInfos[cid]?.parentID === parentId);
+                    if (rawIds.length > 0 && directIds.length === 0) {
+                        issues.push({
+                            id: op.targetId,
+                            code: 'VERIFY_INSERT_WRONG_PARENT',
+                            message: `Insert operation #${op.opIndex} (${op.verb} ${op.targetId}) returned block ID(s) (${rawIds.join(', ')}) none of which are direct children of parent ${parentId}.`
+                        });
+                        continue;
+                    }
+                    if (directIds.length === 0) {
+                        if (phase === 'pre-delete') {
+                            issues.push({
+                                id: op.targetId,
+                                code: 'VERIFY_INSERT_UNVERIFIABLE_BEFORE_DELETE',
+                                message: `Insert operation #${op.opIndex} (${op.verb} ${op.targetId}) returned no verifiable block IDs; refusing to proceed with subsequent deletions.`
+                            });
+                        } else {
+                            warnings.push(
+                                `Limited insert verification for op #${op.opIndex} (${op.verb} ${op.targetId}): kernel returned no block IDs; verified new block count in target gap only (order not verified).`
+                            );
+                        }
+                        continue;
+                    }
+
+                    const positions: number[] = [];
+                    for (const cid of directIds) {
+                        const pos = liveKids.indexOf(cid);
+                        if (pos <= leftPos || pos >= rightPos) {
+                            issues.push({
+                                id: cid,
+                                code: 'VERIFY_INSERT_WRONG_POSITION',
+                                message: `Inserted block ${cid} from op #${op.opIndex} (${op.verb} ${op.targetId}) did not land inside the expected gap under parent ${parentId}.`
+                            });
+                        } else {
+                            positions.push(pos);
+                        }
+                    }
+
+                    if (positions.length > 0) {
+                        const minPos = Math.min(...positions);
+                        const maxPos = Math.max(...positions);
+                        if (prevMaxPos !== undefined && minPos <= prevMaxPos) {
+                            issues.push({
+                                id: op.targetId,
+                                code: 'VERIFY_INSERT_ORDER_MISMATCH',
+                                message: `Insert operation #${op.opIndex} (${op.verb} ${op.targetId}) landed out of declared order relative to earlier insert(s) in the same slot.`
+                            });
+                        }
+                        prevMaxPos = maxPos;
+                    }
+                }
             }
         }
     }
 
     const verification: PatchVerificationResult = {
         passed: issues.length === 0,
-        checkedBlocks: checkIds.length + deletes.length,
-        issues
+        checkedBlocks: checkIds.length + (checkDeletes ? deletes.length : 0),
+        issues,
+        ...(warnings.length > 0 ? { warnings } : {})
     };
 
     if (!verification.passed) {
         const summary = issues.map((i) => `${i.code} (${i.id}): ${i.message}`).join('; ');
+        const label = phase === 'pre-delete'
+            ? 'Pre-delete verification failed (subsequent deletions skipped)'
+            : 'Post-write verification failed';
         throw new CliError(
             ExitCode.GENERAL,
             'PATCH_VERIFICATION_FAILED',
-            `Post-write verification failed (${issues.length} issue(s)): ${summary}. Writes HAVE ALREADY OCCURRED — do NOT replay this plan.`,
+            `${label} (${issues.length} issue(s)): ${summary}. Writes HAVE ALREADY OCCURRED — do NOT replay this plan.`,
             'Inspect the live document (`tool get-block-content <doc-id> --edit true`) before issuing any new patch.',
             {
                 planId: plan.planId,
                 docId: plan.docId,
                 writesOccurred: true,
+                ...(phase === 'pre-delete' ? { partial: true, completed: opts.completed ?? [], skipped: opts.skippedDeletes ?? [] } : {}),
                 createdBlockIds,
                 verification
             }

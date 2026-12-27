@@ -1,6 +1,11 @@
 import type { ToolSchema } from '@/shared/schema.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
 import {
+    classifyBlockEditCapability,
+    normalizeBlockType,
+    parseIalAttrKeys
+} from '@/shared/block-safety.js';
+import {
     blockTypeLabel,
     buildOutgoingRefsSql,
     OUTGOING_REF_DISPLAY_LIMIT,
@@ -37,8 +42,16 @@ interface BlockRow {
     subtype: string;
     content: string;
     markdown: string;
+    ial?: string;
     created: string;
     updated: string;
+}
+
+interface FormatSummaryBucket {
+    kind: string;
+    count: number;
+    truncated?: boolean;
+    blockIds: string[];
 }
 
 interface ChildBlockRow {
@@ -61,7 +74,56 @@ interface OutlineNode {
 // ————— helpers —————
 
 /** Block types that can contain child blocks in SiYuan. */
-const CONTAINER_TYPES = new Set(['d', 'b', 'l', 'i', 's']);
+const CONTAINER_TYPES = new Set(['d', 'b', 'l', 'i', 's', 'callout', 'tabs', 'tab']);
+const DOC_SUMMARY_QUERY_CAP = 2000;
+const DOC_SUMMARY_SAMPLE_IDS = 5;
+
+const SPECIAL_STRUCTURE_LABELS: Readonly<Record<string, string>> = {
+    t: 'table',
+    s: 'superblock'
+};
+
+function labelSpecialStructureType(rawType: string): string {
+    return SPECIAL_STRUCTURE_LABELS[rawType] ?? rawType;
+}
+
+function buildBuckets(
+    map: Map<string, Set<string>>,
+    orderMap: Map<string, number> | undefined,
+    truncated: boolean
+): FormatSummaryBucket[] {
+    const out: FormatSummaryBucket[] = [];
+    for (const [kind, idSet] of map.entries()) {
+        if (idSet.size === 0) continue;
+        const ids = [...idSet];
+        if (orderMap && orderMap.size > 0) {
+            ids.sort(
+                (a, b) =>
+                    (orderMap.get(a) ?? Number.MAX_SAFE_INTEGER) -
+                    (orderMap.get(b) ?? Number.MAX_SAFE_INTEGER)
+            );
+        }
+        out.push({
+            kind,
+            count: ids.length,
+            ...(truncated ? { truncated: true } : {}),
+            blockIds: ids.slice(0, DOC_SUMMARY_SAMPLE_IDS)
+        });
+    }
+    return out;
+}
+
+function formatSummarySection(title: string, buckets: FormatSummaryBucket[]): string[] {
+    if (buckets.length === 0) return [];
+    const lines = [`  ${title}:`];
+    for (const b of buckets) {
+        const countStr = b.truncated ? `${b.count}+` : String(b.count);
+        const remaining = b.count - b.blockIds.length;
+        const more = remaining > 0 ? ` (+${remaining} more)` : b.truncated ? ' (+more)' : '';
+        lines.push(`    ${b.kind} (${countStr}): ${b.blockIds.join(', ')}${more}`);
+    }
+    return lines;
+}
 
 function parseHeadingLevel(subtype: string | undefined): number | null {
     if (!subtype) return null;
@@ -220,8 +282,9 @@ function formatOutgoingRefs(rows: OutgoingRefRow[]): string[] {
 
 export const tool: ToolSchema = {
     id: 'get-block-info',
-    summary: 'Get metadata for blocks; document output includes TOC, child count, and outgoing refs',
-    tags: ['read'],    operation: 'read',
+    summary: 'Get metadata for blocks; includes format hints, special structures, TOC, and refs',
+    tags: ['read'],
+    operation: 'read',
 
     classification: { action: 'read', domain: 'content' },
     input: {
@@ -254,11 +317,29 @@ export const tool: ToolSchema = {
 
         const escaped = idList.map((id) => `'${escapeSqliteLiteral(id)}'`).join(', ');
         const rows = await ctx.callEndpoint<BlockRow[]>('query.sql', {
-            stmt: `SELECT id, box, path, hpath, root_id, parent_id, type, subtype, content, markdown, created, updated
+            stmt: `SELECT id, box, path, hpath, root_id, parent_id, type, subtype, content, markdown, ial, created, updated
   FROM blocks WHERE id IN (${escaped}) LIMIT ${idList.length}`
         });
 
         const rowMap = new Map(rows.map((r) => [r.id, r]));
+
+        // Best-effort live TextMark batch fetch for non-document blocks to compute advisory format hints.
+        const nonDocIds = idList.filter((bid) => {
+            const r = rowMap.get(bid);
+            return Boolean(r && r.type !== 'd');
+        });
+        let liveTextmarkMap: Record<string, string> | undefined;
+        if (nonDocIds.length > 0) {
+            try {
+                liveTextmarkMap = await ctx.callEndpoint<Record<string, string>>(
+                    'block.getBlockKramdowns',
+                    { ids: nonDocIds, mode: 'textmark' }
+                );
+            } catch {
+                // Advisory format hint is best-effort
+            }
+        }
+
         const results: Record<string, unknown>[] = [];
 
         for (const id of idList) {
@@ -324,14 +405,44 @@ export const tool: ToolSchema = {
                 safety.backlinkCount = -1;
             }
 
-            // 2. Custom attrs (own)
+            // 2. Custom attrs (own, block-level only — excludes inline span attrs where type='s')
             try {
                 const attrRows = await ctx.callEndpoint<Array<{ name: string; value: string }>>('query.sql', {
-                    stmt: `SELECT name, value FROM attributes WHERE block_id = '${escapeSqliteLiteral(row.id)}' AND name LIKE 'custom-%'`
+                    stmt: `SELECT name, value FROM attributes WHERE block_id = '${escapeSqliteLiteral(row.id)}' AND type = 'b' AND name LIKE 'custom-%'`
                 });
                 if (attrRows.length > 0) safety.ownCustomAttrs = attrRows.map((r) => r.name);
             } catch {
                 // best-effort
+            }
+
+            // 2b. Single-block advisory content format hint (live read; NOT a write permission)
+            if (row.type !== 'd') {
+                const tmRaw = liveTextmarkMap?.[row.id];
+                const normType = normalizeBlockType(row.type);
+                const structuralOnly =
+                    normType === 'tabs' ||
+                    normType === 'tab' ||
+                    normType === 't' ||
+                    normType === 'tb' ||
+                    normType === 'av' ||
+                    normType === 'mindmap' ||
+                    normType === 'mindmap_item' ||
+                    normType === 'custom' ||
+                    normType === 'html' ||
+                    normType === 'query_embed' ||
+                    normType === 'audio' ||
+                    normType === 'video' ||
+                    normType === 'iframe' ||
+                    normType === 'widget';
+                if (typeof tmRaw === 'string' || structuralOnly) {
+                    const cap = classifyBlockEditCapability({
+                        type: row.type,
+                        ial: row.ial,
+                        ...(typeof tmRaw === 'string' ? { textmarkKramdown: tmRaw } : {})
+                    });
+                    entry.contentFormat = cap.mode === 'unsupported' ? 'anchor-only' : cap.mode;
+                    if (cap.reason) entry.formatReason = cap.reason;
+                }
             }
 
             // 3. AV binding (raw kernel API)
@@ -368,15 +479,102 @@ export const tool: ToolSchema = {
                 entry.contentLength = sumLengths(childBlocks.map((b) => b.content));
                 entry.markdownLength = sumLengths(childBlocks.map((b) => b.markdown));
 
-                // 4. In-doc custom attrs (children)
+                // 4. In-doc custom attrs (children, block-level type='b' only)
                 const escapedRowId = escapeSqliteLiteral(row.id);
                 try {
                     const inDocCustom = await ctx.callEndpoint<Array<{ cnt: number }>>('query.sql', {
-                        stmt: `SELECT COUNT(*) AS cnt FROM attributes WHERE block_id IN (SELECT id FROM blocks WHERE root_id='${escapedRowId}' AND id!='${escapedRowId}') AND name LIKE 'custom-%'`
+                        stmt: `SELECT COUNT(*) AS cnt FROM attributes WHERE type = 'b' AND block_id IN (SELECT id FROM blocks WHERE root_id='${escapedRowId}' AND id!='${escapedRowId}') AND name LIKE 'custom-%'`
                     });
                     safety.inDocCustomAttrCount = inDocCustom[0]?.cnt ?? 0;
                 } catch {
                     // best-effort
+                }
+
+                // 4b. Indexed document-level special structures and textmark-recommended blocks (advisory only)
+                try {
+                    const specialRows = await ctx.callEndpoint<
+                        Array<{ id: string; box?: string; path?: string; type: string }>
+                    >('query.sql', {
+                        stmt: `SELECT id, box, path, type FROM blocks
+  WHERE root_id = '${escapedRowId}'
+    AND type NOT IN ('d','p','h','l','i','b','c','m','tb','tab')
+  LIMIT ${DOC_SUMMARY_QUERY_CAP + 1}`
+                    });
+                    const specialTruncated = specialRows.length > DOC_SUMMARY_QUERY_CAP;
+                    const specialMap = new Map<string, Set<string>>();
+                    const tabsIds = new Set<string>();
+                    for (const sr of specialRows.slice(0, DOC_SUMMARY_QUERY_CAP)) {
+                        if (!sr.id || !sr.type) continue;
+                        const label = labelSpecialStructureType(sr.type);
+                        if (!specialMap.has(label)) specialMap.set(label, new Set());
+                        specialMap.get(label)!.add(sr.id);
+                        if (sr.type === 'tabs') tabsIds.add(sr.id);
+                    }
+
+                    const spanRows = await ctx.callEndpoint<
+                        Array<{ id: string; box?: string; path?: string; type?: string; ial?: string; markdown?: string }>
+                    >('query.sql', {
+                        stmt: `SELECT block_id AS id, box, path, type, ial, markdown FROM spans
+  WHERE root_id = '${escapedRowId}'
+    AND (
+      ial != ''
+      OR (' ' || type || ' ') LIKE '% inline-memo %'
+      OR (' ' || type || ' ') LIKE '% text %'
+      OR (' ' || type || ' ') LIKE '% file-annotation-ref %'
+      OR ((' ' || type || ' ') LIKE '% inline-math %' AND markdown LIKE '%_esc_newline_%')
+    )
+  LIMIT ${DOC_SUMMARY_QUERY_CAP + 1}`
+                    });
+                    const spanTruncated = spanRows.length > DOC_SUMMARY_QUERY_CAP;
+                    const textmarkMap = new Map<string, Set<string>>();
+                    if (tabsIds.size > 0) textmarkMap.set('tabs', tabsIds);
+                    for (const sp of spanRows.slice(0, DOC_SUMMARY_QUERY_CAP)) {
+                        if (!sp.id) continue;
+                        const padded = ` ${sp.type ?? ''} `;
+                        if (padded.includes(' inline-memo ')) {
+                            if (!textmarkMap.has('inline-memo')) textmarkMap.set('inline-memo', new Set());
+                            textmarkMap.get('inline-memo')!.add(sp.id);
+                        }
+                        if (parseIalAttrKeys(sp.ial).length > 0) {
+                            if (!textmarkMap.has('inline-attrs')) textmarkMap.set('inline-attrs', new Set());
+                            textmarkMap.get('inline-attrs')!.add(sp.id);
+                        }
+                        if (padded.includes(' text ')) {
+                            if (!textmarkMap.has('styled-text')) textmarkMap.set('styled-text', new Set());
+                            textmarkMap.get('styled-text')!.add(sp.id);
+                        }
+                        if (padded.includes(' file-annotation-ref ')) {
+                            if (!textmarkMap.has('file-annotation-ref')) textmarkMap.set('file-annotation-ref', new Set());
+                            textmarkMap.get('file-annotation-ref')!.add(sp.id);
+                        }
+                        if (padded.includes(' inline-math ') && (sp.markdown ?? '').includes('_esc_newline_')) {
+                            if (!textmarkMap.has('multiline-inline-math')) textmarkMap.set('multiline-inline-math', new Set());
+                            textmarkMap.get('multiline-inline-math')!.add(sp.id);
+                        }
+                    }
+
+                    let orderMap: Map<string, number> | undefined;
+                    if (specialMap.size > 0 || textmarkMap.size > 0) {
+                        try {
+                            const order = await ctx.callEndpoint<string[]>('block.getDocBlocksOrders', { id: row.id });
+                            if (Array.isArray(order)) {
+                                orderMap = new Map(order.map((bid, idx) => [bid, idx]));
+                            }
+                        } catch {
+                            // Document order is best-effort
+                        }
+                    }
+
+                    const specialStructures = buildBuckets(specialMap, orderMap, specialTruncated);
+                    const textmarkRecommended = buildBuckets(
+                        textmarkMap,
+                        orderMap,
+                        spanTruncated || (tabsIds.size > 0 && specialTruncated)
+                    );
+                    if (specialStructures.length > 0) entry.specialStructures = specialStructures;
+                    if (textmarkRecommended.length > 0) entry.textmarkRecommended = textmarkRecommended;
+                } catch {
+                    // Advisory indexed summary is best-effort; never infer absence on failure
                 }
 
                 // 5. In-doc external inbound refs (children)
@@ -479,7 +677,31 @@ export const tool: ToolSchema = {
             }
 
             if (entry.safety) {
-                lines.push(formatSafetyLine(entry.safety as Record<string, unknown>));
+                const safetyLine = formatSafetyLine(entry.safety as Record<string, unknown>);
+                if (safetyLine) lines.push(safetyLine);
+            }
+
+            if (entry.contentFormat) {
+                const reason = entry.formatReason ? ` (${entry.formatReason})` : '';
+                lines.push(`  content format: ${entry.contentFormat}${reason}`);
+            }
+
+            if (Array.isArray(entry.specialStructures) && entry.specialStructures.length > 0) {
+                lines.push(
+                    ...formatSummarySection(
+                        'special structures (indexed)',
+                        entry.specialStructures as FormatSummaryBucket[]
+                    )
+                );
+            }
+
+            if (Array.isArray(entry.textmarkRecommended) && entry.textmarkRecommended.length > 0) {
+                lines.push(
+                    ...formatSummarySection(
+                        'textmark recommended (indexed)',
+                        entry.textmarkRecommended as FormatSummaryBucket[]
+                    )
+                );
             }
 
             lines.push('');

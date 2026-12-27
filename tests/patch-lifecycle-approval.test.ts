@@ -137,7 +137,7 @@ function makeGuardHarness(opts: HarnessOptions) {
     const engine = PermissionEngine.fromPolicy(policy, fakeClient);
 
     const ctx: ToolContext = {
-        workspaceIdentity: { name: wsName, baseUrl, configPath: opts.configDir },
+        workspaceIdentity: { name: wsName, baseUrl, configPath: join(opts.configDir, 'config.yaml') },
         client: fakeClient,
         registry: endpointRegistry,
         permission: engine,

@@ -14,7 +14,7 @@ import { splitTrailingBlockIal } from '@/shared/block-safety.js';
  * even after a SINGLE newline (no blank line required) in Lute/CommonMark/SiYuan.
  */
 const BLOCK_INTERRUPTOR_LINE_RE =
-    /^\s*(?:#{1,6}(?:\s|$)|>\s?|[-*+]\s|\d+[.)]\s|`{3,}|~{3,}|(?:(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,})\s*$|={3,}\s*$|\$\$|:{3,}\s*tabs\b|\{\{\{|;;;|<\/?(?:div|table|audio|video|iframe|pre|script|style)\b|<!--)/i;
+    /^\s*(?:#{1,6}(?:\s|$)|>\s?|[-*+]\s|\d+[.)]\s|`{3,}|~{3,}|(?:(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,})\s*$|={3,}\s*$|\$\$|:{3,}\s*tabs\b|\{\{|;;;|<\/?(?:div|table|audio|video|iframe|pre|script|style)\b|<!--)/i;
 
 const LIST_ITEM_START_RE = /^\s*(?:[-*+]\s|\d+[.)]\s)/;
 const CODE_FENCE_OPEN_RE = /^(\s*)(`{3,}|~{3,})/;
@@ -313,7 +313,8 @@ export function validateContainerSetContent(opts: {
     }
 
     if (targetType === 'i') {
-        if (!/^(?:[-*+]\s|\d+[.)]\s)/.test(lines[0] ?? '')) {
+        const markerMatch = /^([-*+]\s+|\d+[.)]\s+)/.exec(lines[0] ?? '');
+        if (!markerMatch) {
             return {
                 ok: false,
                 code: 'INVALID_LIST_CONTENT',
@@ -321,15 +322,17 @@ export function validateContainerSetContent(opts: {
                 hint: 'To edit a paragraph inside the list item, use @@ set on the child paragraph ID.'
             };
         }
+        const minIndent = markerMatch[1]!.length;
         for (let i = 1; i < lines.length; i++) {
             const line = lines[i]!;
             if (line.trim() === '') continue;
-            if (!/^\s+/.test(line)) {
+            const indentWidth = leadingIndentWidth(line);
+            if (indentWidth < minIndent) {
                 return {
                     ok: false,
                     code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
-                    message: `Line ${i + 1} starts an unindented sibling ("${line.trim().slice(0, 32)}") inside @@ set-container on a single list item ("i"), which SiYuan silently truncates.`,
-                    hint: 'Indent continuation/sublist lines under the item, or use @@ after <item-id> to insert a sibling list item.'
+                    message: `Line ${i + 1} has insufficient indentation (${indentWidth} < ${minIndent}) inside @@ set-container on a single list item ("i") ("${line.trim().slice(0, 32)}"), which starts a sibling item or block that SiYuan silently truncates.`,
+                    hint: `Indent continuation/sublist lines by at least ${minIndent} spaces under the item, or use @@ after <item-id> to insert a sibling list item.`
                 };
             }
         }
@@ -338,9 +341,9 @@ export function validateContainerSetContent(opts: {
 
     if (targetType === 'l') {
         const firstLine = lines[0] ?? '';
-        const isUnordered = /^[-*+]\s/.test(firstLine);
-        const isOrdered = /^\d+[.)]\s/.test(firstLine);
-        if (!isUnordered && !isOrdered) {
+        const unorderedMatch = /^([-*+])\s/.exec(firstLine);
+        const orderedMatch = /^\d+([.)])\s/.exec(firstLine);
+        if (!unorderedMatch && !orderedMatch) {
             return {
                 ok: false,
                 code: 'INVALID_LIST_CONTENT',
@@ -348,17 +351,21 @@ export function validateContainerSetContent(opts: {
                 hint: 'To edit a paragraph inside a list item, use @@ set on the child paragraph ID.'
             };
         }
+        const bulletChar = unorderedMatch?.[1];
+        const orderedDelim = orderedMatch?.[1];
         for (let i = 1; i < lines.length; i++) {
             const line = lines[i]!;
             if (line.trim() === '') continue;
             if (/^\s+/.test(line)) continue;
-            const sameKind = isUnordered ? /^[-*+]\s/.test(line) : /^\d+[.)]\s/.test(line);
+            const sameKind = bulletChar
+                ? line.startsWith(`${bulletChar} `) || line.startsWith(`${bulletChar}\t`)
+                : new RegExp(`^\\d+\\${orderedDelim}\\s`).test(line);
             if (!sameKind) {
                 return {
                     ok: false,
                     code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
-                    message: `Line ${i + 1} breaks out of the list container ("${line.trim().slice(0, 32)}") into a second block, which SiYuan silently truncates.`,
-                    hint: 'Keep all top-level items in the same list type and indent nested content, or use @@ after <list-id> for sibling blocks.'
+                    message: `Line ${i + 1} breaks out of the list container ("${line.trim().slice(0, 32)}") into a second list or block, which SiYuan silently truncates.`,
+                    hint: 'Keep all top-level items using the same list marker/delimiter and indent nested content, or use @@ after <list-id> for sibling blocks.'
                 };
             }
         }
@@ -373,14 +380,212 @@ export function validateContainerSetContent(opts: {
     };
 }
 
+/** Compute column indentation width at the start of a line (tabs expand to 4 spaces). */
+function leadingIndentWidth(line: string): number {
+    let width = 0;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i]!;
+        if (ch === ' ') width += 1;
+        else if (ch === '\t') width += 4 - (width % 4);
+        else break;
+    }
+    return width;
+}
+
+/**
+ * Scan Markdown link/image destinations `](...)` on the same line, handling balanced
+ * nested parentheses (e.g. Wikipedia URLs `Title_(sub)/suffix`), escaped `\)`, angle-bracket
+ * destinations `<...>`, and optional quoted titles.
+ */
+function findMarkdownLinkDestRanges(body: string): Array<[number, number]> {
+    const ranges: Array<[number, number]> = [];
+    let pos = 0;
+    while (pos < body.length) {
+        const openIdx = body.indexOf('](', pos);
+        if (openIdx === -1) break;
+        const start = openIdx;
+        let i = openIdx + 2;
+        let depth = 1;
+        let inAngle = false;
+        let quote: '"' | "'" | null = null;
+        let closed = false;
+
+        while (i < body.length) {
+            const ch = body[i]!;
+            if (ch === '\n') break;
+            if (ch === '\\' && i + 1 < body.length && body[i + 1] !== '\n') {
+                i += 2;
+                continue;
+            }
+            if (quote) {
+                if (ch === quote) quote = null;
+                i++;
+                continue;
+            }
+            if (inAngle) {
+                if (ch === '>') inAngle = false;
+                i++;
+                continue;
+            }
+            if (ch === '<' && i === openIdx + 2) {
+                inAngle = true;
+                i++;
+                continue;
+            }
+            if ((ch === '"' || ch === "'") && i > openIdx + 2 && /\s/.test(body[i - 1]!)) {
+                quote = ch;
+                i++;
+                continue;
+            }
+            if (ch === '(') depth++;
+            else if (ch === ')') {
+                depth--;
+                if (depth === 0) {
+                    ranges.push([start, i + 1]);
+                    pos = i + 1;
+                    closed = true;
+                    break;
+                }
+            }
+            i++;
+        }
+
+        if (!closed) {
+            // Unclosed `](` on this line: protect conservatively to end of line
+            ranges.push([start, i]);
+            pos = i + 1;
+        }
+    }
+    return ranges;
+}
+
+/**
+ * Scan bare URLs (`https://...`, `http://...`, `siyuan://...`) allowing balanced
+ * parentheses inside the URL path while excluding unmatched trailing `)`.
+ */
+function findBareUrlRanges(body: string): Array<[number, number]> {
+    const ranges: Array<[number, number]> = [];
+    const re = /(?:https?|siyuan):\/\//gi;
+    for (const m of body.matchAll(re)) {
+        if (m.index === undefined) continue;
+        const start = m.index;
+        let i = start + m[0].length;
+        let parenDepth = 0;
+        while (i < body.length) {
+            const ch = body[i]!;
+            if (/[\s<>"'[\]]/.test(ch)) break;
+            if (ch === '(') {
+                parenDepth++;
+                i++;
+                continue;
+            }
+            if (ch === ')') {
+                if (parenDepth === 0) break;
+                parenDepth--;
+                i++;
+                continue;
+            }
+            i++;
+        }
+        if (i > start + m[0].length) {
+            ranges.push([start, i]);
+        }
+    }
+    return ranges;
+}
+
+/**
+ * Scan SiYuan Markdown block refs `((id ...))` and file annotation refs `<<id ...>>`,
+ * supporting quoted anchor text that contains parentheses (e.g. `((id "函数 f(x) 定义"))`).
+ */
+function findBlockRefRanges(body: string): Array<[number, number]> {
+    const ranges: Array<[number, number]> = [];
+    const blockRefStartRe = /\(\(\d{14}-[0-9a-z]{7}(?=[\s)])/g;
+    for (const m of body.matchAll(blockRefStartRe)) {
+        if (m.index === undefined) continue;
+        const start = m.index;
+        let i = start + m[0].length;
+        let quote: '"' | "'" | null = null;
+        let closed = false;
+
+        while (i < body.length) {
+            const ch = body[i]!;
+            if (ch === '\n') break;
+            if (ch === '\\' && i + 1 < body.length && body[i + 1] !== '\n') {
+                i += 2;
+                continue;
+            }
+            if (quote) {
+                if (ch === quote) quote = null;
+                i++;
+                continue;
+            }
+            if ((ch === '"' || ch === "'") && /\s/.test(body[i - 1]!)) {
+                quote = ch;
+                i++;
+                continue;
+            }
+            if (ch === ')' && body[i + 1] === ')') {
+                ranges.push([start, i + 2]);
+                closed = true;
+                break;
+            }
+            i++;
+        }
+        if (!closed && i > start) {
+            ranges.push([start, i]);
+        }
+    }
+
+    // File annotation refs `<<id "anchor">>`
+    const fileRefStartRe = /<<\d{14}-[0-9a-z]{7}(?=[\s>])/g;
+    for (const m of body.matchAll(fileRefStartRe)) {
+        if (m.index === undefined) continue;
+        const start = m.index;
+        let i = start + m[0].length;
+        let quote: '"' | "'" | null = null;
+        let closed = false;
+        while (i < body.length) {
+            const ch = body[i]!;
+            if (ch === '\n') break;
+            if (ch === '\\' && i + 1 < body.length && body[i + 1] !== '\n') {
+                i += 2;
+                continue;
+            }
+            if (quote) {
+                if (ch === quote) quote = null;
+                i++;
+                continue;
+            }
+            if ((ch === '"' || ch === "'") && /\s/.test(body[i - 1]!)) {
+                quote = ch;
+                i++;
+                continue;
+            }
+            if (ch === '>' && body[i + 1] === '>') {
+                ranges.push([start, i + 2]);
+                closed = true;
+                break;
+            }
+            i++;
+        }
+        if (!closed && i > start) {
+            ranges.push([start, i]);
+        }
+    }
+    return ranges;
+}
+
 /**
  * Compute protected character ranges inside a block body that `@@ text` must NOT overlap:
  * - Opening/closing fence lines of `c`/`m` blocks
  * - Kramdown IAL `{: ...}`
- * - Markdown block refs `((id ...))`, link/image destinations `](...)`, inline code `` `...` ``,
- *   inline math `$...$`, and bare URLs (`https://...`, `http://...`, `siyuan://...`)
- * - In `textmark` mode: entire `block-ref`, `code`, and `inline-math` spans (including their inner
- *   anchor/code text!) plus all `<span ...>` / `</span>` tags.
+ * - Markdown block refs `((id ...))`, file-annotation refs `<<id ...>>`, link/image
+ *   destinations `](...)` (balanced parens / `<...>`), inline code `` `...` ``,
+ *   inline math `$...$` (escaped `\$` aware), and bare URLs (`https://...`, `http://...`, `siyuan://...`)
+ * - In `textmark` mode: entire `block-ref`, `file-annotation-ref`, `code`, and `inline-math` spans
+ *   plus all `<span ...>` / `</span>` tags (locking `inline-memo` tags/attributes while allowing
+ *   plain-text edits to annotated visible text).
  */
 export function computeProtectedRanges(
     body: string,
@@ -407,24 +612,52 @@ export function computeProtectedRanges(
         }
     };
 
-    // Always protect Kramdown IAL, Markdown block refs, link destinations, and bare URLs
+    // Always protect Kramdown IAL, Markdown block/file refs, link destinations, and bare URLs
     addMatches(/\{:[^}\n]*\}/g);
-    addMatches(/\(\(\d{14}-[0-9a-z]{7}(?:\s+[^)\n]*)?\)\)/g);
-    addMatches(/\]\(([^)\n]+)\)/g);
-    addMatches(/(?:https?|siyuan):\/\/[^\s<>)\]"']+/gi);
+    ranges.push(...findBlockRefRanges(body));
+    ranges.push(...findMarkdownLinkDestRanges(body));
+    ranges.push(...findBareUrlRanges(body));
 
     if (mode === 'md') {
-        // Protect inline code spans (single or multi-backtick) and inline math
+        // Protect inline code spans (single or multi-backtick) and inline math (escaped \$ aware)
         addMatches(/(`+)[^\n]+?\1/g);
-        addMatches(/(?<!\\)\$[^$\n]+\$/g);
+        addMatches(/(?<!\\)\$(?:\\.|[^$\n])+\$/g);
+        // Protect HTML tags such as `<span data-type="text" style="...">` or `<sup>`
+        addMatches(/<\/?(?:span|sup|sub|kbd|u)\b[^>]*>/gi);
     } else {
-        // In textmark mode, protect entire block-ref (incl. anchor text), inline code, and inline-math spans
-        addMatches(/<span\b[^>]*data-type="[^"]*(?:block-ref|code|inline-math)[^"]*"[^>]*>[\s\S]*?<\/span>/gi);
-        // Protect all remaining span tags (attributes, hrefs, styles, etc.)
+        // In textmark mode, protect entire block-ref, file-annotation-ref, code, and inline-math spans.
+        // Note: `inline-memo` tags and `data-inline-memo-content` attribute are locked by the tag rule below,
+        // allowing safe plain-text edits to the visible annotated text inside.
+        addMatches(
+            /<span\b[^>]*data-type="[^"]*(?:block-ref|file-annotation-ref|code|inline-math)[^"]*"[^>]*>[\s\S]*?<\/span>/gi
+        );
+        // Protect all remaining span tags (attributes, hrefs, styles, inline-memo content, etc.)
         addMatches(/<\/?span\b[^>]*>/gi);
     }
 
     return ranges;
+}
+
+/** Check whether `oldText` has at least one occurrence in `body` outside protected ranges. */
+export function hasSafeTextMatch(opts: {
+    body: string;
+    oldText: string;
+    targetType: string;
+    mode: 'md' | 'textmark';
+}): boolean {
+    const { body, oldText, targetType, mode } = opts;
+    if (!oldText) return false;
+    const protectedRanges = computeProtectedRanges(body, { targetType, mode });
+    let pos = 0;
+    while (pos <= body.length) {
+        const idx = body.indexOf(oldText, pos);
+        if (idx === -1) return false;
+        const end = idx + oldText.length;
+        const blocked = protectedRanges.some(([ps, pe]) => idx < pe && end > ps);
+        if (!blocked) return true;
+        pos = idx + 1;
+    }
+    return false;
 }
 
 export interface TextMatchResult {

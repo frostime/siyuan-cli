@@ -99,7 +99,17 @@ export function claimEditPlan(opts: {
                 `Plan ${planId} does not belong to the current workspace.`);
         }
         plan.planId = planId;
-        checkPlanExpiry(plan);
+        if (!(Date.parse(plan.expiresAt) > Date.now())) {
+            // Erase expired note contents immediately while keeping replay detection,
+            // and opportunistically prune other expired artifacts.
+            writeFileSync(file, 'used:stale', { mode: 0o600 });
+            try {
+                pruneExpiredPlans(dir);
+            } catch {
+                // best-effort cleanup
+            }
+            checkPlanExpiry(plan);
+        }
         plan.status = 'executing';
         return {
             plan,

@@ -15,6 +15,7 @@ test('tool --dry-run reaches the tool and prevents every write endpoint call', a
         let data: unknown;
         if (req.url === '/api/query/sql') data = [{ id, type: 'p', box: 'notebook', path: `/${id}.sy` }];
         else if (req.url === '/api/attr/batchGetBlockAttrs') data = { [id]: {} };
+        else if (req.url === '/api/block/getBlockKramdowns') data = { [id]: `plain text\n{: id="${id}"}` };
         else {
             writes.push(req.url!);
             data = null;
@@ -50,7 +51,7 @@ test('tool --dry-run reaches the tool and prevents every write endpoint call', a
         assert.deepEqual(writes, [], 'dry-run must not send any write to the kernel');
         const output = JSON.parse(result.stdout);
         assert.equal(output.data.dryRun, true);
-        assert.deepEqual(output.data.blocks, [{ id, exists: true, customAttrs: [] }]);
+        assert.deepEqual(output.data.blocks, [{ id, exists: true, customAttrs: [], contentFormat: 'md' }]);
 
         const normal = await run([]);
         assert.equal(normal.code, 0, normal.stderr);

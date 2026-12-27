@@ -50,10 +50,10 @@ export const tool: ToolSchema = {
         }
     },
     cli: {
-        guideline: `For local edits, prefer siyuan-cli tool update-block to preserve block IDs and attributes.
-Before a document rewrite, run --check true. If UNSAFE, use block-level edits instead.
-If SAFE, run siyuan-cli tool checkpoint-doc <doc-id> once per high-risk edit group.
-Preview with --dry-run and review the changes before applying them.
+        guideline: `For routine or local edits to existing documents, prefer siyuan-cli tool patch (preserves block IDs, attributes, and complex structures).
+Use brute-edit --overwrite only when intentionally rewriting a clean plain-block draft end-to-end (regenerates all child block IDs).
+Before a document rewrite, run --check true. If UNSAFE, use tool patch instead.
+If SAFE, run siyuan-cli tool checkpoint-doc <doc-id> once per high-risk edit group, then preview with --dry-run.
 Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         primary: 'id',
         allowSource: {
@@ -224,12 +224,14 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             })
             .filter((entry) => entry.keys.length > 0);
 
-        // STEP 4: Safety — span-level IALs on images/textmarks not covered by `blocks.ial`
+        // STEP 4: Safety — span-level IALs and Markdown-lossy inline spans (inline-memo, styled text)
+        // not covered by `blocks.ial` or `attributes` (e.g. inline-memo without IAL degrades to <sup> on MD write).
         const rawSpanRows = await ctx.callEndpoint<
             Array<{ id: string; block_id: string; type?: string; ial?: string }>
         >('query.sql', {
             stmt: `SELECT id, block_id, type, ial FROM spans
-                    WHERE root_id = '${escapedId}' AND ial != ''
+                    WHERE root_id = '${escapedId}'
+                      AND (ial != '' OR (' ' || type || ' ') LIKE '% inline-memo %' OR (' ' || type || ' ') LIKE '% text %')
                     LIMIT ${SECONDARY_CAP + 1}`
         });
         if (rawSpanRows.length > SECONDARY_CAP) {
@@ -237,13 +239,21 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         }
         const spanRows = rawSpanRows.slice(0, SECONDARY_CAP);
         const spanAttrRows = spanRows
-            .map((row) => ({
-                id: row.id,
-                blockId: row.block_id,
-                type: row.type ?? '',
-                keys: parseIalAttrKeys(row.ial)
-            }))
-            .filter((row) => row.keys.length > 0);
+            .map((row) => {
+                const keys = parseIalAttrKeys(row.ial);
+                const paddedType = ` ${row.type ?? ''} `;
+                const lossyTypes: string[] = [];
+                if (paddedType.includes(' inline-memo ')) lossyTypes.push('inline-memo');
+                if (paddedType.includes(' text ')) lossyTypes.push('text');
+                return {
+                    id: row.id,
+                    blockId: row.block_id,
+                    type: row.type ?? '',
+                    keys,
+                    ...(lossyTypes.length > 0 ? { lossyTypes } : {})
+                };
+            })
+            .filter((row) => row.keys.length > 0 || (row.lossyTypes?.length ?? 0) > 0);
 
         // STEP 5: Safety — inbound refs (includes block refs and AV rich-text block refs)
         const rawRefRows = await ctx.callEndpoint<Array<{ def_block_id: string }>>('query.sql', {
@@ -325,7 +335,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             if (customRows.length > 0) descriptions.push('custom attributes (including AV/flashcard bindings)');
             if (namedRows.length > 0) descriptions.push('bookmarks, names, aliases, memos, folds or styles');
             if (unindexedBlockIalBlocks.length > 0) descriptions.push('additional block IAL attributes');
-            if (spanAttrRows.length > 0) descriptions.push('inline span IAL attributes');
+            if (spanAttrRows.length > 0) descriptions.push('inline span IAL attributes or lossy inline spans (e.g. inline-memo)');
             if (refRows.length > 0) descriptions.push('inbound references');
             return errorResult(
                 blockingReasons[0]!,
@@ -333,7 +343,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
                 {
                     canApply: false,
                     ...safety,
-                    hint: 'Use siyuan-cli tool update-block on individual safe leaf blocks, or edit unsupported structures directly in SiYuan.'
+                    hint: 'Use siyuan-cli tool patch for local edits on documents with attributes, refs, or special blocks, or edit unsupported structures directly in SiYuan.'
                 }
             );
         }

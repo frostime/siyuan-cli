@@ -212,8 +212,69 @@ export interface BlockEditCapability {
 }
 
 /**
- * Shared capability classifier used by both read (`get-block-content --edit`)
- * and write (`tool patch`) paths so read hints and write gates never drift.
+ * Detect inline constructs in a TextMark body that cannot reliably round-trip through
+ * plain `mode=md` (grounded in SiYuan v3.8.10 Lute exporter and 25-pair DOM round-trip spike).
+ *
+ * Plain single-mark no-IAL `block-ref` (without inner `"`), single-line `inline-math`,
+ * `sup`, `sub`, `code`, `a`, `strong`, `em`, `s`, `mark`, `tag`, `kbd`, `u` stay in `md` mode.
+ */
+export function detectTextmarkInlineReasons(tmBody: string): string[] {
+    if (!tmBody) return [];
+    const reasons: string[] = [];
+
+    if (/<span\b[^>]*data-type="[^"]*\binline-memo\b[^"]*"/i.test(tmBody)) {
+        reasons.push('inline-memo');
+    }
+
+    if (/<\/span>\s*\{:|!\[[^\]]*\]\([^)\n]*\)\s*\{:/i.test(tmBody)) {
+        reasons.push('inline-attrs');
+    }
+
+    if (
+        /<span\b[^>]*data-type="[^"]*\btext\b[^"]*"/i.test(tmBody) ||
+        /<span\b[^>]*\sstyle="/i.test(tmBody)
+    ) {
+        reasons.push('styled-text');
+    }
+
+    if (/<span\b[^>]*data-type="[^"]*\bfile-annotation-ref\b[^"]*"/i.test(tmBody)) {
+        reasons.push('file-annotation-ref');
+    }
+
+    // Multiline inline-math loses newlines in mode=md (`_esc_newline_` -> space)
+    for (const m of tmBody.matchAll(/<span\b([^>]*)>/gi)) {
+        const attrsStr = m[1] ?? '';
+        if (
+            /data-type="[^"]*\binline-math\b[^"]*"/i.test(attrsStr) &&
+            /data-content="[^"]*(?:_esc_newline_|\n|&#10;)[^"]*"/i.test(attrsStr)
+        ) {
+            reasons.push('multiline-inline-math');
+            break;
+        }
+    }
+
+    // Static block-ref whose anchor contains unescaped double quotes breaks in mode=md `((id "a "b""))`
+    for (const m of tmBody.matchAll(
+        /<span\b([^>]*)>([\s\S]*?)<\/span>/gi
+    )) {
+        const attrsStr = m[1] ?? '';
+        const inner = m[2] ?? '';
+        if (
+            /data-type="[^"]*\bblock-ref\b[^"]*"/i.test(attrsStr) &&
+            /data-subtype="s"/i.test(attrsStr) &&
+            (inner.includes('"') || inner.includes('&quot;'))
+        ) {
+            reasons.push('quoted-static-block-ref');
+            break;
+        }
+    }
+
+    return reasons;
+}
+
+/**
+ * Shared capability classifier used by both read (`get-block-content --edit`, `get-block-info`)
+ * and write (`tool patch`, `tool update-block --dry-run`) paths so read hints and write gates stay aligned.
  */
 export function classifyBlockEditCapability(input: {
     type: string;
@@ -299,18 +360,13 @@ export function classifyBlockEditCapability(input: {
         };
     }
 
-    // Inline rich marks in textmark body (span IALs, styled text, block refs, links, inline math, sup/sub)
-    if (
-        tmBody.includes('</span>{: ') ||
-        /<span\s+data-type="[^"]*(?:text|block-ref|inline-math|sup|sub)[^"]*"/i.test(tmBody) ||
-        /<span\s+data-type="a"[^>]*>[^<]*<\/span>\{:/i.test(tmBody) ||
-        /!\[[^\]]*\]\([^)]*\)\{:/i.test(tmBody)
-    ) {
+    const inlineReasons = detectTextmarkInlineReasons(tmBody);
+    if (inlineReasons.length > 0) {
         return {
             type,
             mode: 'textmark',
             isContainer,
-            reason: 'block contains inline span attributes or rich inline elements; use textmark mode'
+            reason: `block contains ${inlineReasons.join(', ')}; use textmark mode`
         };
     }
 

@@ -137,8 +137,31 @@ function makeDocCtx(options: MockDocOptions = {}) {
             }
             if (endpoint === 'block.insertBlock' || endpoint === 'block.appendBlock' || endpoint === 'block.prependBlock') {
                 const createdId = `202601010000${String(50 + writeIdx).padStart(2, '0')}-new000${writeIdx}`;
-                treeInfos[createdId] = { id: createdId, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument' };
-                docOrder.push(createdId);
+                const prevId = typeof payload.previousID === 'string' ? payload.previousID : undefined;
+                const nextId = typeof payload.nextID === 'string' ? payload.nextID : undefined;
+                const explicitParentId = typeof payload.parentID === 'string' ? payload.parentID : undefined;
+                const parentId =
+                    explicitParentId ??
+                    (prevId ? String(treeInfos[prevId]?.parentID ?? DOC) : undefined) ??
+                    (nextId ? String(treeInfos[nextId]?.parentID ?? DOC) : undefined) ??
+                    DOC;
+                const parentType = String(treeInfos[parentId]?.type ?? 'NodeDocument');
+                treeInfos[createdId] = { id: createdId, type: 'NodeParagraph', parentID: parentId, parentType };
+                if (prevId) {
+                    const idx = docOrder.indexOf(prevId);
+                    if (idx !== -1) docOrder.splice(idx + 1, 0, createdId);
+                    else docOrder.push(createdId);
+                } else if (nextId) {
+                    const idx = docOrder.indexOf(nextId);
+                    if (idx !== -1) docOrder.splice(idx, 0, createdId);
+                    else docOrder.push(createdId);
+                } else if (endpoint === 'block.prependBlock') {
+                    const firstChildIdx = docOrder.findIndex((id) => treeInfos[id]?.parentID === parentId);
+                    if (firstChildIdx !== -1) docOrder.splice(firstChildIdx, 0, createdId);
+                    else docOrder.push(createdId);
+                } else {
+                    docOrder.push(createdId);
+                }
                 return [{ timestamp: 1, doOperations: [{ action: 'insert', id: createdId }] }];
             }
             if (endpoint === 'block.deleteBlock') {

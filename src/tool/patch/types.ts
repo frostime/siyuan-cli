@@ -165,6 +165,9 @@ export interface StoredEditPlan {
     workspaceFingerprint: string;
     docId: string;
     docTitle: string;
+    /** Document notebook ID & storage path captured at prepare time (detects cross-notebook/path moves). */
+    docBox?: string;
+    docPath?: string;
     requiredKernelVersion: string;
     riskFlags: PlanRiskFlag[];
     highRisk: boolean;
@@ -172,6 +175,8 @@ export interface StoredEditPlan {
     actions: ResolvedPatchAction[];
     /** Exact ordered real kernel endpoint calls for guard preflight & execution. */
     endpointCalls: PlannedEndpointCall[];
+    /** Optional per-endpointCall source opIndex mapping (links reversed insert execution back to declared order). */
+    callOpIndices?: Array<number | null>;
     /** Live-tree fingerprints captured at prepare time for every touched/anchored block. */
     fingerprints: Record<string, BlockFingerprint>;
     /** Summary of operations for preview and approval UI. */
@@ -188,6 +193,7 @@ export interface ExecutedStepRecord {
     label: string;
     endpoint: string;
     targetIds: string[];
+    opIndex?: number;
     createdBlockIds?: string[];
 }
 
@@ -195,6 +201,7 @@ export interface PatchVerificationResult {
     passed: boolean;
     checkedBlocks: number;
     issues: Array<{ id: string; code: string; message: string }>;
+    warnings?: string[];
 }
 
 export interface PatchExecutionReport {

@@ -29,6 +29,7 @@ import {
     splitTrailingBlockIal
 } from '@/shared/block-safety.js';
 import {
+    hasSafeTextMatch,
     isEmptyParagraphBody,
     matchSafeTextEdit,
     validateContainerSetContent,
@@ -91,6 +92,8 @@ async function loadLiveDocTree(ctx: ToolContext, docId: string) {
     const info = await ctx.callEndpoint<{
         rootID?: string;
         rootTitle?: string;
+        box?: string;
+        path?: string;
     }>('block.getBlockInfo', { id: docId });
 
     if (!info || !info.rootID) {
@@ -104,7 +107,12 @@ async function loadLiveDocTree(ctx: ToolContext, docId: string) {
         );
     }
 
-    return { ...await readEditTree(ctx, docId), docTitle: info.rootTitle ?? docId };
+    return {
+        ...await readEditTree(ctx, docId),
+        docTitle: info.rootTitle ?? docId,
+        ...(typeof info.box === 'string' ? { docBox: info.box } : {}),
+        ...(typeof info.path === 'string' ? { docPath: info.path } : {})
+    };
 }
 
 function collectPhysicalDescendants(tree: LiveDocTree, rootId: string): string[] {
@@ -238,14 +246,23 @@ function resolveInsertSlot(
     return { parentId, slotIndex: op.verb === 'before' ? idx : idx + 1 };
 }
 
-function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): PlannedEndpointCall[] {
-    const calls: PlannedEndpointCall[] = [];
+function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): {
+    endpointCalls: PlannedEndpointCall[];
+    callOpIndices: Array<number | null>;
+} {
+    const endpointCalls: PlannedEndpointCall[] = [];
+    const callOpIndices: Array<number | null> = [];
+    const pushCall = (call: PlannedEndpointCall, opIndex: number | null) => {
+        endpointCalls.push(call);
+        callOpIndices.push(opIndex);
+    };
+
     const updates = actions.filter((a): a is ResolvedUpdateOp => a.kind === 'update');
     const inserts = actions.filter((a): a is ResolvedInsertOp => a.kind === 'insert');
     const deletes = actions.filter((a): a is ResolvedDeleteOp => a.kind === 'delete');
 
     if (updates.length > 0) {
-        calls.push({
+        pushCall({
             endpoint: 'block.batchUpdateBlock',
             payload: {
                 blocks: updates.map((u) => ({
@@ -255,15 +272,15 @@ function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): PlannedEndpo
                     lockType: true
                 }))
             }
-        });
+        }, null);
         const attrRestores = updates
             .filter((u) => Object.keys(u.preservedAttrs).length > 0)
             .map((u) => ({ id: u.targetId, attrs: u.preservedAttrs }));
         if (attrRestores.length > 0) {
-            calls.push({
+            pushCall({
                 endpoint: 'attr.batchSetBlockAttrs',
                 payload: { blockAttrs: attrRestores }
-            });
+            }, null);
         }
     }
 
@@ -284,37 +301,37 @@ function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): PlannedEndpo
         const ordered = verb === 'after' || verb === 'prepend' ? [...group].reverse() : group;
         for (const ins of ordered) {
             if (ins.verb === 'after') {
-                calls.push({
+                pushCall({
                     endpoint: 'block.insertBlock',
                     payload: { previousID: ins.targetId, data: ins.data, dataType: 'markdown' }
-                });
+                }, ins.opIndex);
             } else if (ins.verb === 'before') {
-                calls.push({
+                pushCall({
                     endpoint: 'block.insertBlock',
                     payload: { nextID: ins.targetId, data: ins.data, dataType: 'markdown' }
-                });
+                }, ins.opIndex);
             } else if (ins.verb === 'prepend') {
-                calls.push({
+                pushCall({
                     endpoint: 'block.prependBlock',
                     payload: { parentID: ins.targetId, data: ins.data, dataType: 'markdown' }
-                });
+                }, ins.opIndex);
             } else {
-                calls.push({
+                pushCall({
                     endpoint: 'block.appendBlock',
                     payload: { parentID: ins.targetId, data: ins.data, dataType: 'markdown' }
-                });
+                }, ins.opIndex);
             }
         }
     }
 
     for (const del of deletes) {
-        calls.push({
+        pushCall({
             endpoint: 'block.deleteBlock',
             payload: { id: del.targetId }
-        });
+        }, del.opIndex);
     }
 
-    return calls;
+    return { endpointCalls, callOpIndices };
 }
 
 export interface PlanPreparationResult {
@@ -438,7 +455,8 @@ export async function prepareEditPlan(
         }
         if (op.verb !== 'text') continue;
 
-        const candidates: Array<{ id: string; type: string; snippet: string; supported: boolean; reason?: string }> = [];
+        const safeCandidates: Array<{ id: string; type: string; snippet: string; supported: boolean; reason?: string }> = [];
+        const protectedOnlyCandidates: Array<{ id: string; type: string; snippet: string; supported: boolean; reason?: string }> = [];
         for (const id of tree.order) {
             const type = normalizeBlockType(tree.treeInfos[id]!.type);
             if (PHYSICAL_CONTAINER_BLOCK_TYPES.has(type)) continue;
@@ -446,21 +464,47 @@ export async function prepareEditPlan(
             const mdRaw = mdMap[id]!;
             const attrs = attrsMap[id]!;
             const cap = classifyBlockEditCapability({ type, attrs, textmarkKramdown: tmRaw });
-            const searchBody =
-                op.format === 'textmark' || cap.mode === 'textmark'
-                    ? splitTrailingBlockIal(tmRaw).body
-                    : splitTrailingBlockIal(mdRaw).body;
+            const supported = cap.mode !== 'unsupported' && EDITABLE_LEAF_TYPES.has(type);
+            const mdBody = splitTrailingBlockIal(mdRaw).body;
 
-            if (searchBody.includes(op.oldText) || splitTrailingBlockIal(mdRaw).body.includes(op.oldText)) {
-                candidates.push({
+            if (!supported) {
+                if (mdBody.includes(op.oldText)) {
+                    safeCandidates.push({
+                        id,
+                        type,
+                        snippet: makeSnippet(mdBody, 90),
+                        supported: false,
+                        reason: cap.reason
+                    });
+                }
+                continue;
+            }
+
+            const writeMode: 'md' | 'textmark' =
+                op.format === 'textmark' || cap.mode === 'textmark' ? 'textmark' : 'md';
+            const searchBody = writeMode === 'textmark' ? splitTrailingBlockIal(tmRaw).body : mdBody;
+
+            if (hasSafeTextMatch({ body: searchBody, oldText: op.oldText, targetType: type, mode: writeMode })) {
+                safeCandidates.push({
                     id,
                     type,
-                    snippet: makeSnippet(splitTrailingBlockIal(mdRaw).body, 90),
-                    supported: cap.mode !== 'unsupported' && EDITABLE_LEAF_TYPES.has(type),
+                    snippet: makeSnippet(mdBody, 90),
+                    supported: true,
+                    reason: cap.reason
+                });
+            } else if (mdBody.includes(op.oldText)) {
+                // Only inspect Markdown body for fallback so HTML span tag attributes never masquerade as text
+                protectedOnlyCandidates.push({
+                    id,
+                    type,
+                    snippet: makeSnippet(mdBody, 90),
+                    supported: true,
                     reason: cap.reason
                 });
             }
         }
+
+        const candidates = safeCandidates.length > 0 ? safeCandidates : protectedOnlyCandidates;
 
         if (candidates.length === 0) {
             issues.push({
@@ -1022,6 +1066,7 @@ export async function prepareEditPlan(
 
         const descendants = setContainerDescendants.get(targetId) ?? [];
         const protectedReasons: string[] = [];
+        let descendantRequiresTextmark = false;
 
         for (const descId of descendants) {
             const descType = normalizeBlockType(tree.treeInfos[descId]!.type);
@@ -1032,6 +1077,7 @@ export async function prepareEditPlan(
                 attrs: descAttrs,
                 textmarkKramdown: descTm
             });
+            if (descCap.mode === 'textmark') descendantRequiresTextmark = true;
             if (descCap.mode === 'unsupported' && descType !== 'tb') {
                 protectedReasons.push(`unsupported descendant ${descId} (type="${descType}")`);
             }
@@ -1042,6 +1088,20 @@ export async function prepareEditPlan(
                     `descendant ${descId} has protected attrs (${[...new Set([...descNonSysAttrs, ...descIalKeys])].join(', ')})`
                 );
             }
+        }
+
+        if (descendantRequiresTextmark && op.format !== 'textmark' && protectedReasons.length === 0) {
+            const includeTm = Buffer.byteLength(tmRaw, 'utf8') <= INLINE_TEXTMARK_LIMIT_BYTES;
+            issues.push({
+                opIndex: op.index,
+                verb: 'set-container',
+                targetId,
+                code: 'REQUIRES_TEXTMARK',
+                message: `Container ${targetId} (type="${type}") contains descendant(s) requiring textmark mode.`,
+                hint: 'Re-submit as `@@ set-container <id> textmark`, or edit individual child blocks instead.',
+                ...(includeTm ? { textmarkSource: splitTrailingBlockIal(tmRaw).body } : {})
+            });
+            continue;
         }
 
         const { refTargetIds, truncated: refsTruncated } = await checkInboundRefs(ctx, descendants);
@@ -1113,6 +1173,26 @@ export async function prepareEditPlan(
                     code: 'INVALID_ANCHOR',
                     message: `Cannot insert ${op.verb} document root ${targetId} (document has no siblings).`,
                     hint: `Use @@ prepend ${targetId} or @@ append ${targetId} to insert inside the document.`
+                });
+                continue;
+            }
+            // SiYuan v3.8.10 kernel/treenode/heading.go IsSelfFolded: fold=="1" && heading-fold!="1".
+            // `insertBlock(previousID=foldedHeading)` redirects to the end of the heading's section,
+            // breaking preview position and reversing consecutive `@@ after` insertions.
+            const targetAttrs = attrsMap[targetId];
+            if (
+                op.verb === 'after' &&
+                targetType === 'h' &&
+                targetAttrs?.['fold'] === '1' &&
+                targetAttrs?.['heading-fold'] !== '1'
+            ) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: op.verb,
+                    targetId,
+                    code: 'FOLDED_HEADING_AFTER_UNSUPPORTED',
+                    message: `Cannot use @@ after on self-folded heading ${targetId}: SiYuan redirects inserts after a folded heading to the end of its section.`,
+                    hint: 'Unfold the heading first, or anchor after a specific surviving physical block inside or after the section.'
                 });
                 continue;
             }
@@ -1293,7 +1373,7 @@ export async function prepareEditPlan(
         return { ok: false, issues };
     }
 
-    const endpointCalls = buildOrderedEndpointCalls(actions);
+    const { endpointCalls, callOpIndices } = buildOrderedEndpointCalls(actions);
     if (actions.length === 0 || endpointCalls.length === 0) {
         return {
             ok: false,
@@ -1327,12 +1407,15 @@ export async function prepareEditPlan(
         workspaceFingerprint: computeWorkspaceFingerprint(wsName, wsBaseUrl),
         docId: tree.docId,
         docTitle: tree.docTitle,
+        ...(tree.docBox !== undefined ? { docBox: tree.docBox } : {}),
+        ...(tree.docPath !== undefined ? { docPath: tree.docPath } : {}),
         requiredKernelVersion,
         riskFlags: [...riskFlags],
         highRisk,
         warnings: planWarnings,
         actions,
         endpointCalls,
+        callOpIndices,
         fingerprints,
         summary: {
             updates: actions.filter((a) => a.kind === 'update').length,
@@ -1356,6 +1439,21 @@ export async function verifyPlanFreshness(
     const tree = await loadLiveDocTree(ctx, plan.docId);
     const trackedIds = Object.keys(plan.fingerprints);
     const staleBlocks: Array<{ id: string; reason: string }> = [];
+
+    if (
+        (plan.docBox !== undefined && tree.docBox !== plan.docBox) ||
+        (plan.docPath !== undefined && tree.docPath !== plan.docPath)
+    ) {
+        const locationDiffs: string[] = [];
+        if (plan.docBox !== undefined && tree.docBox !== plan.docBox) {
+            locationDiffs.push(`notebook changed (${plan.docBox} -> ${tree.docBox ?? 'unknown'})`);
+        }
+        if (plan.docPath !== undefined && tree.docPath !== plan.docPath) {
+            locationDiffs.push(`path changed (${plan.docPath} -> ${tree.docPath ?? 'unknown'})`);
+        }
+        staleBlocks.push({ id: plan.docId, reason: locationDiffs.join(', ') });
+        return { fresh: false, staleBlocks };
+    }
 
     const existingIds: string[] = [];
     for (const id of trackedIds) {

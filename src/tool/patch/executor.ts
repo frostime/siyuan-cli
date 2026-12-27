@@ -54,10 +54,30 @@ function classifyFailureOutcome(error: unknown): 'rejected_by_kernel' | 'permiss
     return 'state_unknown';
 }
 
+export interface SkippedStepRecord {
+    stepIndex: number;
+    endpoint: string;
+    targetIds: string[];
+    opIndex?: number;
+}
+
+export interface ExecutePlanOptions {
+    /**
+     * Optional verification gate invoked immediately before the first `block.deleteBlock`
+     * when prior update/insert steps have already executed. Throwing halts before any delete runs.
+     */
+    beforeDeletes?: (state: {
+        completed: ExecutedStepRecord[];
+        createdBlockIds: string[];
+        skippedDeletes: SkippedStepRecord[];
+    }) => Promise<void>;
+}
+
 export async function executeEditPlan(
     ctx: ToolContext,
     plan: StoredEditPlan,
-    approvalReceipt?: BatchApprovalReceiptLike
+    approvalReceipt?: BatchApprovalReceiptLike,
+    opts?: ExecutePlanOptions
 ): Promise<{
     completed: ExecutedStepRecord[];
     createdBlockIds: string[];
@@ -65,11 +85,27 @@ export async function executeEditPlan(
     const completed: ExecutedStepRecord[] = [];
     const createdBlockIds: string[] = [];
     const calls = plan.endpointCalls;
+    let preDeleteGateRan = false;
 
     for (let i = 0; i < calls.length; i++) {
         const call = calls[i]!;
         const targetIds = extractTargetIds(call);
+        const opIndex = plan.callOpIndices?.[i] ?? undefined;
         const label = `${call.endpoint}(${targetIds.join(',')})`;
+
+        if (call.endpoint === 'block.deleteBlock' && !preDeleteGateRan && completed.length > 0 && opts?.beforeDeletes) {
+            preDeleteGateRan = true;
+            const skippedDeletes: SkippedStepRecord[] = calls.slice(i).map((c, idx) => {
+                const cOp = plan.callOpIndices?.[i + idx] ?? undefined;
+                return {
+                    stepIndex: i + 1 + idx,
+                    endpoint: c.endpoint,
+                    targetIds: extractTargetIds(c),
+                    ...(cOp !== undefined ? { opIndex: cOp } : {})
+                };
+            });
+            await opts.beforeDeletes({ completed, createdBlockIds, skippedDeletes });
+        }
 
         try {
             const response = await ctx.callEndpoint(
@@ -91,15 +127,20 @@ export async function executeEditPlan(
                 label,
                 endpoint: call.endpoint,
                 targetIds,
+                ...(opIndex !== undefined ? { opIndex } : {}),
                 ...(created.length > 0 ? { createdBlockIds: created } : {})
             });
         } catch (error) {
             const outcome = classifyFailureOutcome(error);
-            const skipped = calls.slice(i + 1).map((c, idx) => ({
-                stepIndex: i + 2 + idx,
-                endpoint: c.endpoint,
-                targetIds: extractTargetIds(c)
-            }));
+            const skipped = calls.slice(i + 1).map((c, idx) => {
+                const cOp = plan.callOpIndices?.[i + 1 + idx] ?? undefined;
+                return {
+                    stepIndex: i + 2 + idx,
+                    endpoint: c.endpoint,
+                    targetIds: extractTargetIds(c),
+                    ...(cOp !== undefined ? { opIndex: cOp } : {})
+                };
+            });
             const partial = completed.length > 0 || outcome === 'state_unknown';
             const message = error instanceof Error ? error.message : String(error);
             throw new CliError(
@@ -119,6 +160,7 @@ export async function executeEditPlan(
                         label,
                         endpoint: call.endpoint,
                         targetIds,
+                        ...(opIndex !== undefined ? { opIndex } : {}),
                         outcome,
                         error: message
                     },

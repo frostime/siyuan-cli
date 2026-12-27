@@ -5,16 +5,18 @@
  * Project decision: use ~/.config/siyuan-cli uniformly across platforms,
  * including Windows. `%APPDATA%` is treated as a legacy migration source only.
  */
-import { basename, dirname, extname, join } from 'pathe';
+import { basename, extname, join } from 'pathe';
 import { homedir } from 'node:os';
 
 export function getConfigDir(): string {
     // Explicit override. If it points to a file, return its parent directory.
     const explicit = process.env['SIYUAN_CLI_CONFIG'];
     if (explicit) {
+        const ext = extname(explicit).toLowerCase();
         if (
             basename(explicit) === 'config.yaml' ||
-            extname(explicit) === '.yaml'
+            ext === '.yaml' ||
+            ext === '.yml'
         ) {
             return explicit
                 .slice(0, explicit.length - basename(explicit).length)
@@ -34,10 +36,11 @@ export function getConfigDir(): string {
 
 export function getConfigPath(configDir?: string): string {
     const explicit = process.env['SIYUAN_CLI_CONFIG'];
+    const ext = explicit ? extname(explicit).toLowerCase() : '';
     if (
         !configDir &&
         explicit &&
-        (basename(explicit) === 'config.yaml' || extname(explicit) === '.yaml')
+        (basename(explicit) === 'config.yaml' || ext === '.yaml' || ext === '.yml')
     ) {
         return explicit;
     }
@@ -63,10 +66,8 @@ export function getProcessBindingDir(configDir?: string): string {
 
 /**
  * Ephemeral local storage for prepared `tool patch` edit plans and per-plan claim locks.
+ * Expects a directory path (callers with a config file path must pass `dirname(configPath)`).
  */
 export function getEditPlanDir(configDir?: string): string {
-    if (configDir) {
-        return join(extname(configDir) === '.yaml' ? dirname(configDir) : configDir, 'edit-plans');
-    }
-    return join(getConfigDir(), 'edit-plans');
+    return join(configDir ?? getConfigDir(), 'edit-plans');
 }

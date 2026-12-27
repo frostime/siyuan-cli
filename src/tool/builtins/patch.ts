@@ -1,3 +1,4 @@
+import { dirname } from 'pathe';
 import type { BatchPreflightResult, ToolContext, ToolSchema } from '@/shared/schema.js';
 import { CliError, ExitCode } from '@/shared/errors.js';
 import { compareKernelVersions, extractKernelVersion } from '@/shared/kernel-version.js';
@@ -11,7 +12,47 @@ import {
 } from '../patch/plan-store.js';
 import { executeEditPlan } from '../patch/executor.js';
 import { verifyExecutedPlan } from '../patch/verify.js';
-import type { PatchIssue, StoredEditPlan } from '../patch/types.js';
+import type { PatchIssue, ResolvedPatchAction, StoredEditPlan } from '../patch/types.js';
+
+function toActionPreview(action: ResolvedPatchAction) {
+    if (action.kind === 'update') {
+        const verb = action.isContainer ? 'set-container' : action.preview.replacements ? 'text' : 'set';
+        const preservedAttrs = Object.keys(action.preservedAttrs);
+        return {
+            kind: action.kind,
+            verb,
+            opIndices: action.opIndices,
+            targetId: action.targetId,
+            targetType: action.targetType,
+            isContainer: action.isContainer,
+            writeMode: action.writeMode,
+            ...(preservedAttrs.length > 0 ? { preservedAttrs } : {}),
+            preview: action.preview
+        };
+    }
+    if (action.kind === 'insert') {
+        return {
+            kind: action.kind,
+            verb: action.verb,
+            opIndex: action.opIndex,
+            targetId: action.targetId,
+            targetType: action.targetType,
+            parentId: action.parentId,
+            parentType: action.parentType,
+            preview: action.preview
+        };
+    }
+    return {
+        kind: action.kind,
+        verb: 'delete',
+        opIndex: action.opIndex,
+        targetId: action.targetId,
+        targetType: action.targetType,
+        parentId: action.parentId,
+        descendantCount: action.descendantCount,
+        preview: action.preview
+    };
+}
 
 interface PatchToolInput {
     id?: string;
@@ -163,8 +204,40 @@ async function executeValidatedPlan(
 
     checkPlanExpiry(plan);
     beforeWrite?.();
-    const { completed, createdBlockIds } = await executeEditPlan(ctx, plan, approvalReceipt);
-    const verification = await verifyExecutedPlan(ctx, plan, createdBlockIds);
+    const hasPriorWritesBeforeDelete =
+        plan.summary.deletes > 0 && (plan.summary.updates > 0 || plan.summary.inserts > 0);
+    let preDeleteVerification: Awaited<ReturnType<typeof verifyExecutedPlan>> | undefined;
+    const { completed, createdBlockIds } = await executeEditPlan(
+        ctx,
+        plan,
+        approvalReceipt,
+        hasPriorWritesBeforeDelete
+            ? {
+                  beforeDeletes: async ({ completed: done, createdBlockIds: created, skippedDeletes }) => {
+                      preDeleteVerification = await verifyExecutedPlan(ctx, plan, created, {
+                          phase: 'pre-delete',
+                          completed: done,
+                          skippedDeletes
+                      });
+                  }
+              }
+            : undefined
+    );
+    const finalVerification = await verifyExecutedPlan(ctx, plan, createdBlockIds, {
+        phase: hasPriorWritesBeforeDelete ? 'post-delete' : 'full',
+        completed
+    });
+    const verification = preDeleteVerification
+        ? {
+              passed: preDeleteVerification.passed && finalVerification.passed,
+              checkedBlocks: Math.max(preDeleteVerification.checkedBlocks, finalVerification.checkedBlocks),
+              issues: [...preDeleteVerification.issues, ...finalVerification.issues],
+              ...((preDeleteVerification.warnings?.length || finalVerification.warnings?.length)
+                  ? { warnings: [...(preDeleteVerification.warnings ?? []), ...(finalVerification.warnings ?? [])] }
+                  : {})
+          }
+        : finalVerification;
+    const allWarnings = [...plan.warnings, ...(verification.warnings ?? [])];
     return {
         content: [
             `APPLIED: ${plan.planId}`,
@@ -177,7 +250,7 @@ async function executeValidatedPlan(
             applied: true, directApply: !beforeWrite, planId: plan.planId, docId: plan.docId,
             completed, createdBlockIds, summary: plan.summary, verification
         },
-        warnings: plan.warnings
+        warnings: allWarnings
     };
 }
 
@@ -249,13 +322,14 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
 
         if (!ctx.workspaceIdentity) throw new Error('Patch requires a resolved workspace.');
         const { name, baseUrl, configPath } = ctx.workspaceIdentity;
+        const planConfigDir = configPath ? dirname(configPath) : undefined;
         if (confirm !== undefined) {
             if (patch !== undefined || apply || dryRun) {
                 throw new Error('--confirm cannot be combined with --patch, --apply or --dry-run.');
             }
             const claim = claimEditPlan({
                 planId: confirm, workspaceName: name,
-                workspaceFingerprint: computeWorkspaceFingerprint(name, baseUrl), configDir: configPath
+                workspaceFingerprint: computeWorkspaceFingerprint(name, baseUrl), configDir: planConfigDir
             });
             try {
                 if (id && id !== claim.plan.docId) {
@@ -343,7 +417,7 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
                     approvalRequired: preflight.approvalRequired,
                     approvalReasons: preflight.reasons,
                     summary: plan.summary,
-                    actions: plan.actions
+                    actions: plan.actions.map(toActionPreview)
                 },
                 ...(plan.warnings.length > 0 ? { warnings: plan.warnings } : {})
             };
@@ -351,7 +425,7 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
 
         if (apply && !draft.highRisk) return executeValidatedPlan(ctx, draft, preflight);
         const highRiskBlockedApply = Boolean(apply && draft.highRisk);
-        const { plan, planPath } = saveEditPlan(draft, configPath);
+        const { plan, planPath } = saveEditPlan(draft, planConfigDir);
 
         return {
             content: formatPlanPreview(plan, preflight, {
@@ -372,7 +446,7 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
                 approvalRequired: preflight.approvalRequired,
                 approvalReasons: preflight.reasons,
                 summary: plan.summary,
-                actions: plan.actions
+                actions: plan.actions.map(toActionPreview)
             },
             ...(plan.warnings.length > 0 ? { warnings: plan.warnings } : {})
         };
