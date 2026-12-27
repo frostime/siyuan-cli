@@ -4,7 +4,7 @@ export const schema: EndpointSchema = {
     endpoint: '/api/block/batchUpdateBlock',
     summary: 'Batch update block content in one transaction',
     description:
-        'Updates multiple blocks atomically and removes their custom-* attributes. Updating a document block replaces its entire child tree.',
+        'Updates multiple blocks atomically and removes their custom-* and built-in block attributes unless restored. Updating a document block replaces its entire child tree. Pass lockType=true per item (SiYuan >= 3.8.0) to reject block type changes; empty paragraphs remain exempt.',
     payload: {
         type: 'object',
         required: ['blocks'],
@@ -32,12 +32,18 @@ export const schema: EndpointSchema = {
                             enum: ['markdown', 'dom'],
                             default: 'markdown',
                             description: 'Content type; use markdown by default'
+                        },
+                        lockType: {
+                            type: 'boolean',
+                            description:
+                                'Reject block type changes for this item (empty paragraphs are exempt). Supported in SiYuan >= 3.8.0.'
                         }
                     }
                 }
             }
         }
-    },    operation: 'edit',
+    },
+    operation: 'edit',
 
     classification: {
         action: 'write',
@@ -45,18 +51,18 @@ export const schema: EndpointSchema = {
         cardinality: 'batch',
     },
     cli: {
-        guideline: `For Markdown batches, use siyuan-cli tool update-block to preserve custom attributes.
-Use dataType="dom" only for DOM-level edits. For document rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
+        guideline: `For ordinary Markdown batches, use siyuan-cli tool update-block to preserve block attributes and lock block types by default.
+Use dataType="dom" with lockType=true for native or rich structures (tabs, mindmaps, rich tables). For document rewrites, first read: siyuan-cli skill read recipes/edit-content.md`,
         examples: [
             {
                 command:
                     'siyuan-cli api block.batchUpdateBlock --blocks @file:./blocks.json',
                 description:
-                    'blocks.json contains an array of {id,data,dataType}; use dataType="markdown" by default'
+                    'blocks.json contains an array of {id,data,dataType,lockType?}; use dataType="markdown" by default'
             },
             {
                 command:
-                    'siyuan-cli api block.batchUpdateBlock --blocks @stdin <<\'EOF\'\n[{"id":"20230315180000-abcdefg","data":"New markdown","dataType":"markdown"}]\nEOF'
+                    'siyuan-cli api block.batchUpdateBlock --blocks @stdin <<\'EOF\'\n[{"id":"20230315180000-abcdefg","data":"New markdown","dataType":"markdown","lockType":true}]\nEOF'
             }
         ],
         allowSource: { blocks: ['literal', 'file', 'stdin'] }
@@ -71,6 +77,7 @@ export interface BatchUpdateBlockItem {
     id: string;
     data: string;
     dataType: 'markdown' | 'dom';
+    lockType?: boolean;
 }
 
 export interface BatchUpdateOperation {

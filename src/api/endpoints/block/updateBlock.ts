@@ -3,7 +3,8 @@ import type { EndpointSchema } from '@/shared/schema.js';
 export const schema: EndpointSchema = {
     endpoint: '/api/block/updateBlock',
     summary: 'Update block content',
-    description: 'Updating a block removes its custom-* attributes. Updating a document block replaces its entire child tree.',
+    description:
+        'Updating a block removes its custom-* and built-in block attributes unless restored. Updating a document block replaces its entire child tree. Pass lockType=true (SiYuan >= 3.8.0) to reject block type changes; empty paragraphs remain exempt.',
     payload: {
         type: 'object',
         required: ['dataType', 'data', 'id'],
@@ -20,9 +21,15 @@ export const schema: EndpointSchema = {
                 type: 'string',
                 description: 'Block ID',
                 pattern: '^\\d{14}-[0-9a-z]{7}$'
+            },
+            lockType: {
+                type: 'boolean',
+                description:
+                    'Reject block type changes (empty paragraphs are exempt). Supported in SiYuan >= 3.8.0.'
             }
         }
-    },    operation: 'edit',
+    },
+    operation: 'edit',
 
     classification: {
         action: 'write',
@@ -31,7 +38,8 @@ export const schema: EndpointSchema = {
     },
     cli: {
         allowSource: { data: ['literal', 'file', 'stdin'] },
-        guideline: `For Markdown edits, use siyuan-cli tool update-block to preserve custom attributes.
+        guideline: `For ordinary Markdown edits, use siyuan-cli tool update-block to preserve block attributes and lock block types by default.
+For native or rich structures (tabs, mindmaps, rich tables), inspect with api block.getBlockDOM and pass --dataType dom --lockType true.
 For document rewrites, first read: siyuan-cli skill read recipes/edit-content.md`
     },
     guard: {

@@ -29,7 +29,8 @@ siyuan-cli tool get-block-content <id> --range children --limit=-1 --bodyOnly tr
 - `--bodyOnly true` omits header and BEGIN marker for clean Markdown round-trip files; not for partiality diagnostics.
 - `truncated: true` = bounded result; follow its `next:` hint or raise `--limit` only if needed. `limit: unlimited` = intentional full read. `CONTENT_FILTERED` = partial view under permission rules: report partiality, never infer absence.
 - `--- BEGIN BLOCK CONTENT ---` = raw Markdown; `--- BEGIN ANNOTATED BLOCK CONTENT ---` = annotated for targeting only.
-- Exact source markup, refs, or attrs: `api block.getBlockKramdown --id <id>` or batch `api block.getBlockKramdowns --ids '["<id1>","<id2>"]'`.
+- Exact source markup, refs, or attrs: `api block.getBlockKramdown --id <id>` or batch `api block.getBlockKramdowns --ids '["<id1>","<id2>"]'`. Pass `--mode textmark` to retain tabs syntax, inline span IALs, and rich-table cell metadata (note: mindmaps still render as lists in textmark mode).
+- Native DOM structure (required before editing mindmaps, tabs, or rich tables via DOM): `api block.getBlockDOM --id <id>`.
 
 # Reference navigation
 
@@ -40,7 +41,7 @@ siyuan-cli tool get-block-content <id> --range children --limit=-1 --bodyOnly tr
 
 - **Block not found**: confirm workspace, re-resolve via `recipes/find-target.md`, check for another workspace's id.
 - **Too large**: reduce `--limit`, read `context`/`before`/`after` around a known block, or ask for the section.
-- **Lacks structure for editing**: re-read with `--showId true` or use `block.getBlockKramdown`.
+- **Lacks structure for editing**: re-read with `--showId true`, use `api block.getBlockKramdown --mode textmark`, or inspect with `api block.getBlockDOM`.
 - **Filtered**: report the partial view; ask for a narrower target or permission change only if the task cannot complete from visible content.
 
 # Related docs
