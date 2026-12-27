@@ -7,7 +7,7 @@ summary: Read located documents or blocks safely, with structure inspection, sta
 
 Target must be a stable id; otherwise use `recipes/find-target.md`. Direct entry: confirm workspace (`siyuan-cli current which`). Choose the smallest read that satisfies the task; start with `tool get-block-info <id>` if type/scope is unconfirmed.
 
-`tool get-block-content <id> [--range self|children|context|before|after] [--limit N|--limit=-1] [--showId true] [--edit true] [--format md|textmark] [--bodyOnly true]`
+`tool get-block-content <id> [--range self|children|context|before|after] [--limit N|--limit=-1] [--showId true] [--edit true] [--cursor <id>] [--format md|textmark] [--bodyOnly true]`
 
 | Range | Use when | Default |
 |---|---|---|
@@ -16,7 +16,7 @@ Target must be a stable id; otherwise use `recipes/find-target.md`. Direct entry
 | `context` | Sibling window including anchor | limit 7 |
 | `before` / `after` | Siblings before / after anchor | limit 30 |
 
-Default range: `self` for leaf blocks, `children` for document/heading/container. Sibling ranges follow document order among blocks with the same indexed parent (`parent_id`); this can include adjacent headings. A negative `--limit` means unlimited within the selected range; prefer `--limit=-1` so shells do not parse `-1` as a flag.
+Default range: `self` for leaf blocks, `children` for document/heading/container. Outside edit view, sibling ranges follow document order among blocks with the same indexed parent (`parent_id`); this can include adjacent headings. A negative `--limit` means unlimited within the selected range; prefer `--limit=-1` so shells do not parse `-1` as a flag.
 
 ```bash
 siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true
@@ -27,6 +27,7 @@ siyuan-cli tool get-block-content <id> --range children --limit=-1 --bodyOnly tr
 
 - `--showId true` injects `@@id@@type` markers for edit targeting: use for edits, structure citations/comparisons, or search-hit context. Markers are not source text; never use annotated output as brute-edit search/overwrite content.
 - `--edit true` renders a physical block-tree edit view (using `getBlockTreeInfos` parent-child hierarchy without duplicating heading sections), distinguishes list items (`i`) from child paragraphs (`p`), and annotates `[textmark-required]` or `[anchor-only]` blocks. Pass `--format textmark` to read textmark source in edit view. Reading output is not a lossless backup.
+- For a truncated edit view, follow `next:` or pass the JSON `nextCursor` as `--cursor <id>` with the **original anchor and range**. `children` and `after` advance; `before` returns earlier pages. Do not use a nested cursor ID as a new sibling anchor. If the tree changed, restart the read. For `context`, increase `--limit` instead.
 - `--bodyOnly true` omits header and BEGIN marker for clean Markdown round-trip files; not for partiality diagnostics.
 - `truncated: true` = bounded result; follow its `next:` hint or raise `--limit` only if needed. `limit: unlimited` = intentional full read. `CONTENT_FILTERED` = partial view under permission rules: report partiality, never infer absence.
 - `--- BEGIN BLOCK CONTENT ---` = raw Markdown; `--- BEGIN ANNOTATED BLOCK CONTENT ---` = annotated for targeting only.

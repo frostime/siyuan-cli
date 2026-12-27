@@ -87,7 +87,7 @@ function trimChildren(children: ContentBlock[], limit: number): { blocks: Conten
 export const tool: ToolSchema = {
     id: 'get-block-content',
     summary: 'Read bounded Markdown content around a block, with optional ID annotations',
-    description: 'Reads the anchor itself for leaves and its children for documents, headings and containers. Before/after/context stay within the indexed parent group (including heading sections) and follow document order. The default header reports truncation, warnings and continuation hints.',
+    description: 'Reads the anchor itself for leaves and its children for documents, headings and containers. Before/after/context use indexed siblings by default. The edit view follows physical siblings and expands nested blocks in document order. The default header reports truncation, warnings and continuation hints.',
     tags: ['read'],    operation: 'read',
 
     classification: { action: 'read', domain: 'content' },
@@ -108,6 +108,11 @@ export const tool: ToolSchema = {
             limit: {
                 type: 'integer',
                 description: `Block cap: ${DEFAULT_LIMIT} for children/before/after, ${DEFAULT_CONTEXT_LIMIT} for context. Negative means unlimited; use --limit=-1.`
+            },
+            cursor: {
+                type: 'string',
+                pattern: '^\\d{14}-[0-9a-z]{7}$',
+                description: 'Resume an edit view within the same anchor and range. Use the cursor from next: or JSON nextCursor. Children/after continue forward; before continues backward.'
             },
             showId: {
                 type: 'boolean',
@@ -150,11 +155,13 @@ Use --edit true to inspect physical block IDs and edit capabilities before editi
             limit?: number;
             showId?: boolean;
             edit?: boolean;
+            cursor?: string;
             format?: 'md' | 'textmark';
             bodyOnly?: boolean;
         };
         const editMode = raw.edit ?? false;
         const editFormat = raw.format ?? 'md';
+        if (raw.cursor !== undefined && !editMode) throw new Error('--cursor requires --edit true.');
         if (raw.format && !editMode) throw new Error('--format requires --edit true.');
         if (raw.format !== undefined && raw.format !== 'md' && raw.format !== 'textmark') {
             throw new Error('--format must be "md" or "textmark".');
@@ -182,7 +189,10 @@ Use --edit true to inspect physical block IDs and edit capabilities before editi
         const limit = range === 'self' ? 1 : normalizeLimit(raw.limit, limitFallback);
 
         if (editMode) {
-            return await runEditView(ctx, { root, range, limit, editFormat, bodyOnly, canHaveChildren });
+            if (raw.cursor !== undefined && (range === 'self' || range === 'context')) {
+                throw new Error('--cursor requires --range children, after or before.');
+            }
+            return await runEditView(ctx, { root, range, limit, cursor: raw.cursor, editFormat, bodyOnly, canHaveChildren });
         }
 
         const header: string[] = [];
@@ -327,6 +337,7 @@ async function runEditView(
         root: RootRow;
         range: RangeMode;
         limit: number;
+        cursor?: string;
         editFormat: 'md' | 'textmark';
         bodyOnly: boolean;
         canHaveChildren: boolean;
@@ -384,13 +395,29 @@ async function runEditView(
     }
 
     const at = entries.findIndex(e => e.isAnchor);
-    const available = range === 'before' ? entries.slice(0, at)
+    // The cursor is a boundary in this flattened range, not a new sibling anchor.
+    // In particular, a page can end between a list item and its own paragraph.
+    let available = range === 'before' ? entries.slice(0, at)
         : range === 'after' ? entries.slice(at + 1) : entries;
+    if (opts.cursor !== undefined) {
+        const boundary = available.findIndex(entry => entry.id === opts.cursor);
+        if (boundary < 0) {
+            throw new Error(`Cursor ${opts.cursor} is not in the current ${range} range. Restart the edit view without --cursor.`);
+        }
+        available = range === 'before' ? available.slice(0, boundary) : available.slice(boundary + 1);
+    }
+
     const totalAvailable = available.length;
     const truncated = !isUnlimited(limit) && totalAvailable > limit;
-    const start = !truncated ? 0 : range === 'before' ? totalAvailable - limit
-        : range === 'context' ? Math.max(0, Math.min(totalAvailable - limit, at - Math.floor((limit - 1) / 2))) : 0;
+    let start = 0;
+    if (truncated && range === 'before') start = totalAvailable - limit;
+    if (truncated && range === 'context') {
+        start = Math.max(0, Math.min(totalAvailable - limit, at - Math.floor((limit - 1) / 2)));
+    }
     const selected = truncated ? available.slice(start, start + limit) : available;
+    const nextCursor = truncated && range !== 'context'
+        ? selected[range === 'before' ? 0 : selected.length - 1]!.id
+        : undefined;
     const { textmark: textmarkMap, md: mdMap, attrs: attrsMap } = await fetchBlockContentsStrict(
         ctx, root.root_id, selected.map(e => e.id), editFormat === 'md'
     );
@@ -475,15 +502,10 @@ async function runEditView(
         `format: ${editFormat}`,
         `body: physical block-tree edit view with real IDs and capability markers`,
         ...warnings.map((w) => `warning: ${w}`),
-        ...(truncated && selected.length > 0
-            ? [
-                  range === 'before'
-                      ? `next: siyuan-cli tool get-block-content ${selected[0]!.id} --range before --limit ${displayLimit(limit)} --edit true${editFormat === 'textmark' ? ' --format textmark' : ''}`
-                      : range === 'children' || range === 'after'
-                        ? `next: siyuan-cli tool get-block-content ${selected[selected.length - 1]!.id} --range after --limit ${displayLimit(limit)} --edit true${editFormat === 'textmark' ? ' --format textmark' : ''}`
-                        : 'hint: context truncated; increase --limit if more neighboring blocks are needed.'
-              ]
+        ...(nextCursor
+            ? [`next: siyuan-cli tool get-block-content ${root.id} --range ${range} --limit ${limit} --edit true --cursor ${nextCursor}${editFormat === 'textmark' ? ' --format textmark' : ''}`]
             : []),
+        ...(truncated && range === 'context' ? ['hint: context truncated; increase --limit if more neighboring blocks are needed.'] : []),
         '--- BEGIN ANNOTATED BLOCK CONTENT ---'
     ];
 
@@ -500,6 +522,7 @@ async function runEditView(
             unlimited: isUnlimited(limit),
             returned: selected.length,
             truncated,
+            ...(nextCursor ? { nextCursor } : {}),
             showId: true,
             edit: true,
             format: editFormat,

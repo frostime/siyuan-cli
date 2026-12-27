@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { parseArgs } from 'node:util';
 import { tool as getBlockContent } from '../src/tool/builtins/get-block-content.ts';
 
 const DOC_ID = '20260101000000-doc0001';
@@ -21,6 +22,9 @@ function makeEditViewCtx() {
                 }
                 if (stmt.includes(H1_ID)) {
                     return [{ id: H1_ID, parent_id: DOC_ID, root_id: DOC_ID, box: 'box1', type: 'h', subtype: 'h1', markdown: '# Heading', content: 'Heading' }];
+                }
+                if (stmt.includes(TABLE_ID)) {
+                    return [{ id: TABLE_ID, parent_id: DOC_ID, root_id: DOC_ID, type: 't' }];
                 }
                 return [];
             }
@@ -113,8 +117,49 @@ test('get-block-content --edit on heading expands physical children without dupl
     assert.match(res.content, /<span data-type="text" style="color: red;">styled<\/span>/);
 });
 
-test('get-block-content --edit emits a next continuation hint when truncated', async () => {
-    const res = await getBlockContent.run(makeEditViewCtx(), { id: DOC_ID, edit: true, limit: 2 });
-    assert.equal((res.details as any).truncated, true);
-    assert.match(res.content, /next: siyuan-cli tool get-block-content .* --range after --limit 2 --edit true/);
+test('following edit-view next commands visits the original range exactly once across nested boundaries', async () => {
+    for (const [id, range] of [[DOC_ID, 'children'], [H1_ID, 'children'], [H1_ID, 'after'], [TABLE_ID, 'before']] as const) {
+        const options = { id, range, edit: true, format: 'textmark' };
+        const ctx = makeEditViewCtx();
+        const full = await getBlockContent.run(ctx, { ...options, limit: -1 });
+        const expected = (full.details as any).blocks;
+        for (const limit of [1, 2, 3]) {
+            let page = await getBlockContent.run(ctx, { ...options, limit });
+            const seen: unknown[] = [];
+            for (;;) {
+                const { blocks, truncated, nextCursor } = page.details as any;
+                assert.ok(blocks.length && blocks.length <= limit);
+                if (range === 'before') seen.unshift(...blocks);
+                else seen.push(...blocks);
+                assert.ok(seen.length <= expected.length, 'continuation repeated a page');
+                const next = /^next: siyuan-cli tool get-block-content (.+)$/m.exec(page.content);
+                if (!truncated) {
+                    assert.equal(next, null);
+                    assert.equal(nextCursor, undefined);
+                    break;
+                }
+                assert.ok(next);
+                const { positionals, values } = parseArgs({
+                    args: next[1]!.split(' '), allowPositionals: true,
+                    options: { range: { type: 'string' }, edit: { type: 'string' }, format: { type: 'string' },
+                        limit: { type: 'string' }, cursor: { type: 'string' } }
+                });
+                assert.equal(positionals[0], id);
+                assert.equal(values.range, range);
+                assert.equal(values.format, 'textmark');
+                assert.equal(values.cursor, nextCursor);
+                page = await getBlockContent.run(ctx, {
+                    ...values, id: positionals[0], limit: Number(values.limit), edit: values.edit === 'true'
+                });
+            }
+            assert.deepEqual(seen, expected);
+        }
+    }
+});
+
+test('edit continuation rejects a cursor outside the original range instead of restarting', async () => {
+    const read = (opts: object) => getBlockContent.run(makeEditViewCtx(), { id: H1_ID, cursor: TABLE_ID, ...opts });
+    await assert.rejects(() => read({ edit: true, range: 'children' }), /cursor.*range/i);
+    await assert.rejects(() => read({ edit: true, range: 'context' }), /cursor/i);
+    await assert.rejects(() => read({ range: 'children' }), /cursor/i);
 });
