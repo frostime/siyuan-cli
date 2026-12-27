@@ -8,6 +8,7 @@ import { tool as locateBlock } from './locate-block.js';
 import { tool as checkpointDoc } from './checkpoint-doc.js';
 import { tool as searchBacklinks } from './search-backlinks.js';
 import { tool as updateBlock } from './update-block.js';
+import { tool as patch } from './patch.js';
 import { tool as insertAsset } from './insert-asset.js';
 import { tool as getAsset } from './get-asset.js';
 
@@ -21,6 +22,7 @@ const tools = [
     checkpointDoc,
     searchBacklinks,
     updateBlock,
+    patch,
     insertAsset,
     getAsset
 ];

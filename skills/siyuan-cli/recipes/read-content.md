@@ -7,7 +7,7 @@ summary: Read located documents or blocks safely, with structure inspection, sta
 
 Target must be a stable id; otherwise use `recipes/find-target.md`. Direct entry: confirm workspace (`siyuan-cli current which`). Choose the smallest read that satisfies the task; start with `tool get-block-info <id>` if type/scope is unconfirmed.
 
-`tool get-block-content <id> [--range self|children|context|before|after] [--limit N|--limit=-1] [--showId true] [--bodyOnly true]`
+`tool get-block-content <id> [--range self|children|context|before|after] [--limit N|--limit=-1] [--showId true] [--edit true] [--format md|textmark] [--bodyOnly true]`
 
 | Range | Use when | Default |
 |---|---|---|
@@ -26,6 +26,7 @@ siyuan-cli tool get-block-content <id> --range children --limit=-1 --bodyOnly tr
 # Flags and output
 
 - `--showId true` injects `@@id@@type` markers for edit targeting: use for edits, structure citations/comparisons, or search-hit context. Markers are not source text; never use annotated output as brute-edit search/overwrite content.
+- `--edit true` renders a physical block-tree edit view (using `getBlockTreeInfos` parent-child hierarchy without duplicating heading sections), distinguishes list items (`i`) from child paragraphs (`p`), and annotates `[textmark-required]` or `[anchor-only]` blocks. Pass `--format textmark` to read textmark source in edit view. Reading output is not a lossless backup.
 - `--bodyOnly true` omits header and BEGIN marker for clean Markdown round-trip files; not for partiality diagnostics.
 - `truncated: true` = bounded result; follow its `next:` hint or raise `--limit` only if needed. `limit: unlimited` = intentional full read. `CONTENT_FILTERED` = partial view under permission rules: report partiality, never infer absence.
 - `--- BEGIN BLOCK CONTENT ---` = raw Markdown; `--- BEGIN ANNOTATED BLOCK CONTENT ---` = annotated for targeting only.

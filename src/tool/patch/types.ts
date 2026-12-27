@@ -1,0 +1,202 @@
+/**
+ * Shared types for the declarative `tool patch` engine.
+ */
+import type { OperationKind, PlannedEndpointCall } from '@/shared/schema.js';
+
+export type PatchVerb =
+    | 'text'
+    | 'set'
+    | 'set-container'
+    | 'before'
+    | 'after'
+    | 'prepend'
+    | 'append'
+    | 'delete';
+
+export type PatchFormatHint = 'md' | 'textmark';
+
+export interface ParsedTextOp {
+    index: number;
+    verb: 'text';
+    targetId?: string;
+    format?: PatchFormatHint;
+    oldText: string;
+    newText: string;
+    line: number;
+}
+
+export interface ParsedSetOp {
+    index: number;
+    verb: 'set' | 'set-container';
+    targetId: string;
+    format?: PatchFormatHint;
+    content: string;
+    line: number;
+}
+
+export interface ParsedInsertOp {
+    index: number;
+    verb: 'before' | 'after' | 'prepend' | 'append';
+    targetId: string;
+    content: string;
+    line: number;
+}
+
+export interface ParsedDeleteOp {
+    index: number;
+    verb: 'delete';
+    targetId: string;
+    line: number;
+}
+
+export type ParsedPatchOp =
+    | ParsedTextOp
+    | ParsedSetOp
+    | ParsedInsertOp
+    | ParsedDeleteOp;
+
+export interface PatchIssue {
+    opIndex: number;
+    verb: PatchVerb | 'parse';
+    code: string;
+    message: string;
+    targetId?: string;
+    hint?: string;
+    /** Inline textmark source when REQUIRES_TEXTMARK triggers on a small block (<= 2KB). */
+    textmarkSource?: string;
+    /** Candidate matches when unaddressed `text` is ambiguous. */
+    candidates?: Array<{ id: string; type: string; snippet: string }>;
+}
+
+export interface BlockFingerprint {
+    id: string;
+    type: string;
+    parentId: string;
+    previousId: string;
+    nextId: string;
+    contentHash: string;
+    attrsHash: string;
+    /** Physical descendant IDs (sorted) recorded for containers/deletes. */
+    descendantIdsHash?: string;
+}
+
+export interface ResolvedUpdateOp {
+    kind: 'update';
+    opIndices: number[];
+    targetId: string;
+    targetType: string;
+    isContainer: boolean;
+    writeMode: 'md' | 'textmark';
+    /** Exact Markdown/textmark string to write via `block.batchUpdateBlock`. */
+    newData: string;
+    /** Preserved block-level attributes to restore via `attr.batchSetBlockAttrs`. */
+    preservedAttrs: Record<string, string>;
+    /** Preview diff lines (compact human summary). */
+    preview: {
+        oldSnippet: string;
+        newSnippet: string;
+        replacements?: Array<{ oldText: string; newText: string }>;
+        warning?: string;
+    };
+    /** Expected non-empty tail line for post-write truncation detection. */
+    expectedTailToken: string;
+    /** Whether target was an empty paragraph before update. */
+    wasEmptyParagraph: boolean;
+}
+
+export interface ResolvedInsertOp {
+    kind: 'insert';
+    opIndex: number;
+    verb: 'before' | 'after' | 'prepend' | 'append';
+    targetId: string;
+    targetType: string;
+    parentId: string;
+    parentType: string;
+    data: string;
+    preview: {
+        locationSummary: string;
+        contentSnippet: string;
+    };
+}
+
+export interface ResolvedDeleteOp {
+    kind: 'delete';
+    opIndex: number;
+    targetId: string;
+    targetType: string;
+    parentId: string;
+    descendantCount: number;
+    preview: {
+        summary: string;
+    };
+}
+
+export type ResolvedPatchAction =
+    | ResolvedUpdateOp
+    | ResolvedInsertOp
+    | ResolvedDeleteOp;
+
+export type PlanRiskFlag =
+    | 'has-delete'
+    | 'has-set-container'
+    | 'has-structural-writes';
+
+export type PlanStatus =
+    | 'ready'
+    | 'executing'
+    | 'applied'
+    | 'failed'
+    | 'stale'
+    | 'rejected';
+
+export interface StoredEditPlan {
+    schemaVersion: 1;
+    planId: string;
+    status: PlanStatus;
+    createdAt: string;
+    expiresAt: string;
+    workspaceName: string;
+    /** SHA-256 of workspaceName + baseUrl (never stores tokens or secrets). */
+    workspaceFingerprint: string;
+    docId: string;
+    docTitle: string;
+    requiredKernelVersion: string;
+    riskFlags: PlanRiskFlag[];
+    highRisk: boolean;
+    warnings: string[];
+    actions: ResolvedPatchAction[];
+    /** Exact ordered real kernel endpoint calls for guard preflight & execution. */
+    endpointCalls: PlannedEndpointCall[];
+    /** Live-tree fingerprints captured at prepare time for every touched/anchored block. */
+    fingerprints: Record<string, BlockFingerprint>;
+    /** Summary of operations for preview and approval UI. */
+    summary: {
+        updates: number;
+        inserts: number;
+        deletes: number;
+        operations: OperationKind[];
+    };
+}
+
+export interface ExecutedStepRecord {
+    stepIndex: number;
+    label: string;
+    endpoint: string;
+    targetIds: string[];
+    createdBlockIds?: string[];
+}
+
+export interface PatchVerificationResult {
+    passed: boolean;
+    checkedBlocks: number;
+    issues: Array<{ id: string; code: string; message: string }>;
+}
+
+export interface PatchExecutionReport {
+    planId?: string;
+    docId: string;
+    completed: ExecutedStepRecord[];
+    createdBlockIds: string[];
+    verification: PatchVerificationResult;
+    warnings: string[];
+}

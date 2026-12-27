@@ -1,0 +1,383 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { tool as patchTool } from '../src/tool/builtins/patch.ts';
+import { claimEditPlan, computeWorkspaceFingerprint } from '../src/tool/patch/plan-store.ts';
+import { registry as endpointRegistry } from '../src/api/registry.ts';
+import '../src/api/endpoints/index.ts';
+import {
+    approveEndpointBatch,
+    executeEndpoint,
+    preflightEndpointBatch
+} from '../src/api/guard.ts';
+import { PermissionEngine } from '../src/shared/permission.ts';
+import { resolveEffectivePolicy } from '../src/workspace/migrate.ts';
+import type { AppConfig, ResolvedWorkspace } from '../src/workspace/config.ts';
+import { CliError, ExitCode } from '../src/shared/errors.ts';
+import type { ToolContext } from '../src/shared/schema.ts';
+
+const DOC = '20260101000000-doc0001';
+const P1 = '20260101000001-par0001';
+const P2 = '20260101000002-par0002';
+
+interface HarnessOptions {
+    configDir: string;
+    workspaceName?: string;
+    baseUrl?: string;
+    policyPatch?: AppConfig['defaults'];
+    yes?: boolean;
+    dryRun?: boolean;
+    onBeforeApproval?: () => void;
+    mutateAfterApproval?: () => void;
+}
+
+function makeGuardHarness(opts: HarnessOptions) {
+    const wsName = opts.workspaceName ?? 'dev';
+    const baseUrl = opts.baseUrl ?? 'http://127.0.0.1:6806';
+    const state = {
+        p1Body: 'Original paragraph one',
+        p2Body: 'Original paragraph two',
+        deleted: new Set<string>(),
+        writes: [] as Array<{ endpoint: string; payload: unknown }>
+    };
+
+    const config: AppConfig = {
+        schemaVersion: 2,
+        current: wsName,
+        defaults: opts.policyPatch ?? {
+            baseActions: { read: 'allow', add: 'allow', edit: 'allow', delete: 'confirm' },
+            approval: { mode: 'exit', allowBypass: true, timeout: 5, autoOpen: false, openDebounceMs: 0 }
+        },
+        workspaces: {
+            [wsName]: { baseUrl, token: 'fake-token' }
+        }
+    };
+
+    const workspace: ResolvedWorkspace = {
+        name: wsName,
+        baseUrl,
+        token: 'fake-token',
+        source: 'flag'
+    };
+
+    const fakeClient = {
+        async call(endpointPath: string, payload: Record<string, unknown>) {
+            if (endpointPath === '/api/system/version') return '3.8.10';
+            if (endpointPath === '/api/block/getBlockInfo') {
+                return { rootID: DOC, rootTitle: 'Harness Doc', box: 'nb1', path: `/${DOC}.sy` };
+            }
+            if (endpointPath === '/api/block/getDocBlocksOrders') {
+                return [P1, P2].filter((id) => !state.deleted.has(id));
+            }
+            if (endpointPath === '/api/block/getBlockTreeInfos') {
+                const ids = payload.ids as string[];
+                const out: Record<string, unknown> = {};
+                for (const id of ids) {
+                    if (id === DOC) out[id] = { id: DOC, type: 'NodeDocument' };
+                    else if (id === P1 && !state.deleted.has(P1)) {
+                        out[id] = { id: P1, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument', nextID: state.deleted.has(P2) ? '' : P2 };
+                    } else if (id === P2 && !state.deleted.has(P2)) {
+                        out[id] = { id: P2, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument', previousID: P1 };
+                    }
+                }
+                return out;
+            }
+            if (endpointPath === '/api/block/getBlockKramdowns') {
+                const ids = payload.ids as string[];
+                const out: Record<string, string> = {};
+                for (const id of ids) {
+                    if (id === P1) out[id] = `${state.p1Body}\n{: id="${P1}"}`;
+                    if (id === P2) out[id] = `${state.p2Body}\n{: id="${P2}"}`;
+                }
+                return out;
+            }
+            if (endpointPath === '/api/attr/batchGetBlockAttrs') {
+                const ids = payload.ids as string[];
+                const out: Record<string, Record<string, string>> = {};
+                for (const id of ids) out[id] = {};
+                return out;
+            }
+            if (endpointPath === '/api/query/sql') {
+                const stmt = String(payload.stmt);
+                if (stmt.includes('SELECT id, box, path FROM blocks')) {
+                    return [
+                        { id: DOC, box: 'nb1', path: `/${DOC}.sy` },
+                        { id: P1, box: 'nb1', path: `/${DOC}.sy` },
+                        { id: P2, box: 'nb1', path: `/${DOC}.sy` }
+                    ];
+                }
+                return [];
+            }
+
+            // Write endpoints
+            state.writes.push({ endpoint: endpointPath, payload });
+            if (endpointPath === '/api/block/batchUpdateBlock') {
+                for (const b of payload.blocks as Array<{ id: string; data: string }>) {
+                    if (b.id === P1) state.p1Body = b.data;
+                    if (b.id === P2) state.p2Body = b.data;
+                }
+                return [{ timestamp: 1, doOperations: [] }];
+            }
+            if (endpointPath === '/api/block/deleteBlock') {
+                state.deleted.add(String(payload.id));
+                return null;
+            }
+            return null;
+        }
+    } as any;
+
+    const policy = resolveEffectivePolicy(config.defaults, undefined, undefined);
+    const engine = PermissionEngine.fromPolicy(policy, fakeClient);
+
+    const ctx: ToolContext = {
+        workspaceIdentity: { name: wsName, baseUrl, configPath: opts.configDir },
+        client: fakeClient,
+        registry: endpointRegistry,
+        permission: engine,
+        logger: console,
+        args: { dryRun: opts.dryRun, yes: opts.yes },
+        async callEndpoint(id, payload, callOpts) {
+            const entry = endpointRegistry.get(id);
+            if (!entry) throw new Error(`Endpoint not found: ${id}`);
+            return (await executeEndpoint({
+                entry,
+                payload,
+                client: fakeClient,
+                engine,
+                config,
+                workspace,
+                callerTool: 'patch',
+                dryRun: opts.dryRun,
+                yes: opts.yes,
+                approvalReceipt: callOpts?.approvalReceipt
+            })) as any;
+        },
+        async callEndpointRaw(endpoint, payload) {
+            return await fakeClient.call(endpoint, payload);
+        },
+        async preflightEndpoints(calls) {
+            return await preflightEndpointBatch({
+                calls,
+                resolveEndpoint: (id) => endpointRegistry.get(id),
+                engine,
+                callerTool: 'patch'
+            });
+        },
+        async approveEndpoints(preflight, summary) {
+            opts.onBeforeApproval?.();
+            const receipt = await approveEndpointBatch({
+                preflight,
+                summary,
+                config,
+                workspace,
+                callerTool: 'patch',
+                yes: opts.yes
+            });
+            opts.mutateAfterApproval?.();
+            return receipt;
+        }
+    };
+
+    return { ctx, state, wsName, baseUrl };
+}
+
+test('default prepare saves plan, --dry-run does not save, --apply runs low-risk only, and repeat --confirm is blocked', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'siyuan-patch-lifecycle-'));
+    try {
+        const lowRiskDsl = `@@ text ${P1}\n<<<\nOriginal paragraph one\n===\nEdited paragraph one\n>>>`;
+
+        // 1. --dry-run validates without writing any plan file or calling SiYuan write endpoints
+        const dryH = makeGuardHarness({ configDir: dir, dryRun: true });
+        const dryRes = await patchTool.run(dryH.ctx, { id: DOC, patch: lowRiskDsl });
+        assert.equal((dryRes.details as any).dryRun, true);
+        assert.equal((dryRes.details as any).saved, false);
+        assert.deepEqual(dryH.state.writes, []);
+        assert.deepEqual(readdirSync(dir), []);
+
+        // 2. Default prepare saves plan with 0 writes
+        const prepH = makeGuardHarness({ configDir: dir });
+        const prepRes = await patchTool.run(prepH.ctx, { id: DOC, patch: lowRiskDsl });
+        const planId = (prepRes.details as any).planId as string;
+        assert.match(planId, /^ep_[0-9a-f]{12}$/);
+        assert.deepEqual(prepH.state.writes, []);
+
+        // 3. --confirm applies once
+        const confRes = await patchTool.run(prepH.ctx, { confirm: planId });
+        assert.equal((confRes.details as any).applied, true);
+        assert.equal(prepH.state.p1Body, 'Edited paragraph one');
+        assert.equal(prepH.state.writes.length, 1);
+
+        // 4. Repeat --confirm is rejected with 0 duplicate writes
+        await assert.rejects(
+            () => patchTool.run(prepH.ctx, { confirm: planId }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'PLAN_ALREADY_USED'
+        );
+        assert.equal(prepH.state.writes.length, 1);
+
+        // 5. --apply on low-risk executes directly; --apply on high-risk (delete) stops at PLAN READY
+        const applyH = makeGuardHarness({ configDir: dir });
+        const directRes = await patchTool.run(applyH.ctx, { id: DOC, patch: lowRiskDsl, apply: true });
+        assert.equal((directRes.details as any).directApply, true);
+        assert.equal(applyH.state.writes.length, 1);
+
+        const highRiskRes = await patchTool.run(applyH.ctx, {
+            id: DOC,
+            patch: `@@ delete ${P2}`,
+            apply: true
+        });
+        assert.equal((highRiskRes.details as any).planReady, true);
+        assert.equal((highRiskRes.details as any).highRiskBlockedApply, true);
+        assert.equal(applyH.state.writes.length, 1);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('concurrent claim lock prevents two processes from executing the same plan', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'siyuan-patch-lock-'));
+    try {
+        const h = makeGuardHarness({ configDir: dir });
+        const prep = await patchTool.run(h.ctx, {
+            id: DOC,
+            patch: `@@ set ${P1}\nUpdated`
+        });
+        const planId = (prep.details as any).planId as string;
+        const fp = computeWorkspaceFingerprint(h.wsName, h.baseUrl);
+
+        const claim1 = claimEditPlan({
+            planId,
+            workspaceName: h.wsName,
+            workspaceFingerprint: fp,
+            configDir: dir
+        });
+        try {
+            assert.throws(
+                () =>
+                    claimEditPlan({
+                        planId,
+                        workspaceName: h.wsName,
+                        workspaceFingerprint: fp,
+                        configDir: dir
+                    }),
+                (err: unknown) => err instanceof CliError && err.errorType === 'PLAN_ALREADY_CLAIMED'
+            );
+        } finally {
+            claim1.markStatus('applied');
+            claim1.releaseLock();
+        }
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('permission re-auth on confirm, approval mode exit, and post-approval staleness detection protect writes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'siyuan-patch-perm-'));
+    try {
+        // 1. readonly doc blocks even Prepare (never saves a denied plan)
+        const roH = makeGuardHarness({
+            configDir: dir,
+            policyPatch: {
+                baseActions: { read: 'allow', add: 'allow', edit: 'allow', delete: 'confirm' },
+                readonly: { docs: [DOC] },
+                approval: { mode: 'exit', allowBypass: true, timeout: 5, autoOpen: false, openDebounceMs: 0 }
+            }
+        });
+        await assert.rejects(
+            () => patchTool.run(roH.ctx, { id: DOC, patch: `@@ set ${P1}\nBlocked` }),
+            (err: unknown) => err instanceof CliError && err.code === ExitCode.PERMISSION
+        );
+        assert.deepEqual(roH.state.writes, []);
+
+        // 2. Delete plan prepares cleanly, then --confirm without --yes hits CONFIRMATION_REQUIRED (0 writes)
+        const delH = makeGuardHarness({ configDir: dir, yes: false });
+        const delPrep = await patchTool.run(delH.ctx, { id: DOC, patch: `@@ delete ${P2}` });
+        const delPlanId = (delPrep.details as any).planId as string;
+        assert.equal((delPrep.details as any).approvalRequired, true);
+
+        await assert.rejects(
+            () => patchTool.run(delH.ctx, { confirm: delPlanId }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'CONFIRMATION_REQUIRED'
+        );
+        assert.deepEqual(delH.state.writes, []);
+
+        // 3. Post-approval staleness: doc mutates during approval window -> PLAN_STALE and 0 writes!
+        const stalePrepH = makeGuardHarness({ configDir: dir, yes: true });
+        const stalePrep = await patchTool.run(stalePrepH.ctx, { id: DOC, patch: `@@ delete ${P2}` });
+        const stalePlanId = (stalePrep.details as any).planId as string;
+
+        const staleConfirmH = makeGuardHarness({
+            configDir: dir,
+            yes: true,
+            mutateAfterApproval() {
+                staleConfirmH.state.p2Body = 'User modified P2 during approval!';
+            }
+        });
+        await assert.rejects(
+            () => patchTool.run(staleConfirmH.ctx, { confirm: stalePlanId }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'PLAN_STALE'
+        );
+        assert.deepEqual(staleConfirmH.state.writes, []);
+
+        // Stale plan cannot be replayed
+        await assert.rejects(
+            () => patchTool.run(staleConfirmH.ctx, { confirm: stalePlanId }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'PLAN_ALREADY_USED'
+        );
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('confirm re-authorizes tightened policy, enforces allowBypass=false, and blocks workspace mismatch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'siyuan-patch-reauth-'));
+    try {
+        // Prepare when allowed
+        const prepH = makeGuardHarness({ configDir: dir });
+        const prep = await patchTool.run(prepH.ctx, { id: DOC, patch: `@@ set ${P1}\nUpdated` });
+        const planId = (prep.details as any).planId as string;
+
+        // Wrong workspace rejected before execution
+        const wrongWsH = makeGuardHarness({ configDir: dir, workspaceName: 'other-ws' });
+        await assert.rejects(
+            () => patchTool.run(wrongWsH.ctx, { confirm: planId }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'PLAN_WORKSPACE_MISMATCH'
+        );
+
+        // Policy tightened to readonly before confirm -> denied with 0 writes
+        const tightenedH = makeGuardHarness({
+            configDir: dir,
+            policyPatch: {
+                baseActions: { read: 'allow', add: 'allow', edit: 'allow', delete: 'confirm' },
+                readonly: { docs: [DOC] },
+                approval: { mode: 'exit', allowBypass: true, timeout: 5, autoOpen: false, openDebounceMs: 0 }
+            }
+        });
+        await assert.rejects(
+            () => patchTool.run(tightenedH.ctx, { confirm: planId }),
+            (err: unknown) => err instanceof CliError && err.code === ExitCode.PERMISSION
+        );
+        assert.deepEqual(tightenedH.state.writes, []);
+
+        // allowBypass=false ignores --yes on delete confirm
+        const delPrep = await patchTool.run(prepH.ctx, { id: DOC, patch: `@@ delete ${P2}` });
+        const delPlanId = (delPrep.details as any).planId as string;
+        const strictApprovalH = makeGuardHarness({
+            configDir: dir,
+            yes: true,
+            policyPatch: {
+                baseActions: { read: 'allow', add: 'allow', edit: 'allow', delete: 'confirm' },
+                approval: { mode: 'exit', allowBypass: false, timeout: 5, autoOpen: false, openDebounceMs: 0 }
+            }
+        });
+        await assert.rejects(
+            () => patchTool.run(strictApprovalH.ctx, { confirm: delPlanId }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'CONFIRMATION_REQUIRED'
+        );
+        assert.deepEqual(strictApprovalH.state.writes, []);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

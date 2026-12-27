@@ -7,7 +7,7 @@ summary: Safely inspect, choose an edit strategy, update SiYuan content, and ver
 
 Use the smallest change that preserves existing IDs and attributes. Confirm the workspace with `siyuan-cli current which`. Resolve named targets first (`recipes/find-target.md`); ask about ambiguous targets or unconfirmed destructive actions. `--yes` is not a safety check.
 
-For non-append writes, inspect the existing target with `tool get-block-info <id>` and a bounded `tool get-block-content <id> --showId true`. Use `--range context --limit 7` for siblings or `--range children` for document content. For a phrase in a long document, locate the exact block first with `tool locate-block --id <doc-id> --pattern "%phrase%"`.
+For non-append writes, inspect the existing target with `tool get-block-info <id>` and a bounded `tool get-block-content <id> --edit true` (physical tree with real block IDs and edit-capability markers; use `--format textmark` when inspecting rich inline or tabs blocks). For a phrase in a long document, locate the exact block first with `tool locate-block --id <doc-id> --pattern "%phrase%"`.
 
 # Strategy selector
 
@@ -15,6 +15,7 @@ Flags and INPUT SOURCES: `<command> --help`.
 
 | Goal | Command | Notes |
 |---|---|---|
+| Multiple edits in one document | `tool patch` | Preferred for multi-point text edits, leaf replacements, insertions, and deletions in one doc. Default call saves a local plan (`PLAN READY: ep_...`) with 0 writes; execute via `--confirm <plan-id>`, validate without saving via `--dry-run`, or run low-risk plans directly via `--apply` |
 | Append to known doc/block | `api block.appendBlock` | markdown by default |
 | Append to today's daily note | `api block.appendDailyNoteBlock` | `--notebook` required; today only |
 | Replace known ordinary leaf blocks | `tool update-block` | Leaf blocks only (`p`, `h`, `c`, `m`, `tb`); preserves `custom-*` and built-in attrs (`bookmark`/`name`/`alias`/`memo`/`style`/`fold`/`heading-fold`); sends `lockType=true` per item by default (empty paragraphs exempt); rejects document roots, containers, tables, and native/opaque blocks |
@@ -26,6 +27,38 @@ Flags and INPUT SOURCES: `<command> --help`.
 | Delete document | `api filetree.removeDocByID` | Prefer over deleting the document block |
 
 For multiline Markdown use `@stdin` or `@file:path` where supported. Preview an append with `--dry-run` if the parent ID was just resolved. For other dates see `siyuan-guide/dailynote-model.md`.
+
+## Batched document edits (`tool patch`)
+
+Inspect the document with `tool get-block-content <doc-id> --edit true`. The physical edit view distinguishes list items (`i`) from child paragraphs (`p`), marks `[textmark-required]` blocks, and flags `[anchor-only]` blocks (tables, databases, custom blocks, mindmaps, embeds). Reading Markdown is for inspection and targeting, not a lossless backup.
+
+Submit one declarative Patch DSL against the original document state (`--patch @stdin` or `@file:<path>`):
+
+```text
+@@ text [block-id] [textmark]
+<<<
+exact old text
+===
+new text
+>>>
+
+@@ set <leaf-block-id> [textmark]
+Single-block replacement content.
+
+@@ set-container <container-block-id> [textmark]
+Explicit high-risk container replacement (never document root).
+
+@@ before|after|prepend|append <block-id>
+New Markdown content (multi-block allowed).
+
+@@ delete <block-id>
+```
+
+Rules and safety boundaries:
+- **Plan workflow**: default `tool patch <doc-id> --patch @stdin` validates and saves a short-lived local plan (`PLAN READY: ep_...`) without modifying SiYuan. Review the preview, then run `siyuan-cli tool patch --confirm <plan-id>`. Pass `--dry-run` to validate without saving a plan file. Pass `--apply` only for low-risk plans (plans containing `delete` or `set-container` always stop at `PLAN READY`).
+- **Text & leaf safety**: `@@ text` matches visible text uniquely without modifying link URLs, block-ref IDs, IALs, or code fences; use longer delimiters (`<<<<`/`====`/`>>>>`) if content contains `===` or `>>>`. `@@ set` only accepts safe single leaf blocks (`p`, `h`, `c`, `m`) and rejects multi-block or single-newline block-splitting inputs.
+- **Rich & unsupported structures**: blocks with inline span IALs or styled marks require `textmark` mode (errors inline the current textmark source for small blocks). Unsupported blocks (rich/layout tables, databases, mindmaps, custom/HTML/embed blocks) are rejected for content edits but still work as `before`/`after` anchors; edit their contents directly in SiYuan instead of bypassing checks.
+- **Permissions, staleness & partial failures**: `--confirm` re-checks current permission policy and verifies live block fingerprints **after** any human approval completes. Concurrent changes reject as `PLAN_STALE` with 0 writes. Plans are single-use and process-locked. Requires SiYuan >= 3.8.0 for updates and >= 3.8.8 for structural inserts/deletes. Multi-step patches are not atomic; on `PATCH_PARTIAL_FAILURE`, never replay the plan — inspect the live document first.
 
 ## Replace blocks
 

@@ -65,5 +65,16 @@ export function getProcessBindingDir(configDir?: string): string {
  * Ephemeral local storage for prepared `tool patch` edit plans and per-plan claim locks.
  */
 export function getEditPlanDir(configDir?: string): string {
-    return join(configDir ?? getConfigDir(), 'edit-plans');
+    if (configDir) {
+        if (basename(configDir) === 'config.yaml' || extname(configDir) === '.yaml') {
+            return join(
+                configDir
+                    .slice(0, configDir.length - basename(configDir).length)
+                    .replace(/[\\/]$/, ''),
+                'edit-plans'
+            );
+        }
+        return join(configDir, 'edit-plans');
+    }
+    return join(getConfigDir(), 'edit-plans');
 }

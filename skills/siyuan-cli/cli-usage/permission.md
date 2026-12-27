@@ -62,7 +62,7 @@ Project `patch.overrides` run after global overrides and can relax global or bui
 - `approval.mode: off`: skips confirmation prompts.
 - `approval.allowBypass`: whether `--yes` bypasses confirmation (default `true`; when `false`, `--yes` emits `YES_BYPASSED`).
 
-For write tools (`update-block`, `brute-edit`, `insert-asset`, `checkpoint-doc`), confirmation runs **upfront** before `run()` executes.
+For write tools (`update-block`, `brute-edit`, `insert-asset`, `checkpoint-doc`), confirmation runs **upfront** before `run()` executes. For `tool patch`, default prepare mode is read-only (preflights write/delete policy without triggering approval); `--confirm` and `--apply` preflight every real planned endpoint call (`batchUpdateBlock`, `insertBlock`, `prependBlock`, `appendBlock`, `deleteBlock`, `batchSetBlockAttrs`), resolve one aggregated approval before any write, and re-verify live block freshness after approval completes.
 
 ## `allowRawApi` boundary
 
