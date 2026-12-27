@@ -1,271 +1,121 @@
-/**
- * Workspace-bound ephemeral plan store with atomic cross-process claim locking.
- *
- * - Never stores credentials or tokens (workspace binding uses SHA-256 of name + baseUrl).
- * - Uses `open(lockPath, 'wx')` (`O_CREAT | O_EXCL`) so concurrent `--confirm` invocations
- *   across separate CLI processes cannot both execute the same plan.
- * - Rejects expired, wrong-workspace, already-claimed, or terminal plans.
- */
 import { createHash, randomBytes } from 'node:crypto';
-import {
-    mkdirSync,
-    openSync,
-    closeSync,
-    readdirSync,
-    readFileSync,
-    rmSync,
-    writeFileSync
-} from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'pathe';
 import { getEditPlanDir } from '@/workspace/paths.js';
 import { CliError, ExitCode } from '@/shared/errors.js';
 import type { PlanStatus, StoredEditPlan } from './types.js';
 
 export const DEFAULT_PLAN_TTL_MS = 15 * 60 * 1000;
-const PLAN_ID_RE = /^ep_[0-9a-f]{12}$/;
+const PLAN_ID_RE = /^ep_[0-9a-f]{24}$/;
 
 export function generatePlanId(): string {
-    return `ep_${randomBytes(6).toString('hex')}`;
+    return `ep_${randomBytes(12).toString('hex')}`;
 }
 
 export function computeWorkspaceFingerprint(workspaceName: string, baseUrl: string): string {
-    return createHash('sha256')
-        .update(`${workspaceName}\n${baseUrl.replace(/\/+$/, '')}`)
-        .digest('hex')
-        .slice(0, 24);
+    return createHash('sha256').update(`${workspaceName}\n${baseUrl.replace(/\/+$/, '')}`).digest('hex');
 }
 
-export function validatePlanId(planId: string): void {
-    if (!PLAN_ID_RE.test(planId)) {
-        throw new CliError(
-            ExitCode.GENERAL,
-            'INVALID_PLAN_ID',
-            `Invalid plan ID "${planId}".`,
-            'Pass a plan ID returned by `siyuan-cli tool patch` (format: ep_<12 hex chars>).'
-        );
-    }
+// The draft's random ID salts the digest. The public handle identifies *exactly*
+// the previewed calls, not a mutable list of endpoints read from disk on confirm.
+function handleFor(raw: string): string {
+    return `ep_${createHash('sha256').update(raw).digest('hex').slice(0, 24)}`;
 }
 
-function resolvePlanDir(configDir?: string): string {
-    return getEditPlanDir(configDir);
-}
-
-function planJsonPath(dir: string, planId: string): string {
-    return join(dir, `${planId}.json`);
-}
-
-function planLockPath(dir: string, planId: string): string {
-    return join(dir, `${planId}.lock`);
-}
-
-function pruneExpiredPlans(dir: string, nowMs: number): void {
-    let entries: string[];
-    try {
-        entries = readdirSync(dir);
-    } catch {
-        return;
-    }
-    for (const name of entries) {
-        if (!name.endsWith('.json')) continue;
-        const full = join(dir, name);
+function pruneExpiredPlans(dir: string): void {
+    // A crashed process can leave a lock. Never unlock a still-valid plan:
+    // discard both expired artifacts, without trying to resume uncertain writes.
+    const cutoff = Date.now() - 2 * DEFAULT_PLAN_TTL_MS;
+    for (const name of readdirSync(dir)) {
+        if (!/^ep_[0-9a-f]{24}\.(json|lock)$/.test(name)) continue;
+        const path = join(dir, name);
         try {
-            const parsed = JSON.parse(readFileSync(full, 'utf8')) as Partial<StoredEditPlan>;
-            const expiresMs = parsed.expiresAt ? Date.parse(parsed.expiresAt) : 0;
-            // Remove plans expired more than 5 minutes ago (and not actively executing)
-            if (parsed.status !== 'executing' && expiresMs > 0 && nowMs - expiresMs > 5 * 60 * 1000) {
-                rmSync(full, { force: true });
-                const lock = full.replace(/\.json$/, '.lock');
-                rmSync(lock, { force: true });
-            }
-        } catch {
-            // Ignore unreadable/corrupt temp entries during opportunistic cleanup
+            if (statSync(path).mtimeMs < cutoff) rmSync(path, { force: true });
+        } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         }
     }
 }
 
-export function saveEditPlan(
-    plan: StoredEditPlan,
-    opts?: { configDir?: string; nowMs?: number }
-): string {
-    validatePlanId(plan.planId);
-    const dir = resolvePlanDir(opts?.configDir);
+export function saveEditPlan(draft: StoredEditPlan, configDir?: string) {
+    const dir = getEditPlanDir(configDir);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    pruneExpiredPlans(dir, opts?.nowMs ?? Date.now());
-    const filePath = planJsonPath(dir, plan.planId);
-    writeFileSync(filePath, JSON.stringify(plan, null, 2) + '\n', {
-        encoding: 'utf8',
-        mode: 0o600
-    });
-    return filePath;
+    pruneExpiredPlans(dir);
+    const raw = JSON.stringify(draft);
+    const planId = handleFor(raw);
+    const planPath = join(dir, `${planId}.json`);
+    writeFileSync(planPath, raw, { flag: 'wx', mode: 0o600 });
+    return { plan: { ...draft, planId }, planPath };
 }
 
-export function loadEditPlan(
-    planId: string,
-    opts?: { configDir?: string }
-): StoredEditPlan {
-    validatePlanId(planId);
-    const dir = resolvePlanDir(opts?.configDir);
-    const filePath = planJsonPath(dir, planId);
-    let raw: string;
-    try {
-        raw = readFileSync(filePath, 'utf8');
-    } catch {
-        throw new CliError(
-            ExitCode.GENERAL,
-            'PLAN_NOT_FOUND',
-            `Edit plan "${planId}" was not found.`,
-            'Prepare a new patch with `siyuan-cli tool patch <doc-id> --patch ...`.'
-        );
-    }
-    try {
-        return JSON.parse(raw) as StoredEditPlan;
-    } catch {
-        throw new CliError(
-            ExitCode.GENERAL,
-            'PLAN_CORRUPTED',
-            `Edit plan "${planId}" is unreadable or corrupted.`,
-            'Prepare a new patch.'
-        );
+export function checkPlanExpiry(plan: StoredEditPlan): void {
+    if (!(Date.parse(plan.expiresAt) > Date.now())) {
+        throw new CliError(ExitCode.GENERAL, 'PLAN_EXPIRED', `Plan ${plan.planId} has expired.`,
+            'Re-read the target and prepare a new patch.');
     }
 }
 
-export interface ClaimedPlanHandle {
-    plan: StoredEditPlan;
-    markStatus: (status: PlanStatus) => void;
-    releaseLock: () => void;
-}
-
-/**
- * Atomically claim a stored edit plan for single execution across processes.
- *
- * Guarantees:
- * - Only one process can create `<planId>.lock` via `O_CREAT | O_EXCL` (`wx`).
- * - Verifies workspace binding, expiry, and `status === 'ready'` before transitioning to `executing`.
- * - Terminal states (`applied`, `failed`, `stale`, `rejected`) are never re-executable.
- */
 export function claimEditPlan(opts: {
     planId: string;
     workspaceName: string;
     workspaceFingerprint: string;
     configDir?: string;
-    nowMs?: number;
-}): ClaimedPlanHandle {
+}) {
     const { planId, workspaceName, workspaceFingerprint, configDir } = opts;
-    validatePlanId(planId);
-    const dir = resolvePlanDir(configDir);
-    const filePath = planJsonPath(dir, planId);
-    const lockPath = planLockPath(dir, planId);
-
-    // Ensure plan exists before attempting lock so missing plans report PLAN_NOT_FOUND
-    const existing = loadEditPlan(planId, { configDir });
-
-    if (
-        existing.workspaceName !== workspaceName ||
-        existing.workspaceFingerprint !== workspaceFingerprint
-    ) {
-        throw new CliError(
-            ExitCode.PERMISSION,
-            'PLAN_WORKSPACE_MISMATCH',
-            `Edit plan "${planId}" belongs to workspace "${existing.workspaceName}", not "${workspaceName}".`,
-            'Switch to the original workspace or prepare a new patch in the current workspace.'
-        );
+    if (!PLAN_ID_RE.test(planId)) {
+        throw new CliError(ExitCode.GENERAL, 'INVALID_PLAN_ID', 'Expected a plan ID returned by tool patch.');
     }
-
-    if (existing.status === 'executing') {
-        throw new CliError(
-            ExitCode.GENERAL,
-            'PLAN_ALREADY_CLAIMED',
-            `Edit plan "${planId}" is already claimed and executing in another process.`,
-            'Do not retry blindly. Wait and re-read the live document to inspect what was applied.'
-        );
-    }
-
-    if (existing.status !== 'ready') {
-        throw new CliError(
-            ExitCode.GENERAL,
-            'PLAN_ALREADY_USED',
-            `Edit plan "${planId}" cannot be executed (current status: "${existing.status}").`,
-            'Plans are single-use. Re-read the document and prepare a new patch if changes are still needed.'
-        );
-    }
-
-    const nowMs = opts.nowMs ?? Date.now();
-    if (Date.parse(existing.expiresAt) <= nowMs) {
-        existing.status = 'stale';
-        try {
-            writeFileSync(filePath, JSON.stringify(existing, null, 2) + '\n', {
-                encoding: 'utf8',
-                mode: 0o600
-            });
-        } catch {
-            // Best-effort status update
-        }
-        throw new CliError(
-            ExitCode.GENERAL,
-            'PLAN_EXPIRED',
-            `Edit plan "${planId}" has expired (expired at ${existing.expiresAt}).`,
-            'Re-read the document and prepare a new patch.'
-        );
-    }
-
-    // Atomic cross-process exclusive lock creation
-    let fd: number;
+    const dir = getEditPlanDir(configDir);
+    const file = join(dir, `${planId}.json`);
+    const lock = join(dir, `${planId}.lock`);
     try {
-        fd = openSync(lockPath, 'wx', 0o600);
-    } catch (err: unknown) {
-        const code = (err as NodeJS.ErrnoException)?.code;
+        writeFileSync(lock, '', { flag: 'wx', mode: 0o600 });
+    } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
         if (code === 'EEXIST') {
-            throw new CliError(
-                ExitCode.GENERAL,
-                'PLAN_ALREADY_CLAIMED',
-                `Edit plan "${planId}" is already claimed by another process.`,
-                'Do not retry blindly. Wait and re-read the live document to check what was applied.'
-            );
+            throw new CliError(ExitCode.GENERAL, 'PLAN_ALREADY_CLAIMED', `Plan ${planId} is already claimed.`,
+                'Do not replay it. Inspect the live document if another process was interrupted.');
+        }
+        if (code === 'ENOENT') throw new CliError(ExitCode.GENERAL, 'PLAN_NOT_FOUND', `Plan ${planId} was not found.`);
+        throw err;
+    }
+
+    const releaseLock = () => rmSync(lock, { force: true });
+    try {
+        const raw = readFileSync(file, 'utf8');
+        if (raw.startsWith('used:')) {
+            throw new CliError(ExitCode.GENERAL, 'PLAN_ALREADY_USED', `Plan ${planId} was consumed (${raw.slice(5)}).`,
+                'Re-read the document before preparing another patch.');
+        }
+        if (handleFor(raw) !== planId) {
+            throw new CliError(ExitCode.GENERAL, 'PLAN_CORRUPTED', 'Stored plan differs from its preview. Prepare a new patch.');
+        }
+        const plan = JSON.parse(raw) as StoredEditPlan;
+        if (plan.schemaVersion !== 1 || plan.status !== 'ready') {
+            throw new CliError(ExitCode.GENERAL, 'PLAN_INVALID', 'Unsupported or invalid plan. Prepare a new patch.');
+        }
+        if (plan.workspaceName !== workspaceName || plan.workspaceFingerprint !== workspaceFingerprint) {
+            throw new CliError(ExitCode.PERMISSION, 'PLAN_WORKSPACE_MISMATCH',
+                `Plan ${planId} does not belong to the current workspace.`);
+        }
+        plan.planId = planId;
+        checkPlanExpiry(plan);
+        plan.status = 'executing';
+        return {
+            plan,
+            markStatus(status: Exclude<PlanStatus, 'executing'>) {
+                // A pre-write confirmation prompt may leave the original file retryable.
+                // For all terminal outcomes, forget note contents but retain replay detection.
+                if (status !== 'ready') writeFileSync(file, `used:${status}`, { mode: 0o600 });
+                plan.status = status;
+            },
+            releaseLock
+        };
+    } catch (err) {
+        releaseLock();
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new CliError(ExitCode.GENERAL, 'PLAN_NOT_FOUND', `Plan ${planId} was not found.`);
         }
         throw err;
     }
-    try {
-        writeFileSync(
-            fd,
-            JSON.stringify({ pid: process.pid, claimedAt: new Date(nowMs).toISOString() }) + '\n',
-            'utf8'
-        );
-    } finally {
-        closeSync(fd);
-    }
-
-    // Re-read inside lock to defend against TOCTOU between initial read and lock creation
-    const plan = loadEditPlan(planId, { configDir });
-    if (plan.status !== 'ready') {
-        rmSync(lockPath, { force: true });
-        throw new CliError(
-            ExitCode.GENERAL,
-            'PLAN_ALREADY_USED',
-            `Edit plan "${planId}" was already consumed (status: "${plan.status}").`,
-            'Re-read the live document and prepare a new patch if needed.'
-        );
-    }
-
-    plan.status = 'executing';
-    writeFileSync(filePath, JSON.stringify(plan, null, 2) + '\n', {
-        encoding: 'utf8',
-        mode: 0o600
-    });
-
-    let released = false;
-    return {
-        plan,
-        markStatus(status: PlanStatus) {
-            plan.status = status;
-            writeFileSync(filePath, JSON.stringify(plan, null, 2) + '\n', {
-                encoding: 'utf8',
-                mode: 0o600
-            });
-        },
-        releaseLock() {
-            if (released) return;
-            released = true;
-            rmSync(lockPath, { force: true });
-        }
-    };
 }

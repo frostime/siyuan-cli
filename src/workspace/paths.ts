@@ -5,7 +5,7 @@
  * Project decision: use ~/.config/siyuan-cli uniformly across platforms,
  * including Windows. `%APPDATA%` is treated as a legacy migration source only.
  */
-import { basename, extname, join } from 'pathe';
+import { basename, dirname, extname, join } from 'pathe';
 import { homedir } from 'node:os';
 
 export function getConfigDir(): string {
@@ -66,15 +66,7 @@ export function getProcessBindingDir(configDir?: string): string {
  */
 export function getEditPlanDir(configDir?: string): string {
     if (configDir) {
-        if (basename(configDir) === 'config.yaml' || extname(configDir) === '.yaml') {
-            return join(
-                configDir
-                    .slice(0, configDir.length - basename(configDir).length)
-                    .replace(/[\\/]$/, ''),
-                'edit-plans'
-            );
-        }
-        return join(configDir, 'edit-plans');
+        return join(extname(configDir) === '.yaml' ? dirname(configDir) : configDir, 'edit-plans');
     }
     return join(getConfigDir(), 'edit-plans');
 }

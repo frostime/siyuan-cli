@@ -123,29 +123,6 @@ export const OPAQUE_ANCHOR_ONLY_TYPES = new Set([
     'widget'
 ]);
 
-/** Block types that `update-block` refuses to overwrite via Markdown. */
-export const UNSAFE_UPDATE_BLOCK_TYPES = new Set([
-    'd',
-    't',
-    'l',
-    'i',
-    'b',
-    's',
-    'callout',
-    'tabs',
-    'tab',
-    'mindmap',
-    'mindmap_item',
-    'av',
-    'custom',
-    'html',
-    'query_embed',
-    'audio',
-    'video',
-    'iframe',
-    'widget'
-]);
-
 /** Built-in named block attributes preserved on Markdown update alongside `custom-*`. */
 export const PRESERVED_BLOCK_NAMED_ATTRS = new Set([
     'bookmark',
@@ -155,14 +132,6 @@ export const PRESERVED_BLOCK_NAMED_ATTRS = new Set([
     'style',
     'fold',
     'heading-fold'
-]);
-
-/** Table attributes whose metadata can be lost or corrupted on Markdown rewrite. */
-export const TABLE_UNSAFE_ATTRS = new Set([
-    'custom-sy-table-rich',
-    'caption',
-    'colgroup',
-    'row-style'
 ]);
 
 /** Tabs-specific attributes indicating a native tabs container or tab item. */

@@ -163,8 +163,10 @@ async function runTool(
         );
     }
 
-    const toolOperation =
-        resolved.tool.resolveOperation?.(input) ??
+    // A batch inspects the document first and guards the actual add/edit/delete
+    // calls at preflight. Do not assume that the batch requires edit permission.
+    const usesEndpointBatchPreflight = resolved.tool.guard?.preflight === 'endpoint-batch';
+    const toolOperation = usesEndpointBatchPreflight ? 'read' :
         resolved.tool.operation ??
         (resolved.tool.classification?.action === 'read'
             ? 'read'
@@ -205,7 +207,6 @@ async function runTool(
           })
         : { effect: 'allow' as const, source: 'default' as const, reason: '' };
 
-    const usesEndpointBatchPreflight = resolved.tool.guard?.preflight === 'endpoint-batch';
     const needsConfirm =
         !usesEndpointBatchPreflight &&
         (p2.needsApproval || (!resolved.tool.guard?.payloadTargets?.length && callerDecision.effect === 'confirm'));

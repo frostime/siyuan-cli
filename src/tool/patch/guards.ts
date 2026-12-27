@@ -92,11 +92,11 @@ export function validateLeafSetContent(opts: {
         }
 
         if (targetType === 'h') {
-            if (!/^#{1,6}\s+\S/.test(lines[0]!.trim())) {
+            if (lines.length !== 1 || !/^#{1,6}\s+\S/.test(lines[0]!)) {
                 return {
                     ok: false,
                     code: 'INVALID_HEADING_CONTENT',
-                    message: '@@ set on a heading block must start with an ATX heading marker (# .. ###### followed by text).',
+                    message: 'A heading replacement must be one line starting with # .. ###### followed by text.',
                     hint: 'Prefix the heading text with `# ` .. `###### `.'
                 };
             }
@@ -586,15 +586,13 @@ export function validateInsertForParent(opts: {
         };
     }
     if (parentType === 'l') {
-        const firstNonEmpty = content.split('\n').find((l) => l.trim().length > 0) ?? '';
-        if (!LIST_ITEM_START_RE.test(firstNonEmpty)) {
-            return {
-                ok: false,
-                code: 'INVALID_LIST_INSERT',
-                message: 'Inserting into a list container ("l") requires list item Markdown starting with "- ", "* ", "+ ", or "1. ".',
-                hint: 'Prefix the inserted content with a list marker, or target the enclosing list block with @@ after <list-id> to insert a non-list sibling.'
-            };
-        }
+        const list = validateContainerSetContent({ targetType: 'l', newContent: content });
+        if (!list.ok) return {
+            ok: false,
+            code: 'INVALID_LIST_INSERT',
+            message: 'Inserting into a list requires one Markdown list, with no trailing blocks.',
+            hint: 'Use sibling list markers or target the enclosing list to insert a non-list block.'
+        };
     }
     return { ok: true };
 }

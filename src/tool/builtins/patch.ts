@@ -1,9 +1,10 @@
-import type { BatchPreflightResult, OperationKind, ToolContext, ToolSchema } from '@/shared/schema.js';
+import type { BatchPreflightResult, ToolContext, ToolSchema } from '@/shared/schema.js';
 import { CliError, ExitCode } from '@/shared/errors.js';
 import { compareKernelVersions, extractKernelVersion } from '@/shared/kernel-version.js';
 import { parsePatchDsl } from '../patch/parser.js';
 import { prepareEditPlan, verifyPlanFreshness } from '../patch/planner.js';
 import {
+    checkPlanExpiry,
     claimEditPlan,
     computeWorkspaceFingerprint,
     saveEditPlan
@@ -93,6 +94,7 @@ function formatPlanPreview(
     if (plan.riskFlags.length > 0) {
         lines.push(`Risk flags: ${plan.riskFlags.join(', ')}${plan.highRisk ? ' (high-risk)' : ''}`);
     }
+    if (plan.highRisk) lines.push('Will request kernel history before writing. This does not guarantee rollback.');
     if (preflight.approvalRequired) {
         lines.push(`Approval required on apply: ${preflight.reasons.join('; ')}`);
     }
@@ -114,54 +116,41 @@ async function runPreflight(
     ctx: ToolContext,
     plan: StoredEditPlan
 ): Promise<BatchPreflightResult> {
-    if (ctx.preflightEndpoints) {
-        return await ctx.preflightEndpoints(plan.endpointCalls);
+    if (!ctx.preflightEndpoints || !ctx.approveEndpoints) {
+        throw new Error('Patch requires guarded batch execution.');
     }
-    // Fallback for lightweight unit-test mock contexts without registry/guard wiring
-    return {
-        approvalRequired: false,
-        items: plan.endpointCalls.map((c) => ({ endpoint: c.endpoint, wouldRequestApproval: false })),
-        reasons: [],
-        operations: plan.summary.operations,
-        calls: plan.endpointCalls
-    };
+    if (!plan.actions.length || !plan.endpointCalls.length) throw new Error('Patch has no executable actions.');
+    return ctx.preflightEndpoints(plan.highRisk
+        ? [{ endpoint: 'history.createDocHistory', payload: { id: plan.docId } }, ...plan.endpointCalls]
+        : plan.endpointCalls);
 }
 
 async function executeValidatedPlan(
     ctx: ToolContext,
     plan: StoredEditPlan,
     preflight: BatchPreflightResult,
-    onStale?: () => void
+    beforeWrite?: () => void
 ) {
-    // 1. Re-check kernel version on confirm
-    const versionResp = await ctx.callEndpoint<unknown>('system.version', {});
-    const kernelVersion = extractKernelVersion(versionResp);
-    if (compareKernelVersions(kernelVersion, plan.requiredKernelVersion) < 0) {
-        throw new CliError(
-            ExitCode.GENERAL,
-            'UNSUPPORTED_KERNEL_VERSION',
-            `Plan ${plan.planId} requires SiYuan kernel >= ${plan.requiredKernelVersion}; connected kernel is ${kernelVersion}.`
-        );
+    const version = extractKernelVersion(await ctx.callEndpoint('system.version', {}));
+    if (compareKernelVersions(version, plan.requiredKernelVersion) < 0) {
+        throw new CliError(ExitCode.GENERAL, 'UNSUPPORTED_KERNEL_VERSION',
+            `Plan ${plan.planId} requires SiYuan >= ${plan.requiredKernelVersion}; connected to ${version}.`);
     }
 
-    // 2. Resolve aggregated approval BEFORE any write (never mutates global --yes)
-    const approvalReceipt = ctx.approveEndpoints
-        ? await ctx.approveEndpoints(preflight, {
-              title: `Patch document ${plan.docTitle} (${plan.docId}): ${plan.summary.updates} update(s), ${plan.summary.inserts} insert(s), ${plan.summary.deletes} delete(s)`,
-              payload: {
-                  planId: plan.planId,
-                  docId: plan.docId,
-                  summary: plan.summary,
-                  riskFlags: plan.riskFlags,
-                  endpoints: plan.endpointCalls.map((c) => c.endpoint)
-              }
-          })
-        : undefined;
+    const approvalReceipt = await ctx.approveEndpoints!(preflight, {
+        title: `Patch ${plan.docTitle} (${plan.docId}): ${plan.summary.updates} update(s), ${plan.summary.inserts} insert(s), ${plan.summary.deletes} delete(s)`,
+        payload: {
+            planId: plan.planId,
+            docId: plan.docId,
+            actions: plan.actions.map(a => ({ kind: a.kind, id: a.targetId, preview: a.preview })),
+            warnings: plan.warnings,
+            endpoints: preflight.calls.map(c => c.endpoint)
+        }
+    });
 
     // 3. Post-approval freshness check immediately before the first write
     const freshness = await verifyPlanFreshness(ctx, plan);
     if (!freshness.fresh) {
-        onStale?.();
         const detailsLines = freshness.staleBlocks.map((b) => `  ${b.id}: ${b.reason}`).join('\n');
         throw new CliError(
             ExitCode.GENERAL,
@@ -172,26 +161,37 @@ async function executeValidatedPlan(
         );
     }
 
-    // 4. Execute ordered synchronous writes
+    checkPlanExpiry(plan);
+    beforeWrite?.();
+    if (plan.highRisk) {
+        await ctx.callEndpoint('history.createDocHistory', { id: plan.docId }, { approvalReceipt });
+    }
     const { completed, createdBlockIds } = await executeEditPlan(ctx, plan, approvalReceipt);
-
-    // 5. Post-write live-tree verification (never SQL)
     const verification = await verifyExecutedPlan(ctx, plan, createdBlockIds);
-
-    return { completed, createdBlockIds, verification };
+    return {
+        content: [
+            `APPLIED: ${plan.planId}`,
+            `Document: ${plan.docTitle} (${plan.docId})`,
+            `Updated: ${plan.summary.updates}, Insertions: ${plan.summary.inserts}, Deleted: ${plan.summary.deletes}`,
+            ...(createdBlockIds.length ? [`New block(s): ${createdBlockIds.join(', ')}`] : []),
+            ...(plan.highRisk ? ['Kernel history requested; disk persistence not verified.'] : []),
+            `Verified ${verification.checkedBlocks} block(s).`
+        ].join('\n'),
+        details: {
+            applied: true, directApply: !beforeWrite, planId: plan.planId, docId: plan.docId,
+            historyRequested: plan.highRisk, completed, createdBlockIds, summary: plan.summary, verification
+        },
+        warnings: plan.warnings
+    };
 }
 
 export const tool: ToolSchema = {
     id: 'patch',
     summary: 'Plan, validate, confirm, and apply batched edits to a single SiYuan document',
     description:
-        'Parses a declarative Patch DSL against the live document tree, validates every operation and cross-operation conflict before any write, and by default saves a short-lived local edit plan (PLAN READY: ep_...). Pass --dry-run to validate without saving a plan, --confirm <plan-id> to execute a saved plan (re-authorizing and checking staleness after approval), or --apply to directly execute low-risk plans only (delete and set-container always require plan confirmation). Requires SiYuan >= 3.8.0 for updates and >= 3.8.8 for structural inserts/deletes. Does not promise multi-step atomicity or lossless Markdown round-trips.',
+        'Prepare a 15-minute local plan without changing the document. Review the preview and confirm by ID. Use --dry-run for a preview without a saved plan. Requires SiYuan 3.8.0 for updates and 3.8.8 for inserts or deletes. Mixed writes are not atomic.',
     tags: ['write'],
     operation: 'edit',
-    resolveOperation(input): OperationKind {
-        const raw = (input ?? {}) as PatchToolInput;
-        return raw.confirm || raw.apply ? 'edit' : 'read';
-    },
     classification: { action: 'write', domain: 'content' },
     guard: { preflight: 'endpoint-batch' },
     input: {
@@ -209,7 +209,7 @@ export const tool: ToolSchema = {
             },
             confirm: {
                 type: 'string',
-                description: 'Execute a previously saved edit plan by ID (e.g. ep_7k3mf9x2).'
+                description: 'Execute the exact saved plan by ID within 15 minutes.'
             },
             apply: {
                 type: 'boolean',
@@ -223,7 +223,8 @@ export const tool: ToolSchema = {
         primary: 'id',
         allowSource: { patch: ['literal', 'file', 'stdin'] },
         guideline: `Inspect the document first with: siyuan-cli tool get-block-content <doc-id> --edit true
-Default call prepares and saves a plan without modifying SiYuan; pass --dry-run to validate without saving, --confirm <plan-id> to execute a saved plan, or --apply for low-risk direct execution.
+Use --patch @stdin or --patch @file:path. An inline flag needs @@@ on its first header because the CLI escapes a leading @.
+Delete and container replacement always require confirmation and request kernel history before writing.
 Supported verbs: text [id] [textmark], set <leaf-id> [textmark], set-container <container-id> [textmark], before/after/prepend/append <id>, delete <id>.
 Full guide: siyuan-cli skill read recipes/edit-content.md`,
         examples: [
@@ -233,7 +234,7 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
                 description: 'Prepare and save a validated edit plan (no writes yet)'
             },
             {
-                command: 'siyuan-cli tool patch --confirm ep_7k3mf9x2',
+                command: 'siyuan-cli tool patch --confirm <plan-id>',
                 description: 'Confirm and apply a saved plan'
             },
             {
@@ -250,26 +251,16 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
         const { id, patch, confirm, apply } = input as PatchToolInput;
         const dryRun = Boolean(ctx.args.dryRun);
 
-        // Mode 1: Confirm an existing saved plan
-        if (confirm) {
-            if (patch !== undefined || apply) {
-                throw new Error('--confirm cannot be combined with --patch or --apply.');
+        if (!ctx.workspaceIdentity) throw new Error('Patch requires a resolved workspace.');
+        const { name, baseUrl, configPath } = ctx.workspaceIdentity;
+        if (confirm !== undefined) {
+            if (patch !== undefined || apply || dryRun) {
+                throw new Error('--confirm cannot be combined with --patch, --apply or --dry-run.');
             }
-            if (dryRun) {
-                throw new Error('--confirm cannot be combined with --dry-run.');
-            }
-            const wsName = ctx.workspaceIdentity?.name ?? 'ad-hoc';
-            const wsFingerprint = computeWorkspaceFingerprint(
-                wsName,
-                ctx.workspaceIdentity?.baseUrl ?? ''
-            );
             const claim = claimEditPlan({
-                planId: confirm,
-                workspaceName: wsName,
-                workspaceFingerprint: wsFingerprint,
-                configDir: ctx.workspaceIdentity?.configPath
+                planId: confirm, workspaceName: name,
+                workspaceFingerprint: computeWorkspaceFingerprint(name, baseUrl), configDir: configPath
             });
-
             try {
                 if (id && id !== claim.plan.docId) {
                     claim.markStatus('ready');
@@ -283,59 +274,17 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
                 // Re-authorize every planned real endpoint & target against current policy
                 const preflight = await runPreflight(ctx, claim.plan);
 
-                const { completed, createdBlockIds, verification } = await executeValidatedPlan(
-                    ctx,
-                    claim.plan,
-                    preflight,
-                    () => claim.markStatus('stale')
-                );
-
+                // Consume before the first write. An exit-mode approval prompt must
+                // leave the identical plan available for the documented --yes retry.
+                const result = await executeValidatedPlan(ctx, claim.plan, preflight, () => claim.markStatus('failed'));
                 claim.markStatus('applied');
-
-                const warnings = [
-                    ...claim.plan.warnings,
-                    ...(!verification.passed
-                        ? verification.issues.map((i) => `${i.code} (${i.id}): ${i.message}`)
-                        : [])
-                ];
-
-                const lines = [
-                    `APPLIED: ${claim.plan.planId}`,
-                    `Document: ${claim.plan.docTitle} (${claim.plan.docId})`,
-                    `${completed.length}/${claim.plan.endpointCalls.length} write step(s) completed.`,
-                    `Updated: ${claim.plan.summary.updates}, Inserted: ${claim.plan.summary.inserts}, Deleted: ${claim.plan.summary.deletes}`,
-                    ...(createdBlockIds.length > 0 ? [`New block(s): ${createdBlockIds.join(', ')}`] : []),
-                    `Verification: ${verification.passed ? 'passed' : `warning (${verification.issues.length} issue(s))`}`
-                ];
-
-                return {
-                    content: lines.join('\n'),
-                    details: {
-                        applied: true,
-                        planId: claim.plan.planId,
-                        docId: claim.plan.docId,
-                        completed,
-                        createdBlockIds,
-                        summary: claim.plan.summary,
-                        verification
-                    },
-                    ...(warnings.length > 0 ? { warnings } : {})
-                };
+                return result;
             } catch (error) {
-                if (claim.plan.status === 'executing') {
-                    // Distinguish pre-write permission/approval rejection from partial/failed execution
-                    if (
-                        error instanceof CliError &&
-                        (error.code === ExitCode.PERMISSION ||
-                            error.errorType === 'APPROVAL_REJECTED' ||
-                            error.errorType === 'APPROVAL_CANCELLED' ||
-                            error.errorType === 'APPROVAL_TIMEOUT')
-                    ) {
-                        claim.markStatus('rejected');
-                    } else if (error instanceof CliError && error.errorType === 'PLAN_STALE') {
+                if (claim.plan.status === 'executing' && error instanceof CliError) {
+                    if (error.errorType === 'PLAN_STALE' || error.errorType === 'PLAN_EXPIRED') {
                         claim.markStatus('stale');
-                    } else {
-                        claim.markStatus('failed');
+                    } else if (error.errorType === 'APPROVAL_REJECTED') {
+                        claim.markStatus('rejected');
                     }
                 }
                 throw error;
@@ -374,14 +323,15 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
             );
         }
 
-        const { plan } = prepared;
+        const draft = prepared.plan;
 
         // Preflight every real planned endpoint call through the shared guard pipeline.
         // Any `deny` rejects immediately before saving a plan or writing anything.
-        const preflight = await runPreflight(ctx, plan);
+        const preflight = await runPreflight(ctx, draft);
 
         // --dry-run: validate & preview only, NEVER save local plan file
         if (dryRun) {
+            const plan = draft;
             return {
                 content: formatPlanPreview(plan, preflight, { saved: false }),
                 details: {
@@ -400,47 +350,9 @@ Full guide: siyuan-cli skill read recipes/edit-content.md`,
             };
         }
 
-        // --apply on low-risk plans executes directly after full validation + guard approval + freshness check
-        if (apply && !plan.highRisk) {
-            const { completed, createdBlockIds, verification } = await executeValidatedPlan(
-                ctx,
-                plan,
-                preflight
-            );
-            const warnings = [
-                ...plan.warnings,
-                ...(!verification.passed
-                    ? verification.issues.map((i) => `${i.code} (${i.id}): ${i.message}`)
-                    : [])
-            ];
-            const lines = [
-                `APPLIED (direct low-risk): ${plan.docId}`,
-                `Document: ${plan.docTitle} (${plan.docId})`,
-                `${completed.length}/${plan.endpointCalls.length} write step(s) completed.`,
-                `Updated: ${plan.summary.updates}, Inserted: ${plan.summary.inserts}, Deleted: ${plan.summary.deletes}`,
-                ...(createdBlockIds.length > 0 ? [`New block(s): ${createdBlockIds.join(', ')}`] : []),
-                `Verification: ${verification.passed ? 'passed' : `warning (${verification.issues.length} issue(s))`}`
-            ];
-            return {
-                content: lines.join('\n'),
-                details: {
-                    applied: true,
-                    directApply: true,
-                    docId: plan.docId,
-                    completed,
-                    createdBlockIds,
-                    summary: plan.summary,
-                    verification
-                },
-                ...(warnings.length > 0 ? { warnings } : {})
-            };
-        }
-
-        // Default Prepare (or high-risk --apply fallback): save local plan file and return PLAN READY
-        const highRiskBlockedApply = Boolean(apply && plan.highRisk);
-        const planPath = saveEditPlan(plan, {
-            configDir: ctx.workspaceIdentity?.configPath
-        });
+        if (apply && !draft.highRisk) return executeValidatedPlan(ctx, draft, preflight);
+        const highRiskBlockedApply = Boolean(apply && draft.highRisk);
+        const { plan, planPath } = saveEditPlan(draft, configPath);
 
         return {
             content: formatPlanPreview(plan, preflight, {

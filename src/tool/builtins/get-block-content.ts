@@ -6,7 +6,7 @@ import {
     normalizeBlockType,
     splitTrailingBlockIal
 } from '@/shared/block-safety.js';
-import type { BlockTreeInfo } from '@/api/endpoints/block/getBlockTreeInfos.js';
+import { readEditTree, fetchBlockContentsStrict } from '../edit-tree.js';
 
 // ————— read model —————
 
@@ -33,15 +33,6 @@ interface RootRow {
 const CHILD_CONTAINER_TYPES = new Set(['d', 'h', 'b', 'l', 'i', 's', 'callout', 'tabs', 'tab']);
 const DEFAULT_LIMIT = 30;
 const DEFAULT_CONTEXT_LIMIT = 7;
-const BATCH_CHUNK_SIZE = 200;
-
-function chunkIds(ids: string[], size = BATCH_CHUNK_SIZE): string[][] {
-    const chunks: string[][] = [];
-    for (let i = 0; i < ids.length; i += size) {
-        chunks.push(ids.slice(i, i + size));
-    }
-    return chunks;
-}
 
 function indentLines(text: string, prefix: string): string {
     if (!prefix) return text;
@@ -164,6 +155,7 @@ Use --edit true to inspect physical block IDs and edit capabilities before editi
         };
         const editMode = raw.edit ?? false;
         const editFormat = raw.format ?? 'md';
+        if (raw.format && !editMode) throw new Error('--format requires --edit true.');
         if (raw.format !== undefined && raw.format !== 'md' && raw.format !== 'textmark') {
             throw new Error('--format must be "md" or "textmark".');
         }
@@ -345,25 +337,9 @@ async function runEditView(
         throw new Error(`Range "children" is not applicable to leaf block ${root.id} (${blockType(root.type, root.subtype)}).`);
     }
 
-    const docOrder = await ctx.callEndpoint<string[]>('block.getDocBlocksOrders', { id: root.root_id });
-    const allTreeIds = [root.root_id, ...docOrder];
-    const treeInfos: Record<string, BlockTreeInfo> = {};
-    for (const chunk of chunkIds(allTreeIds)) {
-        const part = await ctx.callEndpoint<Record<string, BlockTreeInfo>>('block.getBlockTreeInfos', { ids: chunk });
-        Object.assign(treeInfos, part);
-    }
-
-    // Build physical parent -> ordered child IDs map strictly from getBlockTreeInfos
-    // (never conflating heading logical sections with physical containment).
-    const childrenByParent = new Map<string, string[]>();
-    for (const id of docOrder) {
-        const info = treeInfos[id];
-        const parentId = info?.parentID;
-        if (!parentId) continue;
-        const list = childrenByParent.get(parentId) ?? [];
-        list.push(id);
-        childrenByParent.set(parentId, list);
-    }
+    const { treeInfos, childrenByParent } = await readEditTree(ctx, root.root_id);
+    const anchor = treeInfos[root.id];
+    if (!anchor) throw new Error(`Block ${root.id} no longer belongs to document ${root.root_id}.`);
 
     const entries: Array<{ id: string; depth: number; isAnchor?: boolean }> = [];
     const visited = new Set<string>();
@@ -396,52 +372,28 @@ async function runEditView(
             }
         }
     } else {
-        const siblings = await getOrderedSiblingIds(ctx, root);
-        const anchorIndex = siblings.indexOf(root.id);
-        let selectedSiblings: string[];
-        if (range === 'context') {
-            const beforeCount = Math.floor((limit - 1) / 2);
-            const start = isUnlimited(limit) ? 0 : Math.max(0, anchorIndex - beforeCount);
-            const end = isUnlimited(limit) ? siblings.length : Math.min(siblings.length, anchorIndex + limit - beforeCount);
-            selectedSiblings = siblings.slice(start, end);
-        } else if (range === 'before') {
-            const start = isUnlimited(limit) ? 0 : Math.max(0, anchorIndex - limit);
-            selectedSiblings = siblings.slice(start, anchorIndex);
-        } else {
-            const end = isUnlimited(limit) ? siblings.length : Math.min(siblings.length, anchorIndex + 1 + limit);
-            selectedSiblings = siblings.slice(anchorIndex + 1, end);
-        }
-        for (const sibId of selectedSiblings) {
-            appendPhysicalSubtree(sibId, 0, sibId === root.id);
+        const siblings = anchor.parentID ? childrenByParent.get(anchor.parentID)! : [root.id];
+        // Expand first so a large neighboring subtree cannot push the anchor out of the view.
+        for (const id of siblings) {
+            if (range === 'after' && id === root.id) {
+                entries.push({ id, depth: 0, isAnchor: true });
+            } else {
+                appendPhysicalSubtree(id, 0, id === root.id);
+            }
         }
     }
 
-    const totalAvailable = entries.length;
-    const truncated = !isUnlimited(limit) && entries.length > limit;
-    const selected = truncated ? entries.slice(0, limit) : entries;
-    const selectedIds = selected.map((e) => e.id);
-
-    const textmarkMap: Record<string, string> = {};
-    const mdMap: Record<string, string> = {};
-    const attrsMap: Record<string, Record<string, string>> = {};
-    for (const chunk of chunkIds(selectedIds)) {
-        const tm = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
-            ids: chunk,
-            mode: 'textmark'
-        });
-        Object.assign(textmarkMap, tm);
-        if (editFormat === 'md') {
-            const md = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
-                ids: chunk,
-                mode: 'md'
-            });
-            Object.assign(mdMap, md);
-        }
-        const attrs = await ctx.callEndpoint<Record<string, Record<string, string>>>('attr.batchGetBlockAttrs', {
-            ids: chunk
-        });
-        Object.assign(attrsMap, attrs);
-    }
+    const at = entries.findIndex(e => e.isAnchor);
+    const available = range === 'before' ? entries.slice(0, at)
+        : range === 'after' ? entries.slice(at + 1) : entries;
+    const totalAvailable = available.length;
+    const truncated = !isUnlimited(limit) && totalAvailable > limit;
+    const start = !truncated ? 0 : range === 'before' ? totalAvailable - limit
+        : range === 'context' ? Math.max(0, Math.min(totalAvailable - limit, at - Math.floor((limit - 1) / 2))) : 0;
+    const selected = truncated ? available.slice(start, start + limit) : available;
+    const { textmark: textmarkMap, md: mdMap, attrs: attrsMap } = await fetchBlockContentsStrict(
+        ctx, root.root_id, selected.map(e => e.id), editFormat === 'md'
+    );
 
     const renderedParts: string[] = [];
     const blockDetails: Array<{
@@ -449,6 +401,7 @@ async function runEditView(
         type: string;
         parentId: string;
         depth: number;
+        body: string;
         editMode: 'md' | 'textmark' | 'unsupported';
         isContainer: boolean;
         isAnchor: boolean;
@@ -457,10 +410,9 @@ async function runEditView(
 
     for (const entry of selected) {
         const info = treeInfos[entry.id];
-        const rawType = info?.type ?? (entry.id === root.id ? root.type : '');
-        const normType = normalizeBlockType(rawType);
-        const attrs = attrsMap[entry.id] ?? {};
-        const tmKramdown = textmarkMap[entry.id] ?? '';
+        const normType = normalizeBlockType(info?.type);
+        const attrs = attrsMap[entry.id]!;
+        const tmKramdown = entry.id === root.root_id ? '' : textmarkMap[entry.id]!;
         const cap = classifyBlockEditCapability({
             type: normType,
             attrs,
@@ -474,12 +426,14 @@ async function runEditView(
                   ? ` [anchor-only: ${cap.reason}]`
                   : '';
 
-        const sourceKramdown = editFormat === 'textmark' ? tmKramdown : (mdMap[entry.id] ?? tmKramdown);
-        if (cap.isContainer) {
-            const summary = containerHeaderSummary(cap.type, sourceKramdown);
-            renderedParts.push(`${indent}@@${entry.id}@@${cap.type}${tag}${summary}`);
+        const sourceKramdown = editFormat === 'textmark' ? tmKramdown : mdMap[entry.id]!;
+        const summarize = cap.isContainer && (range !== 'self' || normType === 'd');
+        const body = normType === 'd' ? root.content
+            : summarize ? containerHeaderSummary(cap.type, sourceKramdown)
+            : splitTrailingBlockIal(sourceKramdown).body;
+        if (summarize) {
+            renderedParts.push(`${indent}@@${entry.id}@@${cap.type}${tag}${normType === 'd' ? ' — ' : ''}${body}`);
         } else {
-            const body = splitTrailingBlockIal(sourceKramdown).body;
             const headerLine = `${indent}@@${entry.id}@@${cap.type}${tag}`;
             renderedParts.push(body ? `${headerLine}\n${indentLines(body, indent)}` : headerLine);
         }
@@ -489,6 +443,7 @@ async function runEditView(
             type: cap.type,
             parentId: info?.parentID ?? '',
             depth: entry.depth,
+            body,
             editMode: cap.mode,
             isContainer: cap.isContainer,
             isAnchor: entry.isAnchor ?? false,
@@ -508,7 +463,7 @@ async function runEditView(
         '[siyuan-cli:get-block-content]',
         `anchor: ${root.id}`,
         `type: ${blockType(root.type, root.subtype)}`,
-        `parent: ${root.parent_id || ''}`,
+        `parent: ${anchor.parentID ?? ''}`,
         `root: ${root.root_id}`,
         `range: ${range}`,
         `limit: ${displayLimit(limit)}`,

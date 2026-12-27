@@ -917,8 +917,6 @@ export interface ToolSchema {
     tags?: ToolTag[];
     /** Authored operation kind for v2 policy evaluation (read | add | edit | delete). */
     operation?: OperationKind;
-    /** Optional dynamic operation resolver when a tool has distinct read-only vs write modes (e.g. prepare vs apply). */
-    resolveOperation?: (input: unknown) => OperationKind;
     classification?: ToolClassification;
     guard?: Pick<FilterSpec, 'payloadTargets'> & {
         /**

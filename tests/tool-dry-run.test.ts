@@ -13,7 +13,7 @@ test('tool --dry-run reaches the tool and prevents every write endpoint call', a
     const server = createServer(async (req, res) => {
         for await (const _chunk of req) { /* drain the request */ }
         let data: unknown;
-        if (req.url === '/api/query/sql') data = [{ id, box: 'notebook', path: `/${id}.sy` }];
+        if (req.url === '/api/query/sql') data = [{ id, type: 'p', box: 'notebook', path: `/${id}.sy` }];
         else if (req.url === '/api/attr/batchGetBlockAttrs') data = { [id]: {} };
         else {
             writes.push(req.url!);

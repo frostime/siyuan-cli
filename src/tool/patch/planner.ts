@@ -11,7 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { OperationKind, PlannedEndpointCall, ToolContext } from '@/shared/schema.js';
-import type { BlockTreeInfo } from '@/api/endpoints/block/getBlockTreeInfos.js';
+import { fetchBlockContentsStrict, readEditTree, type LiveDocTree } from '../edit-tree.js';
 import { CliError, ExitCode } from '@/shared/errors.js';
 import { compareKernelVersions, extractKernelVersion } from '@/shared/kernel-version.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
@@ -58,18 +58,11 @@ import type {
 export const MIN_UPDATE_KERNEL_VERSION = '3.8.0';
 export const MIN_STRUCTURAL_KERNEL_VERSION = '3.8.8';
 
-const BATCH_CHUNK_SIZE = 200;
 const SQL_CHECK_CAP = 1000;
 const INLINE_TEXTMARK_LIMIT_BYTES = 2048;
 
 function sha256(input: string): string {
     return createHash('sha256').update(input).digest('hex');
-}
-
-function chunkIds(ids: string[], size = BATCH_CHUNK_SIZE): string[][] {
-    const out: string[][] = [];
-    for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size));
-    return out;
 }
 
 function canonicalAttrsString(attrs: Record<string, string>): string {
@@ -94,16 +87,7 @@ function makeSnippet(text: string, max = 100): string {
     return flat.length <= max ? flat : `${flat.slice(0, max)}…`;
 }
 
-export interface LiveDocTree {
-    docId: string;
-    docTitle: string;
-    order: string[];
-    orderSet: Set<string>;
-    treeInfos: Record<string, BlockTreeInfo>;
-    childrenByParent: Map<string, string[]>;
-}
-
-export async function loadLiveDocTree(ctx: ToolContext, docId: string): Promise<LiveDocTree> {
+async function loadLiveDocTree(ctx: ToolContext, docId: string) {
     const info = await ctx.callEndpoint<{
         rootID?: string;
         rootTitle?: string;
@@ -120,44 +104,7 @@ export async function loadLiveDocTree(ctx: ToolContext, docId: string): Promise<
         );
     }
 
-    const order = await ctx.callEndpoint<string[]>('block.getDocBlocksOrders', { id: docId });
-    const allIds = [docId, ...order];
-    const treeInfos: Record<string, BlockTreeInfo> = {};
-    for (const chunk of chunkIds(allIds)) {
-        const part = await ctx.callEndpoint<Record<string, BlockTreeInfo>>('block.getBlockTreeInfos', {
-            ids: chunk
-        });
-        Object.assign(treeInfos, part);
-    }
-
-    // Fail closed if any block in document order was filtered or missing from getBlockTreeInfos
-    const missingTreeIds = allIds.filter((id) => !treeInfos[id] || !normalizeBlockType(treeInfos[id]?.type));
-    if (missingTreeIds.length > 0) {
-        throw new CliError(
-            ExitCode.PERMISSION,
-            'BLOCK_READ_INCOMPLETE',
-            `Live tree metadata was missing or filtered for ${missingTreeIds.length} block(s) (e.g. ${missingTreeIds.slice(0, 4).join(', ')}). Refusing to assume defaults.`,
-            'Verify read permissions and document state before retrying.'
-        );
-    }
-
-    const childrenByParent = new Map<string, string[]>();
-    for (const id of order) {
-        const parentId = treeInfos[id]!.parentID;
-        if (!parentId) continue;
-        const list = childrenByParent.get(parentId) ?? [];
-        list.push(id);
-        childrenByParent.set(parentId, list);
-    }
-
-    return {
-        docId,
-        docTitle: info.rootTitle ?? docId,
-        order,
-        orderSet: new Set(order),
-        treeInfos,
-        childrenByParent
-    };
+    return { ...await readEditTree(ctx, docId), docTitle: info.rootTitle ?? docId };
 }
 
 function collectPhysicalDescendants(tree: LiveDocTree, rootId: string): string[] {
@@ -184,66 +131,6 @@ function isPhysicalDescendantOf(tree: LiveDocTree, candidateId: string, ancestor
         cur = tree.treeInfos[cur]?.parentID;
     }
     return false;
-}
-
-/**
- * Strictly fetch live textmark, optional md, and block attrs for `ids` (excluding `docId` from
- * kramdown reads since document-level edits track structural child order instead).
- * Fails closed if ANY requested ID is missing/filtered — never fabricates `''` or `{}`.
- */
-async function fetchBlockContentsStrict(
-    ctx: ToolContext,
-    docId: string,
-    ids: string[],
-    needMd: boolean
-): Promise<{
-    textmark: Record<string, string>;
-    md: Record<string, string>;
-    attrs: Record<string, Record<string, string>>;
-}> {
-    const uniqueIds = [...new Set(ids)];
-    const nonDocIds = uniqueIds.filter((id) => id !== docId);
-    const textmark: Record<string, string> = {};
-    const md: Record<string, string> = {};
-    const attrs: Record<string, Record<string, string>> = {};
-
-    for (const chunk of chunkIds(nonDocIds)) {
-        const tm = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
-            ids: chunk,
-            mode: 'textmark'
-        });
-        Object.assign(textmark, tm);
-        if (needMd) {
-            const m = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
-                ids: chunk,
-                mode: 'md'
-            });
-            Object.assign(md, m);
-        }
-    }
-
-    for (const chunk of chunkIds(uniqueIds)) {
-        const a = await ctx.callEndpoint<Record<string, Record<string, string>>>(
-            'attr.batchGetBlockAttrs',
-            { ids: chunk }
-        );
-        Object.assign(attrs, a);
-    }
-
-    const missingTm = nonDocIds.filter((id) => typeof textmark[id] !== 'string');
-    const missingMd = needMd ? nonDocIds.filter((id) => typeof md[id] !== 'string') : [];
-    const missingAttrs = uniqueIds.filter((id) => !attrs[id] || typeof attrs[id] !== 'object');
-    if (missingTm.length > 0 || missingMd.length > 0 || missingAttrs.length > 0) {
-        const sample = [...new Set([...missingTm, ...missingMd, ...missingAttrs])].slice(0, 5);
-        throw new CliError(
-            ExitCode.PERMISSION,
-            'BLOCK_READ_INCOMPLETE',
-            `Live content or attribute read was incomplete/filtered for block(s): ${sample.join(', ')}. Refusing to proceed with fabricated defaults.`,
-            'Check read permissions and confirm the target blocks still exist.'
-        );
-    }
-
-    return { textmark, md, attrs };
 }
 
 async function checkInboundRefs(
@@ -282,6 +169,16 @@ async function checkSpanIals(
     return { blockIdsWithSpanIal: [...hitIds].sort(), truncated };
 }
 
+// The kernel can reorder id/updated on generated child IALs between reads.
+// Do not normalize the user's literal attributes or code.
+function fingerprintContent(raw: string, type: string): string {
+    if (type === 'c' || type === 'm') return sha256(raw);
+    return sha256(raw.replace(
+        /\{: updated="(\d{14})" id="(\d{14}-[0-9a-z]{7})"\}/g,
+        '{: id="$2" updated="$1"}'
+    ));
+}
+
 function buildFingerprint(
     tree: LiveDocTree,
     id: string,
@@ -305,7 +202,7 @@ function buildFingerprint(
         parentId: info.parentID ?? '',
         previousId: info.previousID ?? '',
         nextId: typeof info.nextID === 'string' ? info.nextID : '',
-        ...(!isDoc ? { contentHash: sha256(textmarkKramdown!) } : {}),
+        ...(!isDoc ? { contentHash: fingerprintContent(textmarkKramdown!, type) } : {}),
         attrsHash: sha256(canonicalAttrsString(attrs))
     };
     if (opts.includeDescendants || isDoc) {

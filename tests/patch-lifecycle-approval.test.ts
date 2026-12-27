@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, appendFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { ensureApprovalStateDirs, writeBrokerState } from '../src/approval/broker-paths.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -74,6 +76,8 @@ function makeGuardHarness(opts: HarnessOptions) {
             }
             if (endpointPath === '/api/block/getBlockTreeInfos') {
                 const ids = payload.ids as string[];
+                // Real SiYuan rejects a lookup containing even one deleted ID.
+                if (ids.some(id => state.deleted.has(id))) throw new Error('block not found');
                 const out: Record<string, unknown> = {};
                 for (const id of ids) {
                     if (id === DOC) out[id] = { id: DOC, type: 'NodeDocument' };
@@ -201,7 +205,7 @@ test('default prepare saves plan, --dry-run does not save, --apply runs low-risk
         const prepH = makeGuardHarness({ configDir: dir });
         const prepRes = await patchTool.run(prepH.ctx, { id: DOC, patch: lowRiskDsl });
         const planId = (prepRes.details as any).planId as string;
-        assert.match(planId, /^ep_[0-9a-f]{12}$/);
+        assert.match(planId, /^ep_[0-9a-f]+$/);
         assert.deepEqual(prepH.state.writes, []);
 
         // 3. --confirm applies once
@@ -232,6 +236,68 @@ test('default prepare saves plan, --dry-run does not save, --apply runs low-risk
         assert.equal((highRiskRes.details as any).highRiskBlockedApply, true);
         assert.equal(applyH.state.writes.length, 1);
     } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('a modified plan cannot execute even with --yes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'siyuan-patch-integrity-'));
+    try {
+        const h = makeGuardHarness({ configDir: dir, yes: true });
+        const result = await patchTool.run(h.ctx, { id: DOC, patch: `@@ set ${P1}\nCorrected` });
+        const { planId, planPath } = result.details as { planId: string; planPath: string };
+        appendFileSync(planPath, ' ');
+        await assert.rejects(() => patchTool.run(h.ctx, { confirm: planId }),
+            (e: unknown) => e instanceof CliError && e.errorType === 'PLAN_CORRUPTED');
+        assert.deepEqual(h.state.writes, []);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('one broker approval covers the previewed delete and detects an edit during review', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'siyuan-patch-broker-'));
+    const prior = process.env.SIYUAN_CLI_CONFIG;
+    process.env.SIYUAN_CLI_CONFIG = dir;
+    const h = makeGuardHarness({ configDir: dir, policyPatch: {
+        baseActions: { read: 'allow', add: 'allow', edit: 'allow', delete: 'confirm' },
+        approval: { mode: 'broker', autoOpen: false, timeout: 5, allowBypass: false }
+    }});
+    const requests: any[] = [];
+    const server = createServer(async (req, res) => {
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/api/approval/status') return res.end('{"running":true}');
+        if (req.url === '/api/approval/requests' && req.method === 'POST') {
+            let body = '';
+            for await (const chunk of req) body += chunk;
+            requests.push(JSON.parse(body));
+            return res.end(JSON.stringify({ requestId: 'apr_patch', status: 'pending',
+                url: 'http://127.0.0.1/approval', expiresAt: new Date(Date.now() + 5000).toISOString() }));
+        }
+        if (req.url?.startsWith('/api/approval/requests/apr_patch/wait')) {
+            h.state.p2Body = 'Edited while approval was pending';
+            return res.end(JSON.stringify({ status: 'approved', actor: 'human-cli', decidedAt: new Date().toISOString() }));
+        }
+        res.writeHead(404).end();
+    });
+    try {
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        assert.ok(address && typeof address !== 'string');
+        ensureApprovalStateDirs();
+        writeBrokerState(process.pid, address.port, 'local-test');
+        const result = await patchTool.run(h.ctx, { id: DOC, patch: `@@ delete ${P2}` });
+        assert.equal(requests.length, 0);
+        await assert.rejects(() => patchTool.run(h.ctx, { confirm: (result.details as any).planId }),
+            (e: unknown) => e instanceof CliError && e.errorType === 'PLAN_STALE');
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].endpointId, 'tool.patch');
+        assert.equal(requests[0].payloadPreview.actions[0].id, P2);
+        assert.deepEqual(h.state.writes, []);
+    } finally {
+        server.close();
+        if (prior === undefined) delete process.env.SIYUAN_CLI_CONFIG;
+        else process.env.SIYUAN_CLI_CONFIG = prior;
         rmSync(dir, { recursive: true, force: true });
     }
 });
@@ -302,6 +368,11 @@ test('permission re-auth on confirm, approval mode exit, and post-approval stale
             (err: unknown) => err instanceof CliError && err.errorType === 'CONFIRMATION_REQUIRED'
         );
         assert.deepEqual(delH.state.writes, []);
+
+        const authorized = makeGuardHarness({ configDir: dir, yes: true });
+        await patchTool.run(authorized.ctx, { confirm: delPlanId });
+        assert.deepEqual(authorized.state.writes.map(w => w.endpoint),
+            ['/api/history/createDocHistory', '/api/block/deleteBlock']);
 
         // 3. Post-approval staleness: doc mutates during approval window -> PLAN_STALE and 0 writes!
         const stalePrepH = makeGuardHarness({ configDir: dir, yes: true });

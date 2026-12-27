@@ -57,7 +57,7 @@ export async function verifyExecutedPlan(
     const deletes = plan.actions.filter((a): a is ResolvedDeleteOp => a.kind === 'delete');
     const issues: Array<{ id: string; code: string; message: string }> = [];
 
-    let treeInfos: Record<string, BlockTreeInfo>;
+    const treeInfos: Record<string, BlockTreeInfo> = {};
     const liveMd: Record<string, string> = {};
     const liveTm: Record<string, string> = {};
     let liveAttrs: Record<string, Record<string, string>> = {};
@@ -66,30 +66,24 @@ export async function verifyExecutedPlan(
     const checkIds = [
         ...new Set([
             ...updates.map((u) => u.targetId),
-            ...deletes.map((d) => d.targetId),
             ...inserts.map((ins) => ins.parentId),
             ...createdBlockIds
         ])
     ];
 
     try {
-        if (inserts.length > 0) {
+        // SiYuan rejects the entire getBlockTreeInfos request if it names a deleted ID.
+        // Check absence against the live document traversal, not a failed lookup.
+        if (inserts.length || deletes.length) {
             docOrder = await ctx.callEndpoint<string[]>('block.getDocBlocksOrders', { id: plan.docId });
-            const orderIds = [plan.docId, ...docOrder, ...checkIds];
-            const uniqueOrderIds = [...new Set(orderIds)];
-            treeInfos = {};
-            for (let i = 0; i < uniqueOrderIds.length; i += 200) {
-                const part = await ctx.callEndpoint<Record<string, BlockTreeInfo>>('block.getBlockTreeInfos', {
-                    ids: uniqueOrderIds.slice(i, i + 200)
-                });
-                Object.assign(treeInfos, part);
-            }
-        } else if (checkIds.length > 0) {
-            treeInfos = await ctx.callEndpoint<Record<string, BlockTreeInfo>>('block.getBlockTreeInfos', {
-                ids: checkIds
+            if (!Array.isArray(docOrder)) throw new Error('Document traversal is unavailable.');
+        }
+        const ids = inserts.length ? [...new Set([...docOrder, ...checkIds])] : checkIds;
+        for (let i = 0; i < ids.length; i += 200) {
+            const part = await ctx.callEndpoint<Record<string, BlockTreeInfo>>('block.getBlockTreeInfos', {
+                ids: ids.slice(i, i + 200)
             });
-        } else {
-            return { passed: true, checkedBlocks: 0, issues: [] };
+            Object.assign(treeInfos, part);
         }
 
         const mdUpdateIds = updates.filter((u) => u.writeMode === 'md').map((u) => u.targetId);
@@ -240,7 +234,7 @@ export async function verifyExecutedPlan(
 
     // 2. Verify deletes disappeared from live tree
     for (const d of deletes) {
-        if (normalizeBlockType(treeInfos[d.targetId]?.type)) {
+        if (docOrder.includes(d.targetId)) {
             issues.push({
                 id: d.targetId,
                 code: 'VERIFY_DELETE_STILL_EXISTS',
@@ -255,7 +249,9 @@ export async function verifyExecutedPlan(
         for (const id of docOrder) {
             const pId = treeInfos[id]?.parentID;
             if (!pId) continue;
-            (liveChildrenByParent.get(pId) ?? liveChildrenByParent.set(pId, []).get(pId)!).push(id);
+            const children = liveChildrenByParent.get(pId) ?? [];
+            children.push(id);
+            liveChildrenByParent.set(pId, children);
         }
 
         for (const cid of createdBlockIds) {
@@ -293,7 +289,7 @@ export async function verifyExecutedPlan(
 
     const verification: PatchVerificationResult = {
         passed: issues.length === 0,
-        checkedBlocks: checkIds.length,
+        checkedBlocks: checkIds.length + deletes.length,
         issues
     };
 

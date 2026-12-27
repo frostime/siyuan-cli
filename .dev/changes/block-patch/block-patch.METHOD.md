@@ -1,5 +1,14 @@
 # 实施边界（设计基线，未验证项不当作已实现）
 
+## 内核探针结果
+
+2026-12-27 用 `9409933` 构建的 CLI 对 dev 3.8.10 的 TEMP 笔记本执行；仅在新建的 `pi-patch-smoke-*` 文档上测试，均已删除。以下是原生端点行为，不等于 Patch 已覆盖这些场景。
+
+- `batchUpdateBlock` 带 `lockType: true` 对段落写 `first\n# Heading`、`first\n- listItem`、`first\n> quote`、`first\n---`、`first\n\nsecond` 都返回成功，`getChildBlocks` 只读到 `first`。`first\nsecond` 则保留两行。单查空行不够。对空段落写 `## New type` 可变成标题，二级标题也可变三级。
+- 列表 `apple, pear` 整体改成 `pear, apple` 后列表项 ID 仍停在原位置。不能把容器重写当成保留后代身份的移动。反之，用首个列表项作 `previousID` 一次插入 `- C\n- D`，得到 `A,C,D,B` 四个同级项。
+- `getBlockKramdowns(mode=textmark)` 返回 ID 到字符串的映射。替换其中强标记内的文字并带原 IAL 回写，链接和 `custom-source` 保留，原 `updated` 也被保留。因此不能仅以 `updated` 判断新鲜度；更新时不要主动回填旧时间戳。
+- 带 tabs、表格的文档被 `brute-edit --check` 判为不合格；`update-block --dry-run` 对 tabs 返回 `UNSAFE_UPDATE_TARGET`。
+
 ## 改动顺序与职责
 
 1. 加固 `src/tool/builtins/` 中的 `brute-edit`、`update-block` 与相关入口提示。暂留原命令，整篇重写只适用于允许重建子块身份的简单草稿；局部修改不应导向整篇覆盖。`--replacements` 可跨块，不把它静默改成单块查找。保留 `checkpoint-doc` 原恢复包约定，不把 Markdown、TextMark 或历史请求受理等同于可自动回滚。

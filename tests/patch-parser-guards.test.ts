@@ -127,6 +127,10 @@ test('leaf set guard blocks blank lines, single-newline block interruptors, and 
         if (!res.ok) assert.equal(res.code, 'MULTI_BLOCK_NOT_ALLOWED_IN_SET');
     }
 
+    assert.equal(validateLeafSetContent({
+        targetType: 'h', currentBody: '## Title', newContent: '## Heading\nTrailing paragraph'
+    }).ok, false);
+
     // Empty paragraph exemption guard: line 1 block syntax rejected even though kernel lockType exempts empty p
     const emptyRes = validateLeafSetContent({
         targetType: 'p',

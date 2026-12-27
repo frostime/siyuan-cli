@@ -248,33 +248,25 @@ export class BatchApprovalReceipt implements BatchApprovalReceiptLike {
     }
 }
 
-async function evaluateEndpointGuard(opts: {
-    entry: RegisteredEndpoint;
-    originalPayload: unknown;
-    engine: PermissionEngine;
-    callerTool?: string;
-}): Promise<{
-    id: string;
-    payload: unknown;
-    endpointAction: PermissionAction;
-    endpointOperation?: OperationKind;
-    wouldRequestApproval: boolean;
-    triggerReason: string;
-    decisionSource?: DecisionSource;
-    decisionRuleId?: string;
-}> {
-    const { entry, originalPayload, engine, callerTool } = opts;
-    const { schema } = entry;
-    const prepared = schema.prepareRequest?.(originalPayload);
-    const payload = prepared ? prepared.payload : originalPayload;
-    const { id } = deriveEndpointId(schema.endpoint);
-    const caller: CallerContext = {
-        endpoint: id,
-        ...(callerTool ? { tool: callerTool } : {})
+function prepareEndpoint(entry: RegisteredEndpoint, input: unknown, callerTool?: string) {
+    const prepared = entry.schema.prepareRequest?.(input);
+    const { id } = deriveEndpointId(entry.schema.endpoint);
+    const caller: CallerContext = { endpoint: id, ...(callerTool ? { tool: callerTool } : {}) };
+    return {
+        id, caller,
+        payload: prepared ? prepared.payload : input,
+        endpointAction: prepared?.action ?? entry.meta.classification.action,
+        endpointOperation: prepared?.operation ?? entry.meta.operation,
+        sqlWrite: prepared?.sqlWrite
     };
-    const endpointAction = prepared?.action ?? entry.meta.classification.action;
-    const endpointOperation = prepared?.operation ?? entry.meta.operation;
-    const sqlWrite = prepared?.sqlWrite;
+}
+
+async function evaluateEndpointGuard(
+    schema: EndpointSchema,
+    request: ReturnType<typeof prepareEndpoint>,
+    engine: PermissionEngine
+) {
+    const { id, caller, payload, endpointAction, endpointOperation, sqlWrite } = request;
 
     // Phase 1: early caller check (respects resource-scoped overrides in v2)
     engine.checkEndpoint(id, endpointAction, endpointOperation);
@@ -363,12 +355,9 @@ export async function preflightEndpointBatch(opts: {
         if (!entry) {
             throw new Error(`Endpoint "${call.endpoint}" not found during guard preflight.`);
         }
-        const checked = await evaluateEndpointGuard({
-            entry,
-            originalPayload: call.payload,
-            engine: opts.engine,
-            callerTool: opts.callerTool
-        });
+        const checked = await evaluateEndpointGuard(
+            entry.schema, prepareEndpoint(entry, call.payload, opts.callerTool), opts.engine
+        );
         if (checked.endpointOperation) {
             opSet.add(checked.endpointOperation);
         }
@@ -386,28 +375,10 @@ export async function preflightEndpointBatch(opts: {
         }
     }
 
-    // Also evaluate tool-level caller rules for every distinct operation in the batch
+    // Phase 2 already evaluated each resource with both endpoint and tool.
+    // Do not override document-specific exceptions with a context-free decision.
     if (opts.callerTool) {
-        for (const op of opSet) {
-            opts.engine.checkTool(opts.callerTool, op);
-            const toolDecision = opts.engine.evaluateDecision({
-                tool: opts.callerTool,
-                operation: op
-            });
-            if (toolDecision.effect === 'deny') {
-                throw new ContentDeniedError(
-                    `Tool "${opts.callerTool}" (${op}) denied: ${toolDecision.reason}`,
-                    {
-                        source: toolDecision.source,
-                        ...(toolDecision.ruleId ? { ruleId: toolDecision.ruleId } : {})
-                    }
-                );
-            }
-            if (toolDecision.effect === 'confirm') {
-                const label = `tool.${opts.callerTool} (${op}): ${toolDecision.reason}`;
-                if (!reasons.includes(label)) reasons.push(label);
-            }
-        }
+        for (const op of opSet) opts.engine.checkTool(opts.callerTool, op);
     }
 
     return {
@@ -609,15 +580,8 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
         approvalReceipt
     } = opts;
     const { schema } = entry;
-    const prepared = schema.prepareRequest?.(originalPayload);
-    const payload = prepared ? prepared.payload : originalPayload;
-    const { id } = deriveEndpointId(schema.endpoint);
-    const caller: CallerContext = {
-        endpoint: id,
-        ...(callerTool ? { tool: callerTool } : {})
-    };
-    const endpointAction = prepared?.action ?? entry.meta.classification.action;
-    const endpointOperation = prepared?.operation ?? entry.meta.operation;
+    const request = prepareEndpoint(entry, originalPayload, callerTool);
+    const { payload, id, caller, endpointAction, endpointOperation } = request;
 
     maybeWarnImplicitWorkspace(entry, workspace, jsonExtra, endpointAction, endpointOperation);
 
@@ -627,12 +591,7 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
     let decisionRuleId: string | undefined;
 
     if (!bypassPermission) {
-        const checked = await evaluateEndpointGuard({
-            entry,
-            originalPayload,
-            engine,
-            callerTool
-        });
+        const checked = await evaluateEndpointGuard(schema, request, engine);
         wouldRequestApproval = checked.wouldRequestApproval;
         triggerReason = checked.triggerReason;
         decisionSource = checked.decisionSource;

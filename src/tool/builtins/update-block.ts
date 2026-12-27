@@ -5,11 +5,8 @@ import {
     PRESERVED_BLOCK_NAMED_ATTRS,
     PHYSICAL_CONTAINER_BLOCK_TYPES,
     SAFE_UPDATE_LEAF_BLOCK_TYPES,
-    TABLE_UNSAFE_ATTRS,
-    TABS_UNSAFE_ATTRS,
     findUnrestorableBlockAttrs,
-    normalizeBlockType,
-    parseIalAttrKeys
+    normalizeBlockType
 } from '@/shared/block-safety.js';
 import { validateLeafSetContent } from '../patch/guards.js';
 
@@ -142,7 +139,7 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
                     { id, type: blockType }
                 );
             }
-            if (blockType && !SAFE_UPDATE_LEAF_BLOCK_TYPES.has(blockType)) {
+            if (!SAFE_UPDATE_LEAF_BLOCK_TYPES.has(blockType)) {
                 const isContainer = PHYSICAL_CONTAINER_BLOCK_TYPES.has(blockType);
                 const hint = isContainer
                     ? `Inspect child leaf blocks with \`siyuan-cli tool get-block-content ${id} --range children --showId true\` and update leaf block IDs individually, or edit in SiYuan.`
@@ -164,39 +161,13 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
             { bypassPermission: true }
         );
 
-        // 3b. Reject rich/layout-attributed tables and tabs-attributed blocks detected via attrs or blocks.ial
+        // Do not silently erase metadata the restoration step cannot reconstruct.
         for (const id of ids) {
             const row = existingById.get(id)!;
-            const blockType = row.type ?? '';
-            const attrs = attrsResponse[id] ?? {};
-            const allKeys = new Set([...Object.keys(attrs), ...parseIalAttrKeys(row.ial)]);
-
-            const tabsAttr = [...allKeys].find((key) => TABS_UNSAFE_ATTRS.has(key));
-            if (tabsAttr) {
-                throw new CliError(
-                    ExitCode.GENERAL,
-                    'UNSAFE_UPDATE_TARGET',
-                    `Refusing to update block ${id} as Markdown: detected tabs attribute "${tabsAttr}".`,
-                    'Target individual leaf paragraphs inside the tab, or edit this tabs block directly in SiYuan.',
-                    { id, type: blockType || 'tabs', attribute: tabsAttr }
-                );
-            }
-
-            const tableUnsafeAttr = [...allKeys].find((key) =>
-                key === 'custom-sy-table-rich'
-                    ? attrs[key] === '1' || parseIalAttrKeys(row.ial).includes('custom-sy-table-rich')
-                    : TABLE_UNSAFE_ATTRS.has(key)
-            );
-            if (tableUnsafeAttr && (blockType === '' || blockType === 't')) {
-                throw new CliError(
-                    ExitCode.GENERAL,
-                    'UNSAFE_UPDATE_TARGET',
-                    `Refusing to update table block ${id} as Markdown: detected "${tableUnsafeAttr}", which Markdown replacement can corrupt or drop.`,
-                    'Edit this table directly in SiYuan.',
-                    { id, type: blockType || 't', attribute: tableUnsafeAttr }
-                );
-            }
-
+            const blockType = row.type;
+            const attrs = attrsResponse[id];
+            if (!attrs) throw new CliError(ExitCode.GENERAL, 'BLOCK_READ_INCOMPLETE',
+                `Cannot restore attributes of ${id}: the attribute read was incomplete.`);
             const unrestorable = findUnrestorableBlockAttrs(attrs, row.ial);
             if (unrestorable.length > 0) {
                 throw new CliError(
