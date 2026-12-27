@@ -1,6 +1,8 @@
 # Block patch
 
-- 使用 `change-based-development`；状态：实现、审查与本地验证完成，待用户确认，未合并。任务：lai #44。
-- 创建：2026-12-27 09:16 +08:00；更新：2026-12-27 22:46 +08:00。
+- 使用 `change-based-development`；状态：R1 已实现，R2 调研发现局部编辑会把行内备注改成上标，尚未修复、验收或合并。任务：lai #44。
+- 创建：2026-12-27 09:16 +08:00；更新：2026-12-28 03:29 +08:00。
 - 分支 `feat/block-patch`，基线 `main` 的 `10661ad`。先读 [目标与验收](block-patch.TARGET-SPEC.md)，再读 [实施边界](block-patch.METHOD.md)。
-- **相关 change**：前期调研与实测见 [markdown-block-editing-research](../markdown-block-editing-research/README.md)（[REPORT](../markdown-block-editing-research/markdown-block-editing-research.REPORT.md)）；独立核查见 [R1-edit-acceptance.AUDIT.md](audit/R1-edit-acceptance.AUDIT.md)，handover `## Extra` 引用该 audit。
+- **继续审查先读**：[R2 调研与结论修正](audit/R2-editing-boundaries.REPORT.md)（操作职责、Tabs、格式提示、未解决问题）和 [R2 行内对照实验](spike/R2-inline-roundtrip.SPIKE.md)（25 对 DOM、11 项 Patch）。
+- **预调研**：[原始报告](../markdown-block-editing-research/markdown-block-editing-research.REPORT.md) §3.3 行内 IAL、§3.5 Tabs、§3.9–3.11 复杂块、§4 TextMark 写入。§6 记录旧版 CLI，不能据此判断当前分支。
+- **历史材料**：[R1 交接](handover/R1-edit-acceptance.HANDOVER.md)、[独立核查](audit/R1-edit-acceptance.AUDIT.md)、[交叉审查初稿](audit/R1-review-and-design-alignment.REPORT.md)。关于整块替换、格式判定和折叠标题，请对照 R2 报告。

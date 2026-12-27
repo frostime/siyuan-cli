@@ -1,5 +1,9 @@
 # Block patch：实施边界与验证
 
+## R2 复核（2026-12-28，代码仍为 `bde4b95`）
+
+[行内对照实验](spike/R2-inline-roundtrip.SPIKE.md) 中，局部 `@@ text` 修改无关词时把行内备注改成上标，CLI 仍返回成功。下方 R1 验收只覆盖当时的样本。整段主动改写为纯文本与局部改字误伤其他内容，验收标准不同。见 [R2 调研报告](audit/R2-editing-boundaries.REPORT.md) 和 [原始预调研](../markdown-block-editing-research/markdown-block-editing-research.REPORT.md) §3–4。尚未实施 R2 修复。
+
 ## 分支验收（2026-12-27，代码至 `bde4b95`）
 
 `pnpm run typecheck`、`pnpm run build`、`pnpm run test`（351/351）通过。构建产物的 `--help` 和 `skill read` 已核对。以下真实验收均在 dev 3.8.10 TEMP 下的独立临时文档完成，夹具已删除。

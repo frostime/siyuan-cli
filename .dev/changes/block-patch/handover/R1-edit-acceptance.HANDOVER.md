@@ -4,6 +4,8 @@ created: 2026-12-27T16:25:59+08:00
 consumed: false # Reader: set to true once you have read this. Questions about missing context go under "Clarifications".
 ---
 
+> **后续复核（2026-12-28）**：下文保留 R1 交接时的现场。预调研报告已随 `154ecec` 提交，见 [change 入口](../README.md)；格式问题先查原报告 §3.3、§3.5、§3.9–3.11 和 §4。继续验收前请读 [R2 调研报告](../audit/R2-editing-boundaries.REPORT.md)，其中记录了新复现的行内备注损失及对 R1 审计的修正。
+
 ## Assume Reader
 
 接手 `siyuan-cli` 的新 Agent。交接基线是 `feat/block-patch` 上的 `5e7cb59`（代码至 `bde4b95`）。本文所有项目路径均从仓库根目录起算，不依赖交接文件的位置。
