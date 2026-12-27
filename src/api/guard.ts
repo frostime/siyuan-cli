@@ -2,17 +2,22 @@
  * Runtime guard execution — permission checks, data filtering, approval handoff,
  * endpoint call, and response filtering.
  */
+import { createHash } from 'node:crypto';
 import {
     deriveEndpointId,
     evaluatePointerPath,
     runPointerFilterTerminal,
+    type BatchApprovalReceiptLike,
+    type BatchPreflightResult,
     type CallerContext,
     type DecisionSource,
     type EndpointSchema,
     type OperationKind,
     type PermissionAction,
     type PermissionEngineLike,
+    type PlannedEndpointCall,
     type PolicyDecision,
+    type PreflightEndpointItem,
     type RegisteredEndpoint
 } from '../shared/schema.js';
 import { buildPreparedApprovalRequest, requestAndWait } from '../approval/index.js';
@@ -211,6 +216,325 @@ export interface ExecuteOptions {
      * and internal API calls should not be double-checked or silently filtered.
      */
     bypassPermission?: boolean;
+    /** Scoped one-time receipt from `approveEndpointBatch` for pre-approved exact endpoint calls. */
+    approvalReceipt?: BatchApprovalReceiptLike;
+}
+
+function stablePayloadDigest(value: unknown): string {
+    return createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex');
+}
+
+/**
+ * One-time scoped receipt matching exact `(endpointId, payload)` pairs approved
+ * in an aggregated preflight batch. Never bypasses `deny` rules or unexpected calls.
+ */
+export class BatchApprovalReceipt implements BatchApprovalReceiptLike {
+    private readonly remaining = new Map<string, number>();
+
+    constructor(calls: PlannedEndpointCall[]) {
+        for (const call of calls) {
+            const key = `${call.endpoint}:${stablePayloadDigest(call.payload)}`;
+            this.remaining.set(key, (this.remaining.get(key) ?? 0) + 1);
+        }
+    }
+
+    consume(endpointId: string, payload: unknown): boolean {
+        const key = `${endpointId}:${stablePayloadDigest(payload)}`;
+        const count = this.remaining.get(key) ?? 0;
+        if (count <= 0) return false;
+        if (count === 1) this.remaining.delete(key);
+        else this.remaining.set(key, count - 1);
+        return true;
+    }
+}
+
+async function evaluateEndpointGuard(opts: {
+    entry: RegisteredEndpoint;
+    originalPayload: unknown;
+    engine: PermissionEngine;
+    callerTool?: string;
+}): Promise<{
+    id: string;
+    payload: unknown;
+    endpointAction: PermissionAction;
+    endpointOperation?: OperationKind;
+    wouldRequestApproval: boolean;
+    triggerReason: string;
+    decisionSource?: DecisionSource;
+    decisionRuleId?: string;
+}> {
+    const { entry, originalPayload, engine, callerTool } = opts;
+    const { schema } = entry;
+    const prepared = schema.prepareRequest?.(originalPayload);
+    const payload = prepared ? prepared.payload : originalPayload;
+    const { id } = deriveEndpointId(schema.endpoint);
+    const caller: CallerContext = {
+        endpoint: id,
+        ...(callerTool ? { tool: callerTool } : {})
+    };
+    const endpointAction = prepared?.action ?? entry.meta.classification.action;
+    const endpointOperation = prepared?.operation ?? entry.meta.operation;
+    const sqlWrite = prepared?.sqlWrite;
+
+    // Phase 1: early caller check (respects resource-scoped overrides in v2)
+    engine.checkEndpoint(id, endpointAction, endpointOperation);
+
+    // Phase 2: resource-level gate (payload targets with full operation context)
+    const p2 = await applyPayloadGuard(
+        schema,
+        payload,
+        engine,
+        endpointAction,
+        caller,
+        endpointOperation
+    );
+
+    // Caller/operation decision (including tool+operation rules when invoked from a tool)
+    const fullDecision = engine.evaluateDecision
+        ? engine.evaluateDecision({
+              ...caller,
+              action: endpointAction,
+              operation: endpointOperation,
+              ...(sqlWrite !== undefined ? { sqlWrite } : {})
+          })
+        : {
+              effect: (engine.evaluate({ ...caller, action: endpointAction }) === 'approval'
+                  ? 'confirm'
+                  : engine.evaluate({ ...caller, action: endpointAction })) as PolicyDecision['effect'],
+              source: 'default' as const,
+              reason: 'legacy evaluate'
+          };
+
+    if (
+        fullDecision.effect === 'deny' &&
+        (!schema.guard?.payloadTargets?.length || fullDecision.source === 'builtin-default')
+    ) {
+        throw new ContentDeniedError(
+            `Endpoint "${id}" denied: ${fullDecision.reason}`,
+            {
+                source: fullDecision.source,
+                ...(fullDecision.ruleId ? { ruleId: fullDecision.ruleId } : {})
+            }
+        );
+    }
+
+    const hasWriteTarget = Boolean(
+        schema.guard?.payloadTargets?.some((t) => t.access === 'write')
+    );
+    const wouldRequestApproval = hasWriteTarget
+        ? p2.needsApproval ||
+          (fullDecision.effect === 'confirm' &&
+              (fullDecision.source === 'builtin-default' ||
+                  fullDecision.source === 'overrides'))
+        : fullDecision.effect === 'confirm' || p2.needsApproval;
+
+    const decisionSource = p2.needsApproval ? undefined : fullDecision.source;
+    const decisionRuleId = p2.needsApproval ? undefined : fullDecision.ruleId;
+    const triggerReason = p2.decisionReason ?? fullDecision.reason ?? 'matched confirmation policy';
+
+    return {
+        id,
+        payload,
+        endpointAction,
+        endpointOperation,
+        wouldRequestApproval,
+        triggerReason,
+        decisionSource,
+        decisionRuleId
+    };
+}
+
+/**
+ * Preflight a batch of planned real endpoint calls through the shared guard pipeline.
+ * Throws immediately on any `deny`; collects all confirmation requirements without mutating anything.
+ */
+export async function preflightEndpointBatch(opts: {
+    calls: PlannedEndpointCall[];
+    resolveEndpoint: (id: string) => RegisteredEndpoint | undefined;
+    engine: PermissionEngine;
+    callerTool?: string;
+}): Promise<BatchPreflightResult> {
+    const items: PreflightEndpointItem[] = [];
+    const reasons: string[] = [];
+    const opSet = new Set<OperationKind>();
+
+    for (const call of opts.calls) {
+        const entry = opts.resolveEndpoint(call.endpoint);
+        if (!entry) {
+            throw new Error(`Endpoint "${call.endpoint}" not found during guard preflight.`);
+        }
+        const checked = await evaluateEndpointGuard({
+            entry,
+            originalPayload: call.payload,
+            engine: opts.engine,
+            callerTool: opts.callerTool
+        });
+        if (checked.endpointOperation) {
+            opSet.add(checked.endpointOperation);
+        }
+        items.push({
+            endpoint: checked.id,
+            operation: checked.endpointOperation,
+            wouldRequestApproval: checked.wouldRequestApproval,
+            ...(checked.wouldRequestApproval ? { reason: checked.triggerReason } : {}),
+            ...(checked.decisionSource ? { source: checked.decisionSource } : {}),
+            ...(checked.decisionRuleId ? { ruleId: checked.decisionRuleId } : {})
+        });
+        if (checked.wouldRequestApproval) {
+            const label = `${checked.id}: ${checked.triggerReason}`;
+            if (!reasons.includes(label)) reasons.push(label);
+        }
+    }
+
+    // Also evaluate tool-level caller rules for every distinct operation in the batch
+    if (opts.callerTool) {
+        for (const op of opSet) {
+            opts.engine.checkTool(opts.callerTool, op);
+            const toolDecision = opts.engine.evaluateDecision({
+                tool: opts.callerTool,
+                operation: op
+            });
+            if (toolDecision.effect === 'deny') {
+                throw new ContentDeniedError(
+                    `Tool "${opts.callerTool}" (${op}) denied: ${toolDecision.reason}`,
+                    {
+                        source: toolDecision.source,
+                        ...(toolDecision.ruleId ? { ruleId: toolDecision.ruleId } : {})
+                    }
+                );
+            }
+            if (toolDecision.effect === 'confirm') {
+                const label = `tool.${opts.callerTool} (${op}): ${toolDecision.reason}`;
+                if (!reasons.includes(label)) reasons.push(label);
+            }
+        }
+    }
+
+    return {
+        approvalRequired: reasons.length > 0,
+        items,
+        reasons,
+        operations: [...opSet],
+        calls: opts.calls
+    };
+}
+
+/**
+ * Resolve one aggregated approval for a preflighted endpoint batch and return
+ * a scoped one-time receipt covering ONLY those exact preflighted calls.
+ */
+export async function approveEndpointBatch(opts: {
+    preflight: BatchPreflightResult;
+    summary: { title: string; payload: unknown };
+    config: AppConfig;
+    workspace?: ResolvedWorkspace;
+    callerTool?: string;
+    yes?: boolean;
+    jsonExtra?: JsonPrintExtra;
+}): Promise<BatchApprovalReceipt> {
+    const { preflight, summary, config, workspace, callerTool, yes, jsonExtra } = opts;
+    if (!preflight.approvalRequired) {
+        return new BatchApprovalReceipt([]);
+    }
+
+    const effectivePolicy = workspace
+        ? resolveWorkspacePolicy(config, workspace)
+        : undefined;
+    const approvalCfg = effectivePolicy?.approval ?? {
+        mode: 'broker' as const,
+        allowBypass: true,
+        timeout: 60,
+        autoOpen: true,
+        openDebounceMs: 1000
+    };
+    const allowYes = approvalCfg.allowBypass;
+    const effectiveYes = Boolean(yes && allowYes);
+
+    if (approvalCfg.mode === 'off' || effectiveYes) {
+        return new BatchApprovalReceipt(preflight.calls);
+    }
+
+    if (yes && !allowYes) {
+        const source =
+            workspace?.effectivePatch?.approval?.allowBypass !== undefined
+                ? 'project.patch'
+                : workspace?.approval?.allowBypass !== undefined
+                  ? 'workspace'
+                  : config.defaults?.approval?.allowBypass !== undefined
+                    ? 'defaults'
+                    : 'built-in';
+        emitNotice(jsonExtra, {
+            notice: 'YES_BYPASSED',
+            reason: 'approval.allowBypass is false, --yes ignored',
+            source
+        });
+    }
+
+    const triggerReason = preflight.reasons.join('; ');
+    const primaryOp: OperationKind = preflight.operations.includes('delete')
+        ? 'delete'
+        : preflight.operations.includes('edit')
+          ? 'edit'
+          : preflight.operations.includes('add')
+            ? 'add'
+            : 'edit';
+    const label = callerTool ? `tool.${callerTool}` : 'batch';
+
+    if (approvalCfg.mode === 'exit') {
+        throw new CliError(
+            ExitCode.PERMISSION,
+            'CONFIRMATION_REQUIRED',
+            `Confirmation required for "${label}": ${triggerReason}`,
+            'Re-run with --yes after human confirmation (or set approval.mode: broker).',
+            {
+                ...(callerTool ? { tool: callerTool } : {}),
+                operations: preflight.operations,
+                endpoints: [...new Set(preflight.items.filter((i) => i.wouldRequestApproval).map((i) => i.endpoint))],
+                reasons: preflight.reasons,
+                reason: triggerReason
+            }
+        );
+    }
+
+    if (!workspace) {
+        throw new ApprovalUnavailableError(label);
+    }
+
+    const syntheticEntry = {
+        id: label,
+        group: 'tool',
+        name: callerTool ?? 'batch',
+        schema: {
+            endpoint: `/tool/${callerTool ?? 'batch'}`,
+            summary: summary.title,
+            payload: { type: 'object' as const, properties: {} },
+            operation: primaryOp
+        },
+        meta: {
+            classification: { action: 'write' as const, domain: 'content' as const },
+            severity: primaryOp === 'delete' ? ('high' as const) : ('medium' as const),
+            tags: [],
+            operation: primaryOp
+        }
+    };
+
+    await requestAndWait(
+        buildPreparedApprovalRequest({
+            workspaceName: workspace.name,
+            entry: syntheticEntry as unknown as RegisteredEndpoint,
+            payload: summary.payload,
+            ...(callerTool ? { callerTool } : {}),
+            timeoutSec: approvalCfg.timeout,
+            triggerReason
+        }),
+        {
+            autoOpen: approvalCfg.autoOpen,
+            openDebounceMs: approvalCfg.openDebounceMs,
+            jsonExtra
+        }
+    );
+
+    return new BatchApprovalReceipt(preflight.calls);
 }
 
 function debugPreview(schema: EndpointSchema, payload: unknown, jsonExtra?: JsonPrintExtra): void {
@@ -281,7 +605,8 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
         dryRun,
         yes,
         debug,
-        bypassPermission
+        bypassPermission,
+        approvalReceipt
     } = opts;
     const { schema } = entry;
     const prepared = schema.prepareRequest?.(originalPayload);
@@ -293,92 +618,28 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
     };
     const endpointAction = prepared?.action ?? entry.meta.classification.action;
     const endpointOperation = prepared?.operation ?? entry.meta.operation;
-    const sqlWrite = prepared?.sqlWrite;
 
     maybeWarnImplicitWorkspace(entry, workspace, jsonExtra, endpointAction, endpointOperation);
 
-    let phase2NeedsApproval = false;
-    let phase2Reason: string | undefined;
-    let callerDecision: PolicyDecision = {
-        effect: 'allow',
-        source: 'default',
-        reason: 'bypassed'
-    };
+    let wouldRequestApproval = false;
+    let triggerReason = 'matched confirmation policy';
+    let decisionSource: DecisionSource | undefined;
+    let decisionRuleId: string | undefined;
 
     if (!bypassPermission) {
-        // Phase 1: early caller check (respects resource-scoped overrides in v2)
-        engine.checkEndpoint(id, endpointAction, endpointOperation);
-
-        // Phase 2: resource-level gate (payload targets with full operation context)
-        const p2 = await applyPayloadGuard(
-            schema,
-            payload,
+        const checked = await evaluateEndpointGuard({
+            entry,
+            originalPayload,
             engine,
-            endpointAction,
-            caller,
-            endpointOperation
-        );
-        phase2NeedsApproval = p2.needsApproval;
-        phase2Reason = p2.decisionReason;
-
-        // Caller/operation decision (only when no payloadTargets covered the target,
-        // or when a caller/builtin-default rule such as sqlWrite/transferBlockRef applies).
-        const fullDecision = engine.evaluateDecision
-            ? engine.evaluateDecision({
-                  ...caller,
-                  action: endpointAction,
-                  operation: endpointOperation,
-                  ...(sqlWrite !== undefined ? { sqlWrite } : {})
-              })
-            : {
-                  effect: (engine.evaluate({ ...caller, action: endpointAction }) === 'approval'
-                      ? 'confirm'
-                      : engine.evaluate({ ...caller, action: endpointAction })) as PolicyDecision['effect'],
-                  source: 'default' as const,
-                  reason: 'legacy evaluate'
-              };
-        callerDecision = fullDecision;
-
-        // If the endpoint has no payload targets, or builtin-default / explicit sqlWrite denies it, enforce now.
-        if (
-            fullDecision.effect === 'deny' &&
-            (!schema.guard?.payloadTargets?.length || fullDecision.source === 'builtin-default')
-        ) {
-            throw new ContentDeniedError(
-                `Endpoint "${id}" denied: ${fullDecision.reason}`,
-                {
-                    source: fullDecision.source,
-                    ...(fullDecision.ruleId ? { ruleId: fullDecision.ruleId } : {})
-                }
-            );
-        }
+            callerTool
+        });
+        wouldRequestApproval = checked.wouldRequestApproval;
+        triggerReason = checked.triggerReason;
+        decisionSource = checked.decisionSource;
+        decisionRuleId = checked.decisionRuleId;
     }
 
     if (debug) debugPreview(schema, payload, jsonExtra);
-
-    // Combine approval signal cleanly:
-    // - When write payloadTargets exist, resource-aware Phase 2 decides baseActions/resource effects,
-    //   and builtin-default / caller-only overrides still apply via callerDecision.
-    // - When there are no write targets (e.g. template.render has only read targets, or no targets),
-    //   the endpoint's own operation decision (including baseActions.add: confirm) applies.
-    const hasWriteTarget = Boolean(
-        schema.guard?.payloadTargets?.some((t) => t.access === 'write')
-    );
-    const wouldRequestApproval = bypassPermission
-        ? false
-        : hasWriteTarget
-          ? phase2NeedsApproval ||
-            (callerDecision.effect === 'confirm' &&
-                (callerDecision.source === 'builtin-default' ||
-                    callerDecision.source === 'overrides'))
-          : callerDecision.effect === 'confirm' || phase2NeedsApproval;
-
-    const decisionSource = phase2NeedsApproval
-        ? undefined
-        : callerDecision.source;
-    const decisionRuleId = phase2NeedsApproval
-        ? undefined
-        : callerDecision.ruleId;
 
     if (dryRun && (endpointAction !== 'read' || schema.transport)) {
         return {
@@ -406,8 +667,9 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
     };
     const allowYes = approvalCfg.allowBypass;
     const effectiveYes = Boolean(yes && allowYes);
+    const preApproved = Boolean(wouldRequestApproval && approvalReceipt?.consume(id, payload));
 
-    if (wouldRequestApproval && approvalCfg.mode !== 'off' && !effectiveYes) {
+    if (wouldRequestApproval && approvalCfg.mode !== 'off' && !effectiveYes && !preApproved) {
         if (yes && !allowYes) {
             const source =
                 workspace?.effectivePatch?.approval?.allowBypass !== undefined
@@ -423,10 +685,6 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
                 source
             });
         }
-        const triggerReason =
-            phase2Reason ??
-            callerDecision.reason ??
-            'matched confirmation policy';
 
         if (approvalCfg.mode === 'exit') {
             throw new CliError(

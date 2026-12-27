@@ -4,7 +4,11 @@ import { registry as endpointRegistry } from '../api/registry.js';
 import { loadConfig, materializeWorkspace, resolveEffectiveWorkspace } from '../workspace/config.js';
 import { SiyuanClient } from '../shared/client.js';
 import { createPermissionEngine } from '../shared/permission.js';
-import { executeEndpoint } from '../api/guard.js';
+import {
+    approveEndpointBatch,
+    executeEndpoint,
+    preflightEndpointBatch
+} from '../api/guard.js';
 import { createJsonPrintExtra, preparePrintedOutput, resolvePrintMode, type JsonPrintExtra } from '../shared/output.js';
 import type {
     GlobalArgs,
@@ -91,7 +95,7 @@ export async function createToolContext(
     const callEndpoint: ToolContext['callEndpoint'] = async <T = unknown>(
         id: string,
         payload: unknown,
-        opts?: { bypassPermission?: boolean }
+        opts?: { bypassPermission?: boolean; approvalReceipt?: import('../shared/schema.js').BatchApprovalReceiptLike }
     ): Promise<T> => {
         const entry = endpointRegistry.get(id);
         if (!entry) throw new Error(`Endpoint "${id}" not found.`);
@@ -107,9 +111,29 @@ export async function createToolContext(
             dryRun: args.dryRun,
             yes: args.yes,
             debug: args.debug,
-            bypassPermission: opts?.bypassPermission
+            bypassPermission: opts?.bypassPermission,
+            approvalReceipt: opts?.approvalReceipt
         }) as Promise<T>;
     };
+
+    const preflightEndpoints: NonNullable<ToolContext['preflightEndpoints']> = async (calls) =>
+        preflightEndpointBatch({
+            calls,
+            resolveEndpoint: (endpointId) => endpointRegistry.get(endpointId),
+            engine: permission,
+            callerTool: toolId
+        });
+
+    const approveEndpoints: NonNullable<ToolContext['approveEndpoints']> = async (preflight, summary) =>
+        approveEndpointBatch({
+            preflight,
+            summary,
+            config,
+            workspace,
+            callerTool: toolId,
+            yes: args.yes,
+            jsonExtra
+        });
 
     /**
      * Call an endpoint directly, bypassing all guards.
@@ -129,11 +153,18 @@ export async function createToolContext(
     return {
         // A configured baseUrl wins over workspaceDir; only directory discovery verifies it.
         workspaceDir: workspace.baseUrl ? undefined : materialized.workspaceDir,
+        workspaceIdentity: {
+            name: workspace.name,
+            baseUrl: materialized.baseUrl,
+            ...(args.config ? { configPath: args.config } : {})
+        },
         client,
         registry: endpointRegistry,
         permission,
         callEndpoint,
         callEndpointRaw,
+        preflightEndpoints,
+        approveEndpoints,
         logger: TOOL_LOGGER,
         args
     };

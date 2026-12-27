@@ -164,6 +164,7 @@ async function runTool(
     }
 
     const toolOperation =
+        resolved.tool.resolveOperation?.(input) ??
         resolved.tool.operation ??
         (resolved.tool.classification?.action === 'read'
             ? 'read'
@@ -204,7 +205,10 @@ async function runTool(
           })
         : { effect: 'allow' as const, source: 'default' as const, reason: '' };
 
-    const needsConfirm = p2.needsApproval || (!resolved.tool.guard?.payloadTargets?.length && callerDecision.effect === 'confirm');
+    const usesEndpointBatchPreflight = resolved.tool.guard?.preflight === 'endpoint-batch';
+    const needsConfirm =
+        !usesEndpointBatchPreflight &&
+        (p2.needsApproval || (!resolved.tool.guard?.payloadTargets?.length && callerDecision.effect === 'confirm'));
     if (needsConfirm && !globalArgs.dryRun) {
         const cfg = loadConfig(globalArgs.config);
         const ws = resolveEffectiveWorkspace(cfg, {

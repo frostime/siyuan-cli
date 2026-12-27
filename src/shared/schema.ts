@@ -833,16 +833,59 @@ export interface ToolResult {
 export interface CallEndpointOptions {
     /** Skip permission checks. Use only after tool-level permission check. */
     bypassPermission?: boolean;
+    /** Scoped one-time receipt issued by `approveEndpoints` after guard preflight + approval. */
+    approvalReceipt?: BatchApprovalReceiptLike;
+}
+
+export interface PlannedEndpointCall {
+    endpoint: string;
+    payload: unknown;
+}
+
+export interface PreflightEndpointItem {
+    endpoint: string;
+    operation?: OperationKind;
+    wouldRequestApproval: boolean;
+    reason?: string;
+    source?: DecisionSource;
+    ruleId?: string;
+}
+
+export interface BatchPreflightResult {
+    approvalRequired: boolean;
+    items: PreflightEndpointItem[];
+    reasons: string[];
+    operations: OperationKind[];
+    calls: PlannedEndpointCall[];
+}
+
+export interface BatchApprovalReceiptLike {
+    consume(endpointId: string, payload: unknown): boolean;
+}
+
+export interface ToolWorkspaceIdentity {
+    name: string;
+    baseUrl: string;
+    configPath?: string;
 }
 
 export interface ToolContext {
     /** Verified kernel-host workspace directory, when local materialization supplied it. */
     workspaceDir?: string;
+    /** Non-secret workspace identity for binding ephemeral local state (e.g. edit plans). */
+    workspaceIdentity?: ToolWorkspaceIdentity;
     client: unknown;
     registry: unknown;
     permission: PermissionEngineLike;
     callEndpoint: <T = unknown>(id: string, payload: unknown, opts?: CallEndpointOptions) => Promise<T>;
     callEndpointRaw: <T = unknown>(endpoint: string, payload: unknown) => Promise<T>;
+    /** Preflight planned real endpoint calls through the shared guard pipeline without executing writes. */
+    preflightEndpoints?: (calls: PlannedEndpointCall[]) => Promise<BatchPreflightResult>;
+    /** Resolve one aggregated approval for preflighted calls and return a scoped one-time receipt. */
+    approveEndpoints?: (
+        preflight: BatchPreflightResult,
+        summary: { title: string; payload: unknown }
+    ) => Promise<BatchApprovalReceiptLike>;
     logger: unknown;
     args: GlobalArgs;
 }
@@ -874,8 +917,17 @@ export interface ToolSchema {
     tags?: ToolTag[];
     /** Authored operation kind for v2 policy evaluation (read | add | edit | delete). */
     operation?: OperationKind;
+    /** Optional dynamic operation resolver when a tool has distinct read-only vs write modes (e.g. prepare vs apply). */
+    resolveOperation?: (input: unknown) => OperationKind;
     classification?: ToolClassification;
-    guard?: Pick<FilterSpec, 'payloadTargets'>;
+    guard?: Pick<FilterSpec, 'payloadTargets'> & {
+        /**
+         * When `'endpoint-batch'`, the tool has dynamic multi-operation targets and resolves
+         * write/delete confirmation through `guard.ts`'s `preflightEndpoints` + `approveEndpoints`
+         * (inner `executeEndpoint` still enforces all deny/confirm guards without `bypassPermission`).
+         */
+        preflight?: 'endpoint-batch';
+    };
     input: JSONSchema;
     output?: JSONSchemaProperty;
     cli?: CliBehavior;

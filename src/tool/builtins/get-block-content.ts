@@ -1,6 +1,12 @@
 import type { ToolSchema } from '@/shared/schema.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
 import { getOrderedSiblingIds } from '@/shared/block-order.js';
+import {
+    classifyBlockEditCapability,
+    normalizeBlockType,
+    splitTrailingBlockIal
+} from '@/shared/block-safety.js';
+import type { BlockTreeInfo } from '@/api/endpoints/block/getBlockTreeInfos.js';
 
 // ————— read model —————
 
@@ -24,9 +30,29 @@ interface RootRow {
     content: string;
 }
 
-const CHILD_CONTAINER_TYPES = new Set(['d', 'h', 'b', 'l', 'i', 's']);
+const CHILD_CONTAINER_TYPES = new Set(['d', 'h', 'b', 'l', 'i', 's', 'callout', 'tabs', 'tab']);
 const DEFAULT_LIMIT = 30;
 const DEFAULT_CONTEXT_LIMIT = 7;
+const BATCH_CHUNK_SIZE = 200;
+
+function chunkIds(ids: string[], size = BATCH_CHUNK_SIZE): string[][] {
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += size) {
+        chunks.push(ids.slice(i, i + size));
+    }
+    return chunks;
+}
+
+function indentLines(text: string, prefix: string): string {
+    if (!prefix) return text;
+    return text.split('\n').map((line) => (line.length > 0 ? prefix + line : '')).join('\n');
+}
+
+function containerHeaderSummary(type: string, mdSource: string): string {
+    if (type !== 'callout' && type !== 'tab') return '';
+    const firstLine = splitTrailingBlockIal(mdSource).body.split('\n')[0]?.trim() ?? '';
+    return firstLine ? ' — ' + firstLine.slice(0, 80) : '';
+}
 
 function blockType(type: string, subtype?: string): string {
     return type + (subtype ? `/${subtype}` : '');
@@ -96,6 +122,15 @@ export const tool: ToolSchema = {
                 type: 'boolean',
                 description: 'Inject @@{blockId}@@{type} markers into the body for edit targeting. Default: false. Do not use annotated body as brute-edit search text.'
             },
+            edit: {
+                type: 'boolean',
+                description: 'Render a physical block-tree edit view with real block IDs, indentation (distinguishing list items from child paragraphs), and edit-capability markers. Implies --showId true. Default: false.'
+            },
+            format: {
+                type: 'string',
+                enum: ['md', 'textmark'],
+                description: 'Source format for --edit view: md (default readable Markdown) or textmark (for rich inline / tabs inspection).'
+            },
             bodyOnly: {
                 type: 'boolean',
                 description: 'Print only the body Markdown, without the metadata header or BEGIN marker. Default: false.'
@@ -103,11 +138,13 @@ export const tool: ToolSchema = {
         }
     },
     cli: {
-        guideline: `For exact source markup, use siyuan-cli api block.getBlockKramdown --id <id>.
-For a local edit, use the annotated block ID with tool update-block, not the document ID.`,
+        guideline: `For exact source markup, use siyuan-cli api block.getBlockKramdown --id <id> (add --mode textmark for tabs/inline IAL).
+Use --edit true to inspect physical block IDs and edit capabilities before editing blocks.`,
         primary: 'id',
         examples: [
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz' },
+            { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --edit true' },
+            { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --edit true --format textmark' },
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range context --limit 7' },
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range before --limit 5' },
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range children --limit 30 --showId true' },
@@ -116,8 +153,21 @@ For a local edit, use the annotated block ID with tool update-block, not the doc
         ]
     },
     async run(ctx, input) {
-        const raw = input as { id: string; range?: string; limit?: number; showId?: boolean; bodyOnly?: boolean };
-        const showId = raw.showId ?? false;
+        const raw = input as {
+            id: string;
+            range?: string;
+            limit?: number;
+            showId?: boolean;
+            edit?: boolean;
+            format?: 'md' | 'textmark';
+            bodyOnly?: boolean;
+        };
+        const editMode = raw.edit ?? false;
+        const editFormat = raw.format ?? 'md';
+        if (raw.format !== undefined && raw.format !== 'md' && raw.format !== 'textmark') {
+            throw new Error('--format must be "md" or "textmark".');
+        }
+        const showId = editMode || (raw.showId ?? false);
         const bodyOnly = raw.bodyOnly ?? false;
 
         const rootRows = await ctx.callEndpoint<RootRow[]>('query.sql', {
@@ -138,6 +188,10 @@ For a local edit, use the annotated block ID with tool update-block, not the doc
         const range: RangeMode = raw.range ?? (canHaveChildren ? 'children' : 'self');
         const limitFallback = range === 'context' ? DEFAULT_CONTEXT_LIMIT : DEFAULT_LIMIT;
         const limit = range === 'self' ? 1 : normalizeLimit(raw.limit, limitFallback);
+
+        if (editMode) {
+            return await runEditView(ctx, { root, range, limit, editFormat, bodyOnly, canHaveChildren });
+        }
 
         const header: string[] = [];
         const warnings: string[] = [];
@@ -274,3 +328,220 @@ For a local edit, use the annotated block ID with tool update-block, not the doc
         };
     }
 };
+
+async function runEditView(
+    ctx: Parameters<ToolSchema['run']>[0],
+    opts: {
+        root: RootRow;
+        range: RangeMode;
+        limit: number;
+        editFormat: 'md' | 'textmark';
+        bodyOnly: boolean;
+        canHaveChildren: boolean;
+    }
+) {
+    const { root, range, limit, editFormat, bodyOnly, canHaveChildren } = opts;
+    if (range === 'children' && !canHaveChildren) {
+        throw new Error(`Range "children" is not applicable to leaf block ${root.id} (${blockType(root.type, root.subtype)}).`);
+    }
+
+    const docOrder = await ctx.callEndpoint<string[]>('block.getDocBlocksOrders', { id: root.root_id });
+    const allTreeIds = [root.root_id, ...docOrder];
+    const treeInfos: Record<string, BlockTreeInfo> = {};
+    for (const chunk of chunkIds(allTreeIds)) {
+        const part = await ctx.callEndpoint<Record<string, BlockTreeInfo>>('block.getBlockTreeInfos', { ids: chunk });
+        Object.assign(treeInfos, part);
+    }
+
+    // Build physical parent -> ordered child IDs map strictly from getBlockTreeInfos
+    // (never conflating heading logical sections with physical containment).
+    const childrenByParent = new Map<string, string[]>();
+    for (const id of docOrder) {
+        const info = treeInfos[id];
+        const parentId = info?.parentID;
+        if (!parentId) continue;
+        const list = childrenByParent.get(parentId) ?? [];
+        list.push(id);
+        childrenByParent.set(parentId, list);
+    }
+
+    const entries: Array<{ id: string; depth: number; isAnchor?: boolean }> = [];
+    const visited = new Set<string>();
+    const appendPhysicalSubtree = (blockId: string, depth: number, isAnchor = false) => {
+        if (visited.has(blockId)) return;
+        visited.add(blockId);
+        entries.push({ id: blockId, depth, isAnchor });
+        const children = childrenByParent.get(blockId) ?? [];
+        for (const childId of children) {
+            appendPhysicalSubtree(childId, depth + 1, false);
+        }
+    };
+
+    if (range === 'self') {
+        entries.push({ id: root.id, depth: 0, isAnchor: true });
+    } else if (range === 'children') {
+        if (root.type === 'h') {
+            // Headings are flat siblings in the AST; getChildBlocks returns the heading's
+            // logical section, and we expand each top-level section member physically once.
+            const sectionChildren = await ctx.callEndpoint<
+                Array<{ id: string; type: string; subType?: string; markdown: string }>
+            >('block.getChildBlocks', { id: root.id });
+            for (const child of sectionChildren) {
+                appendPhysicalSubtree(child.id, 0, false);
+            }
+        } else {
+            const directChildren = childrenByParent.get(root.id) ?? [];
+            for (const childId of directChildren) {
+                appendPhysicalSubtree(childId, 0, false);
+            }
+        }
+    } else {
+        const siblings = await getOrderedSiblingIds(ctx, root);
+        const anchorIndex = siblings.indexOf(root.id);
+        let selectedSiblings: string[];
+        if (range === 'context') {
+            const beforeCount = Math.floor((limit - 1) / 2);
+            const start = isUnlimited(limit) ? 0 : Math.max(0, anchorIndex - beforeCount);
+            const end = isUnlimited(limit) ? siblings.length : Math.min(siblings.length, anchorIndex + limit - beforeCount);
+            selectedSiblings = siblings.slice(start, end);
+        } else if (range === 'before') {
+            const start = isUnlimited(limit) ? 0 : Math.max(0, anchorIndex - limit);
+            selectedSiblings = siblings.slice(start, anchorIndex);
+        } else {
+            const end = isUnlimited(limit) ? siblings.length : Math.min(siblings.length, anchorIndex + 1 + limit);
+            selectedSiblings = siblings.slice(anchorIndex + 1, end);
+        }
+        for (const sibId of selectedSiblings) {
+            appendPhysicalSubtree(sibId, 0, sibId === root.id);
+        }
+    }
+
+    const totalAvailable = entries.length;
+    const truncated = !isUnlimited(limit) && entries.length > limit;
+    const selected = truncated ? entries.slice(0, limit) : entries;
+    const selectedIds = selected.map((e) => e.id);
+
+    const textmarkMap: Record<string, string> = {};
+    const mdMap: Record<string, string> = {};
+    const attrsMap: Record<string, Record<string, string>> = {};
+    for (const chunk of chunkIds(selectedIds)) {
+        const tm = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
+            ids: chunk,
+            mode: 'textmark'
+        });
+        Object.assign(textmarkMap, tm);
+        if (editFormat === 'md') {
+            const md = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
+                ids: chunk,
+                mode: 'md'
+            });
+            Object.assign(mdMap, md);
+        }
+        const attrs = await ctx.callEndpoint<Record<string, Record<string, string>>>('attr.batchGetBlockAttrs', {
+            ids: chunk
+        });
+        Object.assign(attrsMap, attrs);
+    }
+
+    const renderedParts: string[] = [];
+    const blockDetails: Array<{
+        id: string;
+        type: string;
+        parentId: string;
+        depth: number;
+        editMode: 'md' | 'textmark' | 'unsupported';
+        isContainer: boolean;
+        isAnchor: boolean;
+        reason?: string;
+    }> = [];
+
+    for (const entry of selected) {
+        const info = treeInfos[entry.id];
+        const rawType = info?.type ?? (entry.id === root.id ? root.type : '');
+        const normType = normalizeBlockType(rawType);
+        const attrs = attrsMap[entry.id] ?? {};
+        const tmKramdown = textmarkMap[entry.id] ?? '';
+        const cap = classifyBlockEditCapability({
+            type: normType,
+            attrs,
+            textmarkKramdown: tmKramdown
+        });
+        const indent = '  '.repeat(entry.depth);
+        const tag =
+            cap.mode === 'textmark'
+                ? ' [textmark-required]'
+                : cap.mode === 'unsupported'
+                  ? ` [anchor-only: ${cap.reason}]`
+                  : '';
+
+        const sourceKramdown = editFormat === 'textmark' ? tmKramdown : (mdMap[entry.id] ?? tmKramdown);
+        if (cap.isContainer) {
+            const summary = containerHeaderSummary(cap.type, sourceKramdown);
+            renderedParts.push(`${indent}@@${entry.id}@@${cap.type}${tag}${summary}`);
+        } else {
+            const body = splitTrailingBlockIal(sourceKramdown).body;
+            const headerLine = `${indent}@@${entry.id}@@${cap.type}${tag}`;
+            renderedParts.push(body ? `${headerLine}\n${indentLines(body, indent)}` : headerLine);
+        }
+
+        blockDetails.push({
+            id: entry.id,
+            type: cap.type,
+            parentId: info?.parentID ?? '',
+            depth: entry.depth,
+            editMode: cap.mode,
+            isContainer: cap.isContainer,
+            isAnchor: entry.isAnchor ?? false,
+            ...(cap.reason ? { reason: cap.reason } : {})
+        });
+    }
+
+    const warnings = [
+        'SHOW_ID_ANNOTATED_BODY: @@id@@ markers are injected by siyuan-cli and are not source text; do not use annotated body as brute-edit search text.',
+        'EDIT_VIEW_NOT_LOSSLESS: reading Markdown/edit view is for inspection and targeting, not a lossless backup.'
+    ];
+    if (root.type === 'd' && range === 'self') {
+        warnings.push('DOC_SELF_TITLE_ONLY: document self content is only the title; use --range children --limit N to read body blocks.');
+    }
+
+    const header: string[] = [
+        '[siyuan-cli:get-block-content]',
+        `anchor: ${root.id}`,
+        `type: ${blockType(root.type, root.subtype)}`,
+        `parent: ${root.parent_id || ''}`,
+        `root: ${root.root_id}`,
+        `range: ${range}`,
+        `limit: ${displayLimit(limit)}`,
+        `returned: ${selected.length}`,
+        `available: ${totalAvailable}`,
+        `truncated: ${truncated}`,
+        `showId: true`,
+        `edit: true`,
+        `format: ${editFormat}`,
+        `body: physical block-tree edit view with real IDs and capability markers`,
+        ...warnings.map((w) => `warning: ${w}`),
+        '--- BEGIN ANNOTATED BLOCK CONTENT ---'
+    ];
+
+    const rendered = renderedParts.join('\n\n');
+    const content = bodyOnly ? rendered : `${header.join('\n')}\n${rendered}`;
+
+    return {
+        content,
+        details: {
+            id: root.id,
+            blockType: root.type,
+            range,
+            limit,
+            unlimited: isUnlimited(limit),
+            returned: selected.length,
+            truncated,
+            showId: true,
+            edit: true,
+            format: editFormat,
+            bodyOnly,
+            warnings,
+            blocks: blockDetails
+        }
+    };
+}

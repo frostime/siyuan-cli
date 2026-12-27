@@ -60,3 +60,10 @@ export function getExtensionDir(configDir?: string): string {
 export function getProcessBindingDir(configDir?: string): string {
     return join(configDir ?? getConfigDir(), 'process-binding');
 }
+
+/**
+ * Ephemeral local storage for prepared `tool patch` edit plans and per-plan claim locks.
+ */
+export function getEditPlanDir(configDir?: string): string {
+    return join(configDir ?? getConfigDir(), 'edit-plans');
+}
