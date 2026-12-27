@@ -33,10 +33,42 @@ export function validateLeafSetContent(opts: {
     targetType: string;
     currentBody: string;
     newContent: string;
+    allowTypeChange?: boolean;
 }): { ok: true } | { ok: false; code: string; message: string; hint: string } {
-    const { targetType, currentBody, newContent } = opts;
+    const { targetType, currentBody, newContent, allowTypeChange = false } = opts;
     const { body } = splitTrailingBlockIal(newContent);
     const lines = body.split('\n');
+
+    // When targetType is unknown or caller explicitly allowed type conversion (`lockType: false`),
+    // still enforce single-block boundaries if the content is not a fenced code/math block.
+    if (allowTypeChange || targetType === '') {
+        const firstTrim = lines[0]?.trim() ?? '';
+        if (CODE_FENCE_OPEN_RE.test(lines[0] ?? '')) {
+            return validateLeafSetContent({ targetType: 'c', currentBody, newContent, allowTypeChange: false });
+        }
+        if (firstTrim === '$$') {
+            return validateLeafSetContent({ targetType: 'm', currentBody, newContent, allowTypeChange: false });
+        }
+        if (/\n\s*\n/.test(body)) {
+            return {
+                ok: false,
+                code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
+                message: 'Block update cannot contain blank lines (multiple blocks would be silently truncated by SiYuan).',
+                hint: 'Keep single-block updates to one block and insert additional blocks separately.'
+            };
+        }
+        for (let i = 1; i < lines.length; i++) {
+            if (BLOCK_INTERRUPTOR_LINE_RE.test(lines[i]!)) {
+                return {
+                    ok: false,
+                    code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
+                    message: `Line ${i + 1} starts a new block ("${lines[i]!.trim().slice(0, 32)}"), which SiYuan silently truncates after a single newline.`,
+                    hint: 'Keep single-block updates to one block and insert additional blocks separately.'
+                };
+            }
+        }
+        return { ok: true };
+    }
 
     if (targetType === 'p' || targetType === 'h') {
         if (/\n\s*\n/.test(body)) {
@@ -151,12 +183,12 @@ export function validateContainerSetContent(opts: {
     const lines = body.split('\n');
 
     if (targetType === 'b') {
-        if (lines.some((l) => l.trim().length > 0 && !/^\s*>/.test(l))) {
+        if (lines.some((l) => !/^\s*>/.test(l))) {
             return {
                 ok: false,
                 code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
-                message: 'All non-empty lines in @@ set-container on a blockquote must be prefixed with ">".',
-                hint: 'Use @@ after <id> for content outside the blockquote.'
+                message: 'Every line in @@ set-container on a blockquote (including empty quote lines as ">") must start with ">"; blank lines split into two blockquotes and truncate the tail.',
+                hint: 'Prefix blank lines inside the quote with ">", or use @@ after <id> for a second block.'
             };
         }
         return { ok: true };
@@ -171,24 +203,57 @@ export function validateContainerSetContent(opts: {
                 hint: 'A callout without a body line degrades into a plain blockquote in SiYuan.'
             };
         }
-        if (lines.some((l) => l.trim().length > 0 && !/^\s*>/.test(l))) {
+        if (lines.some((l) => !/^\s*>/.test(l))) {
             return {
                 ok: false,
                 code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
-                message: 'All non-empty lines in @@ set-container on a callout must stay inside ">" lines.',
-                hint: 'Use @@ after <id> for content outside the callout.'
+                message: 'Every line in @@ set-container on a callout (including empty lines as ">") must start with ">"; blank lines split into multiple blocks and truncate the tail.',
+                hint: 'Prefix blank lines inside the callout with ">", or use @@ after <id> for additional blocks.'
             };
         }
         return { ok: true };
     }
 
     if (targetType === 's') {
-        if (!/^\{\{\{(?:col|row)?\s*$/.test(lines[0]?.trim() ?? '') || (lines[lines.length - 1]?.trim() ?? '') !== '}}}') {
+        if (!/^\{\{\{(?:col|row)?\s*$/.test(lines[0]?.trim() ?? '')) {
             return {
                 ok: false,
                 code: 'INVALID_SUPERBLOCK_CONTENT',
-                message: '@@ set-container on a superblock must start with "{{{col" / "{{{row" / "{{{" and end with "}}}".',
+                message: '@@ set-container on a superblock must start with "{{{col", "{{{row", or "{{{" and end with "}}}".',
                 hint: 'Keep the entire replacement inside one superblock enclosure.'
+            };
+        }
+        let depth = 0;
+        let inCodeFence: { char: '`' | '~'; len: number } | null = null;
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i]!;
+            const trim = line.trim();
+            if (inCodeFence) {
+                if (new RegExp(`^${inCodeFence.char}{${inCodeFence.len},}$`).test(trim)) inCodeFence = null;
+                continue;
+            }
+            const fence = CODE_FENCE_OPEN_RE.exec(line);
+            if (fence) {
+                inCodeFence = { char: fence[2]![0] as '`' | '~', len: fence[2]!.length };
+                continue;
+            }
+            if (/^\{\{\{(?:col|row)?\s*$/.test(trim)) depth++;
+            else if (trim === '}}}') depth--;
+            if (depth <= 0 && i < lines.length - 1) {
+                return {
+                    ok: false,
+                    code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
+                    message: `Superblock closed on line ${i + 1} before the end of @@ set-container; trailing blocks or parallel superblocks would be silently truncated.`,
+                    hint: 'Keep replacement to a single superblock and use @@ after <id> for sibling blocks.'
+                };
+            }
+        }
+        if (depth !== 0) {
+            return {
+                ok: false,
+                code: 'INVALID_SUPERBLOCK_CONTENT',
+                message: 'Unbalanced "{{{" / "}}}" fences in @@ set-container on superblock.',
+                hint: 'Ensure every "{{{" has a matching closing "}}}".'
             };
         }
         return { ok: true };
@@ -204,48 +269,108 @@ export function validateContainerSetContent(opts: {
                 hint: 'Use textmark mode for tabs containers.'
             };
         }
-        const closeFence = openMatch[1]!;
-        if ((lines[lines.length - 1]?.trim() ?? '') !== closeFence) {
+        const stack: number[] = [];
+        let inCodeFence: { char: '`' | '~'; len: number } | null = null;
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i]!;
+            const trim = line.trim();
+            if (inCodeFence) {
+                if (new RegExp(`^${inCodeFence.char}{${inCodeFence.len},}$`).test(trim)) inCodeFence = null;
+                continue;
+            }
+            const fence = CODE_FENCE_OPEN_RE.exec(line);
+            if (fence) {
+                inCodeFence = { char: fence[2]![0] as '`' | '~', len: fence[2]!.length };
+                continue;
+            }
+            const open = /^(:{3,})\s+tabs\s*$/.exec(trim);
+            if (open) {
+                stack.push(open[1]!.length);
+                continue;
+            }
+            const close = /^(:{3,})\s*$/.exec(trim);
+            if (close && stack.length > 0 && stack[stack.length - 1] === close[1]!.length) {
+                stack.pop();
+                if (stack.length === 0 && i < lines.length - 1) {
+                    return {
+                        ok: false,
+                        code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
+                        message: `Tabs container closed on line ${i + 1} before the end of @@ set-container; trailing blocks or parallel tabs would be silently truncated.`,
+                        hint: 'Keep replacement to a single tabs container and use @@ after <id> for sibling blocks.'
+                    };
+                }
+            }
+        }
+        if (stack.length !== 0) {
             return {
                 ok: false,
-                code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
-                message: `@@ set-container on tabs must end with the matching closing fence "${closeFence}" with no trailing content.`,
-                hint: 'Use @@ after <id> to insert content after the tabs block.'
+                code: 'INVALID_TABS_CONTENT',
+                message: 'Unclosed colon fence in @@ set-container on tabs.',
+                hint: 'Close every tabs container with a matching colon fence.'
             };
         }
         return { ok: true };
     }
 
-    if (targetType === 'l' || targetType === 'i') {
-        if (!LIST_ITEM_START_RE.test(lines[0] ?? '')) {
+    if (targetType === 'i') {
+        if (!/^(?:[-*+]\s|\d+[.)]\s)/.test(lines[0] ?? '')) {
             return {
                 ok: false,
                 code: 'INVALID_LIST_CONTENT',
-                message: `@@ set-container on "${targetType}" must begin with a list item marker (- , * , + , or 1. ).`,
-                hint: 'To edit a single paragraph inside a list item, use @@ set on the child paragraph ID.'
+                message: '@@ set-container on a single list item ("i") must start at column 0 with a list item marker (- , * , + , or 1. ).',
+                hint: 'To edit a paragraph inside the list item, use @@ set on the child paragraph ID.'
             };
         }
-        let sawBlank = false;
         for (let i = 1; i < lines.length; i++) {
             const line = lines[i]!;
-            if (line.trim() === '') {
-                sawBlank = true;
-                continue;
-            }
-            if (sawBlank && !/^\s+/.test(line) && !LIST_ITEM_START_RE.test(line)) {
+            if (line.trim() === '') continue;
+            if (!/^\s+/.test(line)) {
                 return {
                     ok: false,
                     code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
-                    message: `Line ${i + 1} breaks out of the list container ("${line.trim().slice(0, 32)}").`,
-                    hint: 'Indent continuation lines inside the list or use @@ after <id> to insert a sibling block.'
+                    message: `Line ${i + 1} starts an unindented sibling ("${line.trim().slice(0, 32)}") inside @@ set-container on a single list item ("i"), which SiYuan silently truncates.`,
+                    hint: 'Indent continuation/sublist lines under the item, or use @@ after <item-id> to insert a sibling list item.'
                 };
             }
-            sawBlank = false;
         }
         return { ok: true };
     }
 
-    return { ok: true };
+    if (targetType === 'l') {
+        const firstLine = lines[0] ?? '';
+        const isUnordered = /^[-*+]\s/.test(firstLine);
+        const isOrdered = /^\d+[.)]\s/.test(firstLine);
+        if (!isUnordered && !isOrdered) {
+            return {
+                ok: false,
+                code: 'INVALID_LIST_CONTENT',
+                message: '@@ set-container on a list ("l") must start at column 0 with a list item marker (- , * , + , or 1. ).',
+                hint: 'To edit a paragraph inside a list item, use @@ set on the child paragraph ID.'
+            };
+        }
+        for (let i = 1; i < lines.length; i++) {
+            const line = lines[i]!;
+            if (line.trim() === '') continue;
+            if (/^\s+/.test(line)) continue;
+            const sameKind = isUnordered ? /^[-*+]\s/.test(line) : /^\d+[.)]\s/.test(line);
+            if (!sameKind) {
+                return {
+                    ok: false,
+                    code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
+                    message: `Line ${i + 1} breaks out of the list container ("${line.trim().slice(0, 32)}") into a second block, which SiYuan silently truncates.`,
+                    hint: 'Keep all top-level items in the same list type and indent nested content, or use @@ after <list-id> for sibling blocks.'
+                };
+            }
+        }
+        return { ok: true };
+    }
+
+    return {
+        ok: false,
+        code: 'UNSUPPORTED_CONTAINER_EDIT',
+        message: `@@ set-container cannot reliably guarantee single-container replacement for type "${targetType}".`,
+        hint: 'Edit individual leaf child blocks or edit this structure directly in SiYuan.'
+    };
 }
 
 /**

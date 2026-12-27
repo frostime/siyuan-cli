@@ -7,9 +7,11 @@ import {
     SAFE_UPDATE_LEAF_BLOCK_TYPES,
     TABLE_UNSAFE_ATTRS,
     TABS_UNSAFE_ATTRS,
+    findUnrestorableBlockAttrs,
     normalizeBlockType,
     parseIalAttrKeys
 } from '@/shared/block-safety.js';
+import { validateLeafSetContent } from '../patch/guards.js';
 
 interface BlockUpdate {
     id: string;
@@ -21,6 +23,7 @@ interface ExistingBlockRow {
     id: string;
     type?: string;
     ial?: string;
+    markdown?: string;
 }
 
 export const tool: ToolSchema = {
@@ -117,7 +120,7 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
         const idList = ids.map((id) => `'${escapeSqliteLiteral(id)}'`).join(',');
         const existingRows = await ctx.callEndpoint<ExistingBlockRow[]>(
             'query.sql',
-            { stmt: `SELECT id, type, ial FROM blocks WHERE id IN (${idList}) LIMIT ${new Set(ids).size}` },
+            { stmt: `SELECT id, type, ial, markdown FROM blocks WHERE id IN (${idList}) LIMIT ${new Set(ids).size}` },
             { bypassPermission: true }
         );
         const existingById = new Map(existingRows.map((r) => [r.id, r]));
@@ -191,6 +194,38 @@ For broad rewrites on clean plain-block documents, first read: siyuan-cli skill 
                     `Refusing to update table block ${id} as Markdown: detected "${tableUnsafeAttr}", which Markdown replacement can corrupt or drop.`,
                     'Edit this table directly in SiYuan.',
                     { id, type: blockType || 't', attribute: tableUnsafeAttr }
+                );
+            }
+
+            const unrestorable = findUnrestorableBlockAttrs(attrs, row.ial);
+            if (unrestorable.length > 0) {
+                throw new CliError(
+                    ExitCode.GENERAL,
+                    'UNSAFE_UPDATE_TARGET',
+                    `Refusing to update block ${id} as Markdown: contains non-restorable attribute(s) (${unrestorable.join(', ')}) that update-block would erase.`,
+                    'Edit this block directly in SiYuan to preserve its built-in attributes.',
+                    { id, type: blockType, attributes: unrestorable }
+                );
+            }
+        }
+
+        // 3c. Reject multi-block silent truncation (blank lines or single-newline block interruptors)
+        for (const item of blocks) {
+            const row = existingById.get(item.id)!;
+            const blockType = normalizeBlockType(row.type);
+            const singleCheck = validateLeafSetContent({
+                targetType: blockType,
+                currentBody: row.markdown ?? '',
+                newContent: item.data,
+                allowTypeChange: item.lockType === false
+            });
+            if (!singleCheck.ok) {
+                throw new CliError(
+                    ExitCode.GENERAL,
+                    singleCheck.code,
+                    `Block ${item.id}: ${singleCheck.message}`,
+                    singleCheck.hint,
+                    { id: item.id, type: blockType }
                 );
             }
         }

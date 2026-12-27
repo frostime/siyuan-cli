@@ -22,6 +22,7 @@ import {
     PRESERVED_BLOCK_NAMED_ATTRS,
     SET_CONTAINER_ALLOWED_TYPES,
     classifyBlockEditCapability,
+    findUnrestorableBlockAttrs,
     getNonSystemIalKeys,
     normalizeBlockType,
     parseIalAttrKeys,
@@ -780,6 +781,19 @@ export async function prepareEditPlan(
 
     // 6a. Grouped `@@ text` per target block
     for (const [targetId, textOps] of textOpsByTarget.entries()) {
+        if (targetId === docId) {
+            for (const op of textOps) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: 'text',
+                    targetId,
+                    code: 'DOCUMENT_ROOT_FORBIDDEN',
+                    message: `Cannot target document root ${docId} with @@ text.`,
+                    hint: 'Omit the block ID (`@@ text`) to search across the whole document, or pass a specific leaf block ID.'
+                });
+            }
+            continue;
+        }
         if (!tree.orderSet.has(targetId)) continue;
         if (setOpsByTarget.has(targetId) || deleteOpsByTarget.has(targetId)) continue;
 
@@ -788,6 +802,21 @@ export async function prepareEditPlan(
         const tmRaw = tmMap[targetId]!;
         const mdRaw = mdMap[targetId]!;
         const cap = classifyBlockEditCapability({ type, attrs, textmarkKramdown: tmRaw });
+
+        const unrestorable = findUnrestorableBlockAttrs(attrs, splitTrailingBlockIal(tmRaw).ialLine);
+        if (unrestorable.length > 0) {
+            for (const op of textOps) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: 'text',
+                    targetId,
+                    code: 'UNRESTORABLE_BLOCK_ATTRS',
+                    message: `Refusing @@ text on ${targetId}: block carries non-restorable IAL attribute(s) (${unrestorable.join(', ')}) that Markdown update would erase.`,
+                    hint: 'Edit this block directly in SiYuan to preserve its built-in metadata.'
+                });
+            }
+            continue;
+        }
 
         if (!PATCH_EDITABLE_LEAF_TYPES.has(type) || cap.mode === 'unsupported') {
             const directKids = tree.childrenByParent.get(targetId) ?? [];
@@ -977,6 +1006,19 @@ export async function prepareEditPlan(
                 continue;
             }
 
+            const unrestorable = findUnrestorableBlockAttrs(attrs, splitTrailingBlockIal(tmRaw).ialLine);
+            if (unrestorable.length > 0) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: 'set',
+                    targetId,
+                    code: 'UNRESTORABLE_BLOCK_ATTRS',
+                    message: `Refusing @@ set on ${targetId}: block carries non-restorable IAL attribute(s) (${unrestorable.join(', ')}) that Markdown update would erase.`,
+                    hint: 'Edit this block directly in SiYuan to preserve its built-in metadata.'
+                });
+                continue;
+            }
+
             const writeMode: 'md' | 'textmark' = op.format === 'textmark' ? 'textmark' : 'md';
             const currentBody = splitTrailingBlockIal(writeMode === 'textmark' ? tmRaw : mdRaw).body;
             const singleCheck = validateLeafSetContent({
@@ -1051,6 +1093,19 @@ export async function prepareEditPlan(
                 message: `Container ${targetId} (type="${type}") requires textmark mode (${cap.reason}).`,
                 hint: 'Re-submit as `@@ set-container <id> textmark`.',
                 ...(includeTm ? { textmarkSource: splitTrailingBlockIal(tmRaw).body } : {})
+            });
+            continue;
+        }
+
+        const unrestorable = findUnrestorableBlockAttrs(attrs, splitTrailingBlockIal(tmRaw).ialLine);
+        if (unrestorable.length > 0) {
+            issues.push({
+                opIndex: op.index,
+                verb: 'set-container',
+                targetId,
+                code: 'UNRESTORABLE_BLOCK_ATTRS',
+                message: `Refusing @@ set-container on ${targetId}: container carries non-restorable IAL attribute(s) (${unrestorable.join(', ')}) that Markdown update would erase.`,
+                hint: 'Target individual leaf child blocks or edit this container directly in SiYuan.'
             });
             continue;
         }
@@ -1342,6 +1397,19 @@ export async function prepareEditPlan(
     }
 
     const endpointCalls = buildOrderedEndpointCalls(actions);
+    if (actions.length === 0 || endpointCalls.length === 0) {
+        return {
+            ok: false,
+            issues: [
+                {
+                    opIndex: 0,
+                    verb: 'parse',
+                    code: 'NO_EXECUTABLE_ACTIONS',
+                    message: 'Patch produced no executable operations.'
+                }
+            ]
+        };
+    }
     const operations: OperationKind[] = [];
     if (actions.some((a) => a.kind === 'update')) operations.push('edit');
     if (actions.some((a) => a.kind === 'insert')) operations.push('add');

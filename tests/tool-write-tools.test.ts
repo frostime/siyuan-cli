@@ -338,3 +338,48 @@ test('update-block rejects document roots, containers, tables, and unsafe native
     await runWith({ id, type: '', ial: `{: id="${id}" colgroup="|:|"}` });
     await runWith({ id, type: 'p', ial: `{: id="${id}" tabs-active-id="20241220120000-bbbbbbb"}` });
 });
+
+test('update-block rejects multi-block silent truncation and non-restorable block IAL attrs', async () => {
+    const id = '20241220120000-abcdefg';
+
+    const runExpectReject = async (
+        data: string,
+        opts: { type?: string; ial?: string; attrs?: Record<string, string>; expectedCode: string }
+    ) => {
+        const writes: string[] = [];
+        const ctx = {
+            args: { dryRun: false },
+            permission: { checkContentRef: async () => 'allow' },
+            callEndpoint: async (endpoint: string) => {
+                if (endpoint === 'query.sql') return [{ id, type: opts.type ?? 'p', ial: opts.ial ?? '', markdown: 'first' }];
+                if (endpoint === 'attr.batchGetBlockAttrs') return { [id]: opts.attrs ?? {} };
+                writes.push(endpoint);
+                return null;
+            }
+        } as any;
+        await assert.rejects(
+            () => updateBlock.run(ctx, { blocks: JSON.stringify([{ id, data }]) }),
+            (err: unknown) => err instanceof CliError && err.errorType === opts.expectedCode
+        );
+        assert.deepEqual(writes, []);
+    };
+
+    for (const multiBlock of [
+        'first\n# Heading',
+        'first\n- item',
+        'first\n> quote',
+        'first\n---',
+        'first\n\nsecond'
+    ]) {
+        await runExpectReject(multiBlock, { expectedCode: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET' });
+    }
+
+    await runExpectReject('updated', {
+        attrs: { icon: '1f4dd' },
+        expectedCode: 'UNSAFE_UPDATE_TARGET'
+    });
+    await runExpectReject('updated', {
+        ial: `{: id="${id}" text-align="center"}`,
+        expectedCode: 'UNSAFE_UPDATE_TARGET'
+    });
+});

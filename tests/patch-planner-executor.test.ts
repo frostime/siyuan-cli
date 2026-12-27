@@ -507,3 +507,56 @@ test('verifyExecutedPlan catches short Chinese / head no-op updates, unobserved 
             /do NOT replay/i.test(err.message)
     );
 });
+
+test('planner rejects @@ text <doc-id> explicitly (never silent 0/0) and blocks non-restorable IAL attrs', async () => {
+    const { ctx } = makeDocCtx({
+        extraAttrs: {
+            [P2]: { 'text-align': 'center', icon: '1f4dd' },
+            [TABS]: { 'tabs-position': 'left' }
+        }
+    });
+
+    // @@ text <doc-id> must reject with DOCUMENT_ROOT_FORBIDDEN, never produce 0/0 ready plan
+    const docText = await prepareEditPlan(ctx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${DOC}\n<<<\nAlpha\n===\nBeta\n>>>`).ops
+    });
+    assert.equal(docText.ok, false);
+    if (!docText.ok) assert.equal(docText.issues[0]!.code, 'DOCUMENT_ROOT_FORBIDDEN');
+
+    // Non-restorable attrs on target block rejected for text, set, and set-container
+    const unrestorableText = await prepareEditPlan(ctx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${P2}\n<<<\nUnique\n===\nUpdated\n>>>`).ops
+    });
+    assert.equal(unrestorableText.ok, false);
+    if (!unrestorableText.ok) assert.equal(unrestorableText.issues[0]!.code, 'UNRESTORABLE_BLOCK_ATTRS');
+
+    const unrestorableSet = await prepareEditPlan(ctx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ set ${P2}\nNew text`).ops
+    });
+    assert.equal(unrestorableSet.ok, false);
+    if (!unrestorableSet.ok) assert.equal(unrestorableSet.issues[0]!.code, 'UNRESTORABLE_BLOCK_ATTRS');
+
+    const unrestorableContainer = await prepareEditPlan(ctx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ set-container ${TABS} textmark\n::: tabs\n@tab A\nBody\n:::`).ops
+    });
+    assert.equal(unrestorableContainer.ok, false);
+    if (!unrestorableContainer.ok) assert.equal(unrestorableContainer.issues[0]!.code, 'UNRESTORABLE_BLOCK_ATTRS');
+
+    // General rich-inline @@ text on RICH_P (replacing visible word inside styled span) still succeeds!
+    const richInlineEdit = await prepareEditPlan(ctx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${RICH_P} textmark\n<<<\nstyled\n===\nupdated\n>>>`).ops
+    });
+    assert.equal(richInlineEdit.ok, true);
+    if (richInlineEdit.ok) {
+        const upd = richInlineEdit.plan.actions[0]!;
+        assert.equal(upd.kind, 'update');
+        if (upd.kind === 'update') {
+            assert.equal(upd.newData, 'Check <span data-type="text" style="color: red;">updated</span> word');
+        }
+    }
+});

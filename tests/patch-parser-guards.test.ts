@@ -324,3 +324,59 @@ test('text guard protects textmark block-ref anchor text, inline code, bare URLs
         assert.equal(res.ok, false, `Expected rejection for: ${badSet}`);
     }
 });
+
+test('set-container guard rejects parallel/multi-block truncations on i, l, b, callout, s, tabs and rejects tab', () => {
+    // List item (`i`) cannot accept two top-level items (- one\n- two)
+    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '- one\n- two' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '- one\n  - nested\n  continuation' }).ok, true);
+
+    // List (`l`) cannot switch list family or break out to plain paragraph
+    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '- one\n\n1. two' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '- one\n- two\n  - nested' }).ok, true);
+
+    // Blockquote (`b`) & callout cannot have bare blank lines (> a\n\n> b splits into 2 blockquotes!)
+    assert.equal(validateContainerSetContent({ targetType: 'b', newContent: '> a\n\n> b' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'b', newContent: '> a\n>\n> b' }).ok, true);
+    assert.equal(validateContainerSetContent({ targetType: 'callout', newContent: '> [!NOTE] T\n> a\n\n> b' }).ok, false);
+
+    // Parallel superblocks / parallel tabs rejected (closed before last line)
+    assert.equal(
+        validateContainerSetContent({ targetType: 's', newContent: '{{{col\na\n}}}\n\n{{{col\nb\n}}}' }).ok,
+        false
+    );
+    assert.equal(
+        validateContainerSetContent({ targetType: 's', newContent: '{{{col\n{{{row\na\n}}}\n}}}' }).ok,
+        true
+    );
+    assert.equal(
+        validateContainerSetContent({ targetType: 'tabs', newContent: '::: tabs\n@tab A\na\n:::\n\n::: tabs\n@tab B\nb\n:::' }).ok,
+        false
+    );
+    assert.equal(
+        validateContainerSetContent({ targetType: 'tabs', newContent: ':::: tabs\n@tab A\n::: tabs\n@tab Inner\nb\n:::\n::::' }).ok,
+        true
+    );
+
+    // Single `tab` item cannot be safely replaced standalone via Markdown
+    assert.equal(validateContainerSetContent({ targetType: 'tab', newContent: '@tab A\nbody' }).ok, false);
+});
+
+test('general rich-inline textmark replacement stays working for styled text and link labels', () => {
+    const styled = matchSafeTextEdit({
+        body: 'Check <span data-type="text" style="color: red;">styled</span> word',
+        oldText: 'styled',
+        newText: 'highlighted',
+        targetType: 'p',
+        mode: 'textmark'
+    });
+    assert.equal(styled.ok, true);
+
+    const linkLabel = matchSafeTextEdit({
+        body: 'Read <span data-type="a" data-href="https://example.com">old label</span> now',
+        oldText: 'old label',
+        newText: 'new label',
+        targetType: 'p',
+        mode: 'textmark'
+    });
+    assert.equal(linkLabel.ok, true);
+});

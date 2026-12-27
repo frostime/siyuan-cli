@@ -88,15 +88,14 @@ export const PHYSICAL_CONTAINER_BLOCK_TYPES = new Set([
     'mindmap_item'
 ]);
 
-/** Containers allowed as targets of explicit high-risk `set-container` (never `d` or `mindmap*`). */
+/** Containers allowed as targets of explicit high-risk `set-container` (never `d`, `tab`, or `mindmap*`). */
 export const SET_CONTAINER_ALLOWED_TYPES = new Set([
     'b',
     'l',
     'i',
     's',
     'callout',
-    'tabs',
-    'tab'
+    'tabs'
 ]);
 
 /** Containers that safely accept general Markdown `prepend`/`append` child insertions. */
@@ -202,6 +201,33 @@ export function parseIalAttrKeys(ial: string | null | undefined): string[] {
  */
 export function getNonSystemIalKeys(ial: string | null | undefined): string[] {
     return parseIalAttrKeys(ial).filter((key) => !SYSTEM_IAL_KEYS.has(key));
+}
+
+/**
+ * Return non-system block attribute keys that are NOT automatically restored after a
+ * Markdown `updateBlock`/`batchUpdateBlock` (anything other than `id`, `updated`,
+ * `custom-*`, and `PRESERVED_BLOCK_NAMED_ATTRS`, e.g. `tabs-position`, `icon`, `text-align`).
+ */
+export function findUnrestorableBlockAttrs(
+    attrs?: Record<string, string>,
+    ial?: string | null
+): string[] {
+    const keys = new Set<string>([
+        ...Object.keys(attrs ?? {}),
+        ...parseIalAttrKeys(ial)
+    ]);
+    const unrestorable: string[] = [];
+    for (const key of keys) {
+        if (
+            SYSTEM_IAL_KEYS.has(key) ||
+            key.startsWith('custom-') ||
+            PRESERVED_BLOCK_NAMED_ATTRS.has(key)
+        ) {
+            continue;
+        }
+        unrestorable.push(key);
+    }
+    return unrestorable.sort();
 }
 
 /** Strip a single trailing block-level Kramdown IAL line (`{: ...}`) from Kramdown text. */
