@@ -1,12 +1,11 @@
 /**
  * Conservative, Lute-free content and structural guards for `tool patch`.
  *
- * Design principle (from block-patch.METHOD.md):
- * - Never guess lossless Markdown round-trips via a bundled local Lute.
- * - Reject ambiguous or unprovably-safe edits explicitly before any write,
- *   including single-newline block interruptors, empty-paragraph lockType exemptions,
- *   protected inline targets (URLs, block-ref IDs, IALs, span attributes), and
- *   multi-block truncation in `set` / `set-container`.
+ * - Never guesses lossless Markdown round-trips via a bundled local Lute.
+ * - Rejects single-newline block interruptors, empty-paragraph type conversions
+ *   (kernel `lockType` exempts empty paragraphs), protected syntax collisions
+ *   (URLs, inline code, block-ref IDs/anchors, IALs, span tags, code/math fences),
+ *   and syntax injection in replacement text.
  */
 import { splitTrailingBlockIal } from '@/shared/block-safety.js';
 
@@ -15,10 +14,7 @@ import { splitTrailingBlockIal } from '@/shared/block-safety.js';
  * even after a SINGLE newline (no blank line required) in Lute/CommonMark/SiYuan.
  */
 const BLOCK_INTERRUPTOR_LINE_RE =
-    /^\s*(?:#{1,6}(?:\s|$)|>\s?|[-*+]\s|\d+[.)]\s|`{3,}|~{3,}|(?:---+|___+|\*\*\*+)\s*$|\$\$|:{3,}\s*tabs\b|\{\{\{|;;;|<\/?div\b)/i;
-
-/** Opening marker on line 1 that turns an empty paragraph into a non-paragraph block (exempt from kernel lockType). */
-const NON_PARAGRAPH_START_RE = BLOCK_INTERRUPTOR_LINE_RE;
+    /^\s*(?:#{1,6}(?:\s|$)|>\s?|[-*+]\s|\d+[.)]\s|`{3,}|~{3,}|(?:(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,})\s*$|={3,}\s*$|\$\$|:{3,}\s*tabs\b|\{\{\{|;;;|<\/?(?:div|table|audio|video|iframe|pre|script|style)\b|<!--)/i;
 
 const LIST_ITEM_START_RE = /^\s*(?:[-*+]\s|\d+[.)]\s)/;
 const CODE_FENCE_OPEN_RE = /^(\s*)(`{3,}|~{3,})/;
@@ -26,20 +22,6 @@ const CODE_FENCE_OPEN_RE = /^(\s*)(`{3,}|~{3,})/;
 /** Check whether a paragraph body is empty (whitespace or zero-width spaces only). */
 export function isEmptyParagraphBody(body: string): boolean {
     return body.replace(/\u200b/g, '').trim().length === 0;
-}
-
-/**
- * Extract a representative non-empty tail line (normalized) to detect obvious silent
- * multi-block truncation during post-write live-tree verification.
- */
-export function extractTailVerificationToken(content: string): string {
-    const { body } = splitTrailingBlockIal(content);
-    const lines = body
-        .split('\n')
-        .map((l) => l.replace(/\u200b/g, '').trim())
-        .filter((l) => l.length > 0 && !/^(?:`{3,}|~{3,}|\$\$|:{3,}|\}\}\}|;;;)$/.test(l));
-    const last = lines[lines.length - 1] ?? '';
-    return last.slice(-48);
 }
 
 /**
@@ -72,7 +54,7 @@ export function validateLeafSetContent(opts: {
                     ok: false,
                     code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
                     message: `Line ${i + 1} inside @@ set starts a new block ("${lines[i]!.trim().slice(0, 32)}"), which SiYuan would silently truncate after a single newline.`,
-                    hint: 'Keep @@ set to a single block and use @@ after <id> for headings, lists, quotes, code/math blocks, or containers.'
+                    hint: 'Keep @@ set to a single block and use @@ after <id> for headings, lists, quotes, rules, code/math blocks, or containers.'
                 };
             }
         }
@@ -87,9 +69,9 @@ export function validateLeafSetContent(opts: {
                 };
             }
         } else if (targetType === 'p') {
-            // Even when kernel lockType=true, empty paragraphs are exempt in SiYuan >= 3.8.0.
+            // Kernel lockType=true exempts empty paragraphs in SiYuan >= 3.8.0.
             // Reject block-level opening markers on line 1 for all paragraph `set` calls.
-            if (NON_PARAGRAPH_START_RE.test(lines[0]!)) {
+            if (BLOCK_INTERRUPTOR_LINE_RE.test(lines[0]!)) {
                 return {
                     ok: false,
                     code: 'TYPE_CHANGE_NOT_ALLOWED_IN_SET',
@@ -115,13 +97,7 @@ export function validateLeafSetContent(opts: {
         const fenceChar = open[2]![0]!;
         const fenceLen = open[2]!.length;
         const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
-        let closeIdx = -1;
-        for (let i = 1; i < lines.length; i++) {
-            if (closeRe.test(lines[i]!)) {
-                closeIdx = i;
-                break;
-            }
-        }
+        const closeIdx = lines.findIndex((l, idx) => idx > 0 && closeRe.test(l));
         if (closeIdx === -1) {
             return {
                 ok: false,
@@ -130,8 +106,7 @@ export function validateLeafSetContent(opts: {
                 hint: `Close the code block with at least ${fenceLen} "${fenceChar}" characters.`
             };
         }
-        const trailing = lines.slice(closeIdx + 1).some((l) => l.trim().length > 0);
-        if (trailing) {
+        if (lines.slice(closeIdx + 1).some((l) => l.trim().length > 0)) {
             return {
                 ok: false,
                 code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
@@ -143,27 +118,13 @@ export function validateLeafSetContent(opts: {
     }
 
     if (targetType === 'm') {
-        if ((lines[0]?.trim() ?? '') !== '$$') {
+        const closeIdx = lines.findIndex((l, idx) => idx > 0 && l.trim() === '$$');
+        if ((lines[0]?.trim() ?? '') !== '$$' || closeIdx === -1 || lines.slice(closeIdx + 1).some((l) => l.trim().length > 0)) {
             return {
                 ok: false,
                 code: 'INVALID_MATH_BLOCK',
-                message: '@@ set on a math block must start and end with $$ lines.',
-                hint: 'Wrap the math formula between opening and closing $$ lines.'
-            };
-        }
-        let closeIdx = -1;
-        for (let i = 1; i < lines.length; i++) {
-            if (lines[i]!.trim() === '$$') {
-                closeIdx = i;
-                break;
-            }
-        }
-        if (closeIdx === -1 || lines.slice(closeIdx + 1).some((l) => l.trim().length > 0)) {
-            return {
-                ok: false,
-                code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
-                message: 'Math block in @@ set must be a single closed $$ ... $$ block with no trailing content.',
-                hint: 'Use @@ after <id> to insert additional blocks.'
+                message: '@@ set on a math block must be a single closed $$ ... $$ block with no trailing content.',
+                hint: 'Wrap the formula between $$ lines and use @@ after <id> for additional blocks.'
             };
         }
         return { ok: true };
@@ -190,8 +151,7 @@ export function validateContainerSetContent(opts: {
     const lines = body.split('\n');
 
     if (targetType === 'b') {
-        const bad = lines.find((l) => l.trim().length > 0 && !/^\s*>/.test(l));
-        if (bad !== undefined) {
+        if (lines.some((l) => l.trim().length > 0 && !/^\s*>/.test(l))) {
             return {
                 ok: false,
                 code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
@@ -211,8 +171,7 @@ export function validateContainerSetContent(opts: {
                 hint: 'A callout without a body line degrades into a plain blockquote in SiYuan.'
             };
         }
-        const bad = lines.find((l) => l.trim().length > 0 && !/^\s*>/.test(l));
-        if (bad !== undefined) {
+        if (lines.some((l) => l.trim().length > 0 && !/^\s*>/.test(l))) {
             return {
                 ok: false,
                 code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
@@ -266,7 +225,6 @@ export function validateContainerSetContent(opts: {
                 hint: 'To edit a single paragraph inside a list item, use @@ set on the child paragraph ID.'
             };
         }
-        // Reject unindented non-list line after a blank line (breaks out of list into second top-level block)
         let sawBlank = false;
         for (let i = 1; i < lines.length; i++) {
             const line = lines[i]!;
@@ -292,11 +250,12 @@ export function validateContainerSetContent(opts: {
 
 /**
  * Compute protected character ranges inside a block body that `@@ text` must NOT overlap:
- * - Markdown link/image destinations `](...)`
- * - Block references `((id ...))`
- * - Inline/block Kramdown IAL `{: ...}`
- * - HTML `<span ...>` opening tags and `</span>` closing tags (in textmark mode)
  * - Opening/closing fence lines of `c`/`m` blocks
+ * - Kramdown IAL `{: ...}`
+ * - Markdown block refs `((id ...))`, link/image destinations `](...)`, inline code `` `...` ``,
+ *   inline math `$...$`, and bare URLs (`https://...`, `http://...`, `siyuan://...`)
+ * - In `textmark` mode: entire `block-ref`, `code`, and `inline-math` spans (including their inner
+ *   anchor/code text!) plus all `<span ...>` / `</span>` tags.
  */
 export function computeProtectedRanges(
     body: string,
@@ -306,47 +265,38 @@ export function computeProtectedRanges(
     const { targetType, mode } = opts;
 
     if (targetType === 'c' || targetType === 'm') {
-        // Protect first line (opening fence) and last line (closing fence)
         const firstNl = body.indexOf('\n');
         if (firstNl !== -1) {
             ranges.push([0, firstNl + 1]);
             const lastNl = body.lastIndexOf('\n');
-            if (lastNl > firstNl) {
-                ranges.push([lastNl, body.length]);
-            }
+            if (lastNl > firstNl) ranges.push([lastNl, body.length]);
         } else {
             ranges.push([0, body.length]);
         }
         return ranges;
     }
 
-    // Protect Kramdown IAL `{: ...}`
-    for (const m of body.matchAll(/\{:[^}\n]*\}/g)) {
-        if (m.index !== undefined) ranges.push([m.index, m.index + m[0].length]);
-    }
+    const addMatches = (re: RegExp) => {
+        for (const m of body.matchAll(re)) {
+            if (m.index !== undefined) ranges.push([m.index, m.index + m[0].length]);
+        }
+    };
 
-    // Protect block refs `((id ...))`
-    for (const m of body.matchAll(/\(\(\d{14}-[0-9a-z]{7}(?:\s+[^)\n]*)?\)\)/g)) {
-        if (m.index !== undefined) ranges.push([m.index, m.index + m[0].length]);
-    }
+    // Always protect Kramdown IAL, Markdown block refs, link destinations, and bare URLs
+    addMatches(/\{:[^}\n]*\}/g);
+    addMatches(/\(\(\d{14}-[0-9a-z]{7}(?:\s+[^)\n]*)?\)\)/g);
+    addMatches(/\]\(([^)\n]+)\)/g);
+    addMatches(/(?:https?|siyuan):\/\/[^\s<>)\]"']+/gi);
 
-    // Protect Markdown link/image destinations `](...)`
-    for (const m of body.matchAll(/\]\(([^)\n]+)\)/g)) {
-        if (m.index !== undefined) ranges.push([m.index, m.index + m[0].length]);
-    }
-
-    // Protect inline math `$...$` in md mode (avoid corrupting LaTeX delimiters silently)
     if (mode === 'md') {
-        for (const m of body.matchAll(/(?<!\\)\$[^$\n]+\$/g)) {
-            if (m.index !== undefined) ranges.push([m.index, m.index + m[0].length]);
-        }
-    }
-
-    // Protect `<span ...>` / `</span>` tags in textmark mode
-    if (mode === 'textmark') {
-        for (const m of body.matchAll(/<\/?span\b[^>]*>/gi)) {
-            if (m.index !== undefined) ranges.push([m.index, m.index + m[0].length]);
-        }
+        // Protect inline code spans (single or multi-backtick) and inline math
+        addMatches(/(`+)[^\n]+?\1/g);
+        addMatches(/(?<!\\)\$[^$\n]+\$/g);
+    } else {
+        // In textmark mode, protect entire block-ref (incl. anchor text), inline code, and inline-math spans
+        addMatches(/<span\b[^>]*data-type="[^"]*(?:block-ref|code|inline-math)[^"]*"[^>]*>[\s\S]*?<\/span>/gi);
+        // Protect all remaining span tags (attributes, hrefs, styles, etc.)
+        addMatches(/<\/?span\b[^>]*>/gi);
     }
 
     return ranges;
@@ -372,8 +322,7 @@ export interface TextMatchFailure {
 
 /**
  * Find a unique, safe occurrence of `oldText` inside `body` without overlapping any
- * protected range (URLs, block-ref IDs, IALs, span tags, code/math fences), and verify
- * `newText` will not inject unintended block-splitting syntax.
+ * protected range, and verify `newText` will not inject block-splitting or raw markup syntax.
  */
 export function matchSafeTextEdit(opts: {
     body: string;
@@ -381,11 +330,9 @@ export function matchSafeTextEdit(opts: {
     newText: string;
     targetType: string;
     mode: 'md' | 'textmark';
-    allowSpanCrossing?: boolean;
 }): TextMatchResult | TextMatchFailure {
     const { body, oldText, newText, targetType, mode } = opts;
 
-    // Prevent `newText` from splitting a non-code/math block or injecting raw IAL syntax
     if (targetType !== 'c' && targetType !== 'm') {
         if (/\n\s*\n/.test(newText)) {
             return {
@@ -402,20 +349,35 @@ export function matchSafeTextEdit(opts: {
                     ok: false,
                     code: 'TEXT_INJECTS_BLOCK_SYNTAX',
                     message: `@@ text replacement introduces block-level syntax after newline ("${newLines[i]!.trim().slice(0, 32)}").`,
-                    hint: 'Use @@ after <id> to insert headings, lists, quotes, or containers.'
+                    hint: 'Use @@ after <id> to insert headings, lists, quotes, rules, or containers.'
                 };
             }
         }
-        if (mode === 'md' && /\{:[^}\n]*\}/.test(newText)) {
+        if (/\{:[^}\n]*\}/.test(newText)) {
             return {
                 ok: false,
                 code: 'TEXT_INJECTS_BLOCK_SYNTAX',
-                message: '@@ text in md mode cannot inject raw Kramdown IAL `{: ...}` syntax.',
-                hint: 'Use `api attr.setBlockAttrs` for block attributes, or explicit textmark mode when editing span attributes.'
+                message: '@@ text cannot inject raw Kramdown IAL `{: ...}` syntax.',
+                hint: 'Use `api attr.setBlockAttrs` for block attributes, or @@ set <id> textmark for span attributes.'
+            };
+        }
+        if (/<\/?span\b/i.test(newText) || /<\/?div\b/i.test(newText)) {
+            return {
+                ok: false,
+                code: 'TEXT_INJECTS_BLOCK_SYNTAX',
+                message: '@@ text cannot inject raw HTML <span> or <div> tags.',
+                hint: 'Use @@ set <id> textmark to modify span markup.'
+            };
+        }
+        if (/\(\(\d{14}-[0-9a-z]{7}/.test(newText) || /\]\([^)\n]+\)/.test(newText) || /`/.test(newText)) {
+            return {
+                ok: false,
+                code: 'TEXT_INJECTS_BLOCK_SYNTAX',
+                message: '@@ text cannot inject Markdown link, block-ref, or inline-code syntax.',
+                hint: 'Use @@ set <id> (or @@ set <id> textmark) to rewrite markup.'
             };
         }
     } else {
-        // Inside code/math blocks, forbid injecting a closing fence line that breaks the block
         const firstLine = body.split('\n')[0] ?? '';
         if (targetType === 'c') {
             const open = CODE_FENCE_OPEN_RE.exec(firstLine);
@@ -430,14 +392,12 @@ export function matchSafeTextEdit(opts: {
                     };
                 }
             }
-        } else if (targetType === 'm') {
-            if (newText.split('\n').some((l) => l.trim() === '$$')) {
-                return {
-                    ok: false,
-                    code: 'TEXT_INJECTS_BLOCK_SYNTAX',
-                    message: '@@ text replacement inside a math block cannot contain a standalone $$ delimiter line.'
-                };
-            }
+        } else if (newText.split('\n').some((l) => l.trim() === '$$')) {
+            return {
+                ok: false,
+                code: 'TEXT_INJECTS_BLOCK_SYNTAX',
+                message: '@@ text replacement inside a math block cannot contain a standalone $$ delimiter line.'
+            };
         }
     }
 
@@ -456,11 +416,7 @@ export function matchSafeTextEdit(opts: {
     }
 
     if (allHits.length === 0) {
-        return {
-            ok: false,
-            code: 'TEXT_NOT_FOUND',
-            message: `Search text not found in target block.`
-        };
+        return { ok: false, code: 'TEXT_NOT_FOUND', message: 'Search text not found in target block.' };
     }
 
     const safeHits = allHits.filter((h) => !h.blocked);
@@ -469,12 +425,11 @@ export function matchSafeTextEdit(opts: {
             ok: false,
             code: 'PROTECTED_SYNTAX_MATCH',
             message:
-                'Matched text overlaps protected syntax (link URL, block-ref ID, IAL, span tag, inline math, or code/math fence).',
-            hint: 'Use @@ text only on visible text, or use @@ set <id> [textmark] to rewrite the block.'
+                'Matched text overlaps protected syntax (link/bare URL, inline code, block-ref ID/anchor, IAL, span tag, inline math, or code/math fence).',
+            hint: 'Use @@ text only on plain visible text, or use @@ set <id> [textmark] to rewrite the block.'
         };
     }
 
-    // If total hits > 1 (even if one was inside protected syntax), refuse to guess which occurrence was meant.
     if (allHits.length > 1) {
         return {
             ok: false,
@@ -499,9 +454,10 @@ export function validateInsertForParent(opts: {
             ok: false,
             code: 'UNSUPPORTED_CONTAINER_INSERT',
             message: `Inserting arbitrary Markdown directly inside "${parentType}" is not supported in v1.`,
-            hint: parentType === 'tabs'
-                ? 'Target a leaf block inside an existing tab item, or edit tabs structure in SiYuan.'
-                : 'Edit mindmap structure directly in SiYuan.'
+            hint:
+                parentType === 'tabs'
+                    ? 'Target a leaf block inside an existing tab item, or edit tabs structure in SiYuan.'
+                    : 'Edit mindmap structure directly in SiYuan.'
         };
     }
     if (parentType === 'l') {

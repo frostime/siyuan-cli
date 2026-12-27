@@ -74,10 +74,13 @@ export interface BlockFingerprint {
     parentId: string;
     previousId: string;
     nextId: string;
-    contentHash: string;
+    /** Omitted only for document root (`type='d'`), where structural child order is tracked instead. */
+    contentHash?: string;
     attrsHash: string;
-    /** Physical descendant IDs (sorted) recorded for containers/deletes. */
+    /** Physical children & descendants hash recorded for containers/deletes/doc root. */
     descendantIdsHash?: string;
+    /** Inbound refs hash for delete / set-container subtrees to detect refs added before confirm. */
+    inboundRefHash?: string;
 }
 
 export interface ResolvedUpdateOp {
@@ -87,6 +90,8 @@ export interface ResolvedUpdateOp {
     targetType: string;
     isContainer: boolean;
     writeMode: 'md' | 'textmark';
+    /** Pre-write body (in writeMode, trailing block IAL stripped) for post-write delta verification. */
+    oldBody: string;
     /** Exact Markdown/textmark string to write via `block.batchUpdateBlock`. */
     newData: string;
     /** Preserved block-level attributes to restore via `attr.batchSetBlockAttrs`. */
@@ -98,8 +103,6 @@ export interface ResolvedUpdateOp {
         replacements?: Array<{ oldText: string; newText: string }>;
         warning?: string;
     };
-    /** Expected non-empty tail line for post-write truncation detection. */
-    expectedTailToken: string;
     /** Whether target was an empty paragraph before update. */
     wasEmptyParagraph: boolean;
 }
@@ -112,6 +115,8 @@ export interface ResolvedInsertOp {
     targetType: string;
     parentId: string;
     parentType: string;
+    /** Direct physical children of `parentId` before write (used to verify insert even without returned IDs). */
+    preInsertParentChildren: string[];
     data: string;
     preview: {
         locationSummary: string;

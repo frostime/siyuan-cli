@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePatchDsl } from '../src/tool/patch/parser.ts';
-import { prepareEditPlan } from '../src/tool/patch/planner.ts';
+import { prepareEditPlan, verifyPlanFreshness } from '../src/tool/patch/planner.ts';
 import { executeEditPlan } from '../src/tool/patch/executor.ts';
 import { verifyExecutedPlan } from '../src/tool/patch/verify.ts';
 import { CliError } from '../src/shared/errors.ts';
@@ -32,6 +32,7 @@ interface MockDocOptions {
 function makeDocCtx(options: MockDocOptions = {}) {
     const version = options.version ?? '3.8.10';
     const writeCalls: Array<{ endpoint: string; payload: unknown }> = [];
+    const docOrder = [P1, P2, LIST, ITEM, ITEM_P, RICH_P, TABLE, TABS, TAB_ITEM, TAB_P, AV];
     let writeIdx = 0;
 
     const treeInfos: Record<string, Record<string, unknown>> = {
@@ -84,7 +85,7 @@ function makeDocCtx(options: MockDocOptions = {}) {
                 return { rootID: DOC, rootTitle: 'Test Doc', box: 'box1', path: `/${DOC}.sy` };
             }
             if (endpoint === 'block.getDocBlocksOrders') {
-                return [P1, P2, LIST, ITEM, ITEM_P, RICH_P, TABLE, TABS, TAB_ITEM, TAB_P, AV];
+                return [...docOrder];
             }
             if (endpoint === 'block.getBlockTreeInfos') {
                 const ids = payload.ids as string[];
@@ -137,10 +138,13 @@ function makeDocCtx(options: MockDocOptions = {}) {
             if (endpoint === 'block.insertBlock' || endpoint === 'block.appendBlock' || endpoint === 'block.prependBlock') {
                 const createdId = `202601010000${String(50 + writeIdx).padStart(2, '0')}-new000${writeIdx}`;
                 treeInfos[createdId] = { id: createdId, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument' };
+                docOrder.push(createdId);
                 return [{ timestamp: 1, doOperations: [{ action: 'insert', id: createdId }] }];
             }
             if (endpoint === 'block.deleteBlock') {
                 delete treeInfos[String(payload.id)];
+                const idx = docOrder.indexOf(String(payload.id));
+                if (idx !== -1) docOrder.splice(idx, 1);
                 return null;
             }
             throw new Error(`Unexpected endpoint: ${endpoint}`);
@@ -342,5 +346,164 @@ test('executor stops on first error and distinguishes completed, failed outcome,
             assert.equal(d.completed.length, 0);
             return true;
         }
+    );
+});
+
+test('standalone @@ delete on nested list item fingerprints real parent content and passes immediate freshness check', async () => {
+    const { ctx } = makeDocCtx();
+    const prep = await prepareEditPlan(ctx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ delete ${ITEM}`).ops
+    });
+    assert.equal(prep.ok, true);
+    if (!prep.ok) return;
+
+    // Parent LIST must have a real contentHash (not empty string hash) and immediately pass verifyPlanFreshness
+    assert.ok(prep.plan.fingerprints[LIST]?.contentHash);
+    const freshness = await verifyPlanFreshness(ctx, prep.plan);
+    assert.deepEqual(freshness, { fresh: true });
+});
+
+test('planner fails closed when live content/attrs are missing or filtered (no fabricated defaults)', async () => {
+    const { ctx } = makeDocCtx();
+    const filteredCtx = {
+        ...ctx,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            const res = await ctx.callEndpoint(endpoint, payload);
+            if (endpoint === 'block.getBlockKramdowns') {
+                delete (res as Record<string, string>)[P1];
+            }
+            return res;
+        }
+    } as any;
+
+    await assert.rejects(
+        () => prepareEditPlan(filteredCtx, { docId: DOC, ops: parsePatchDsl(`@@ set ${P1}\nUpdated`).ops }),
+        (err: unknown) => err instanceof CliError && err.errorType === 'BLOCK_READ_INCOMPLETE'
+    );
+});
+
+test('planner rejects combined deletes emptying a multi-child tab and detects newly added inbound refs on confirm', async () => {
+    const TAB_P2 = '20260101000012-par0006';
+    const refs: Array<{ def_block_id: string }> = [];
+    const { ctx, treeInfos, tmData } = makeDocCtx({ refs });
+    // Add a second paragraph inside TAB_ITEM
+    treeInfos[TAB_P2] = { id: TAB_P2, type: 'NodeParagraph', parentID: TAB_ITEM, parentType: 'NodeTabItem' };
+    tmData[TAB_P2] = `Second tab para\n{: id="${TAB_P2}"}`;
+    const multiTabCtx = {
+        ...ctx,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.getDocBlocksOrders') {
+                return [P1, P2, LIST, ITEM, ITEM_P, RICH_P, TABLE, TABS, TAB_ITEM, TAB_P, TAB_P2, AV];
+            }
+            if (endpoint === 'block.getBlockKramdowns') {
+                const res = (await ctx.callEndpoint(endpoint, payload)) as Record<string, string>;
+                if ((payload.ids as string[]).includes(TAB_P2)) res[TAB_P2] = tmData[TAB_P2]!;
+                return res;
+            }
+            return await ctx.callEndpoint(endpoint, payload);
+        }
+    } as any;
+
+    // Combined delete of both TAB_P and TAB_P2 must be rejected
+    const emptyTab = await prepareEditPlan(multiTabCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ delete ${TAB_P}\n\n@@ delete ${TAB_P2}`).ops
+    });
+    assert.equal(emptyTab.ok, false);
+    if (!emptyTab.ok) assert.equal(emptyTab.issues[0]!.code, 'CANNOT_EMPTY_TAB_ITEM');
+
+    // Confirm freshness re-checks newly added inbound ref on set-container / delete
+    const delPrep = await prepareEditPlan(ctx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ delete ${P2}`).ops
+    });
+    assert.equal(delPrep.ok, true);
+    if (!delPrep.ok) return;
+    refs.push({ def_block_id: P2 });
+    const staleRes = await verifyPlanFreshness(ctx, delPrep.plan);
+    assert.equal(staleRes.fresh, false);
+    if (!staleRes.fresh) {
+        assert.match(staleRes.staleBlocks[0]!.reason, /inbound references changed/);
+    }
+});
+
+test('planner rejects mixed-anchor inserts into the same physical gap (adjacent before/after, prepend/before, append/after)', async () => {
+    const { ctx } = makeDocCtx();
+    for (const dsl of [
+        `@@ before ${P2}\nFirst\n\n@@ after ${P1}\nSecond`,
+        `@@ prepend ${DOC}\nFirst\n\n@@ before ${P1}\nSecond`,
+        `@@ append ${DOC}\nFirst\n\n@@ after ${AV}\nSecond`
+    ]) {
+        const res = await prepareEditPlan(ctx, { docId: DOC, ops: parsePatchDsl(dsl).ops });
+        assert.equal(res.ok, false, `Expected AMBIGUOUS_INSERT_SLOT for:\n${dsl}`);
+        if (!res.ok) assert.equal(res.issues[0]!.code, 'AMBIGUOUS_INSERT_SLOT');
+    }
+});
+
+test('verifyExecutedPlan catches short Chinese / head no-op updates, unobserved inserts without IDs, and read-back errors with non-zero CliError', async () => {
+    // 1. Short 2-char Chinese update that had no effect in live tree
+    const { ctx, tmData } = makeDocCtx();
+    tmData[P1] = `测试\n{: id="${P1}"}`;
+    const zhCtx = {
+        ...ctx,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.getBlockKramdowns') {
+                const ids = payload.ids as string[];
+                const out: Record<string, string> = {};
+                for (const id of ids) out[id] = id === P1 ? `测试\n{: id="${P1}"}` : '';
+                return out;
+            }
+            return await ctx.callEndpoint(endpoint, payload);
+        }
+    } as any;
+
+    const zhPrep = await prepareEditPlan(zhCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${P1}\n<<<\n测试\n===\n修改\n>>>`).ops
+    });
+    assert.equal(zhPrep.ok, true);
+    if (!zhPrep.ok) return;
+
+    // Live block still reads "测试" -> verifyExecutedPlan MUST throw PATCH_VERIFICATION_FAILED
+    await assert.rejects(
+        () => verifyExecutedPlan(zhCtx, zhPrep.plan, []),
+        (err: unknown) =>
+            err instanceof CliError &&
+            err.errorType === 'PATCH_VERIFICATION_FAILED' &&
+            (err.details as any).writesOccurred === true &&
+            /do NOT replay/i.test(err.message)
+    );
+
+    // 2. Insert with empty createdBlockIds and no new child observed under parent MUST fail
+    const insPrep = await prepareEditPlan(ctx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ after ${P1}\nInserted paragraph`).ops
+    });
+    assert.equal(insPrep.ok, true);
+    if (!insPrep.ok) return;
+
+    await assert.rejects(
+        () => verifyExecutedPlan(ctx, insPrep.plan, []),
+        (err: unknown) =>
+            err instanceof CliError &&
+            err.errorType === 'PATCH_VERIFICATION_FAILED' &&
+            (err.details as any).verification.issues.some((i: any) => i.code === 'VERIFY_INSERT_NOT_OBSERVED')
+    );
+
+    // 3. Read-back error during verify MUST throw PATCH_VERIFICATION_FAILED with writesOccurred=true
+    const brokenReadCtx = {
+        ...ctx,
+        async callEndpoint() {
+            throw new Error('kernel connection reset');
+        }
+    } as any;
+    await assert.rejects(
+        () => verifyExecutedPlan(brokenReadCtx, insPrep.plan, []),
+        (err: unknown) =>
+            err instanceof CliError &&
+            err.errorType === 'PATCH_VERIFICATION_FAILED' &&
+            (err.details as any).writesOccurred === true &&
+            /do NOT replay/i.test(err.message)
     );
 });

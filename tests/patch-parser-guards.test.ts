@@ -255,3 +255,72 @@ test('insert parent guard enforces list markers inside lists and rejects direct 
     assert.equal(validateInsertForParent({ parentType: 'tabs', content: 'para' }).ok, false);
     assert.equal(validateInsertForParent({ parentType: 'mindmap', content: '- item' }).ok, false);
 });
+
+test('text guard protects textmark block-ref anchor text, inline code, bare URLs, and blocks syntax injection', () => {
+    // Textmark block-ref inner anchor text is protected!
+    const tmRefAnchor = matchSafeTextEdit({
+        body: `See <span data-type="block-ref" data-subtype="d" data-id="${ID1}">Linked Title</span> now.`,
+        oldText: 'Linked Title',
+        newText: 'Changed Title',
+        targetType: 'p',
+        mode: 'textmark'
+    });
+    assert.equal(tmRefAnchor.ok, false);
+    if (!tmRefAnchor.ok) assert.equal(tmRefAnchor.code, 'PROTECTED_SYNTAX_MATCH');
+
+    // Textmark inline code span inner text is protected
+    const tmCode = matchSafeTextEdit({
+        body: 'Run <span data-type="code">npm test</span> today.',
+        oldText: 'npm test',
+        newText: 'pnpm test',
+        targetType: 'p',
+        mode: 'textmark'
+    });
+    assert.equal(tmCode.ok, false);
+    if (!tmCode.ok) assert.equal(tmCode.code, 'PROTECTED_SYNTAX_MATCH');
+
+    // Markdown inline code and bare URLs are protected
+    const mdCode = matchSafeTextEdit({
+        body: 'Use `foo_bar` for testing.',
+        oldText: 'foo_bar',
+        newText: 'baz_qux',
+        targetType: 'p',
+        mode: 'md'
+    });
+    assert.equal(mdCode.ok, false);
+    if (!mdCode.ok) assert.equal(mdCode.code, 'PROTECTED_SYNTAX_MATCH');
+
+    const bareUrl = matchSafeTextEdit({
+        body: 'Visit https://example.com/old-path or siyuan://blocks/20260101000001-aaaaaaa now.',
+        oldText: 'old-path',
+        newText: 'new-path',
+        targetType: 'p',
+        mode: 'md'
+    });
+    assert.equal(bareUrl.ok, false);
+    if (!bareUrl.ok) assert.equal(bareUrl.code, 'PROTECTED_SYNTAX_MATCH');
+
+    // Injecting raw IAL, HTML spans, inline code, or links via @@ text is rejected
+    for (const badNew of [
+        'plain {: style="color:red;"}',
+        'plain <span data-type="strong">b</span>',
+        'plain `code`',
+        'plain [a](https://x.com)'
+    ]) {
+        const res = matchSafeTextEdit({
+            body: 'Hello plain world',
+            oldText: 'plain',
+            newText: badNew,
+            targetType: 'p',
+            mode: 'md'
+        });
+        assert.equal(res.ok, false, `Expected injection block for: ${badNew}`);
+        if (!res.ok) assert.equal(res.code, 'TEXT_INJECTS_BLOCK_SYNTAX');
+    }
+
+    // Spaced thematic break and setext underline after single newline rejected in leaf set
+    for (const badSet of ['line 1\n- - -', 'line 1\n===', 'line 1\n* * *']) {
+        const res = validateLeafSetContent({ targetType: 'p', currentBody: 'old', newContent: badSet });
+        assert.equal(res.ok, false, `Expected rejection for: ${badSet}`);
+    }
+});

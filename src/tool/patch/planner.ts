@@ -2,17 +2,17 @@
  * Declarative snapshot planner & staleness verifier for `tool patch`.
  *
  * - Reads live structure via memory-tree APIs (`getBlockInfo`, `getDocBlocksOrders`,
- *   `getBlockTreeInfos`, `getBlockKramdowns`, `attr.batchGetBlockAttrs`) — never relies on
- *   SQL `blocks.markdown` as ground truth.
- * - Evaluates all operations against the same initial document snapshot (order-independent
- *   conflict detection; swapping op order cannot hide conflicts).
- * - Preserves declaration order for multiple inserts at the same anchor/container.
- * - Enforces kernel version gates: >= 3.8.0 for updates (`lockType`), >= 3.8.8 for
- *   structural inserts/deletes (synchronous block operation transactions).
+ *   `getBlockTreeInfos`, `getBlockKramdowns`, `attr.batchGetBlockAttrs`) — never fabricates
+ *   empty defaults when tree info, kramdown, or attrs are missing or permission-filtered.
+ * - Evaluates all operations against the same initial snapshot (order-independent conflicts).
+ * - Maps inserts to canonical physical slots to prevent mixed-anchor ambiguity (`after A` + `before B`).
+ * - Records inbound-ref hashes for delete / set-container subtrees and re-checks them on confirm.
+ * - Enforces kernel version gates: >= 3.8.0 for updates, >= 3.8.8 for structural inserts/deletes.
  */
 import { createHash } from 'node:crypto';
 import type { OperationKind, PlannedEndpointCall, ToolContext } from '@/shared/schema.js';
 import type { BlockTreeInfo } from '@/api/endpoints/block/getBlockTreeInfos.js';
+import { CliError, ExitCode } from '@/shared/errors.js';
 import { compareKernelVersions, extractKernelVersion } from '@/shared/kernel-version.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
 import {
@@ -28,7 +28,6 @@ import {
     splitTrailingBlockIal
 } from '@/shared/block-safety.js';
 import {
-    extractTailVerificationToken,
     isEmptyParagraphBody,
     matchSafeTextEdit,
     validateContainerSetContent,
@@ -59,7 +58,7 @@ export const MIN_UPDATE_KERNEL_VERSION = '3.8.0';
 export const MIN_STRUCTURAL_KERNEL_VERSION = '3.8.8';
 
 const BATCH_CHUNK_SIZE = 200;
-const REFS_QUERY_CAP = 1000;
+const SQL_CHECK_CAP = 1000;
 const INLINE_TEXTMARK_LIMIT_BYTES = 2048;
 
 function sha256(input: string): string {
@@ -107,15 +106,15 @@ export async function loadLiveDocTree(ctx: ToolContext, docId: string): Promise<
     const info = await ctx.callEndpoint<{
         rootID?: string;
         rootTitle?: string;
-        box?: string;
-        path?: string;
     }>('block.getBlockInfo', { id: docId });
 
     if (!info || !info.rootID) {
-        throw new Error(`Document not found: ${docId}`);
+        throw new CliError(ExitCode.GENERAL, 'DOCUMENT_NOT_FOUND', `Document not found: ${docId}`);
     }
     if (info.rootID !== docId) {
-        throw new Error(
+        throw new CliError(
+            ExitCode.GENERAL,
+            'TARGET_NOT_DOCUMENT',
             `Target ${docId} is a child block inside document ${info.rootID}. Pass the document ID as the primary target.`
         );
     }
@@ -130,9 +129,20 @@ export async function loadLiveDocTree(ctx: ToolContext, docId: string): Promise<
         Object.assign(treeInfos, part);
     }
 
+    // Fail closed if any block in document order was filtered or missing from getBlockTreeInfos
+    const missingTreeIds = allIds.filter((id) => !treeInfos[id] || !normalizeBlockType(treeInfos[id]?.type));
+    if (missingTreeIds.length > 0) {
+        throw new CliError(
+            ExitCode.PERMISSION,
+            'BLOCK_READ_INCOMPLETE',
+            `Live tree metadata was missing or filtered for ${missingTreeIds.length} block(s) (e.g. ${missingTreeIds.slice(0, 4).join(', ')}). Refusing to assume defaults.`,
+            'Verify read permissions and document state before retrying.'
+        );
+    }
+
     const childrenByParent = new Map<string, string[]>();
     for (const id of order) {
-        const parentId = treeInfos[id]?.parentID;
+        const parentId = treeInfos[id]!.parentID;
         if (!parentId) continue;
         const list = childrenByParent.get(parentId) ?? [];
         list.push(id);
@@ -159,9 +169,7 @@ function collectPhysicalDescendants(tree: LiveDocTree, rootId: string): string[]
         visited.add(current);
         out.push(current);
         const kids = tree.childrenByParent.get(current);
-        if (kids && kids.length > 0) {
-            stack.unshift(...kids);
-        }
+        if (kids && kids.length > 0) stack.unshift(...kids);
     }
     return out;
 }
@@ -177,8 +185,14 @@ function isPhysicalDescendantOf(tree: LiveDocTree, candidateId: string, ancestor
     return false;
 }
 
-async function fetchBlockContents(
+/**
+ * Strictly fetch live textmark, optional md, and block attrs for `ids` (excluding `docId` from
+ * kramdown reads since document-level edits track structural child order instead).
+ * Fails closed if ANY requested ID is missing/filtered — never fabricates `''` or `{}`.
+ */
+async function fetchBlockContentsStrict(
     ctx: ToolContext,
+    docId: string,
     ids: string[],
     needMd: boolean
 ): Promise<{
@@ -187,11 +201,12 @@ async function fetchBlockContents(
     attrs: Record<string, Record<string, string>>;
 }> {
     const uniqueIds = [...new Set(ids)];
+    const nonDocIds = uniqueIds.filter((id) => id !== docId);
     const textmark: Record<string, string> = {};
     const md: Record<string, string> = {};
     const attrs: Record<string, Record<string, string>> = {};
 
-    for (const chunk of chunkIds(uniqueIds)) {
+    for (const chunk of chunkIds(nonDocIds)) {
         const tm = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
             ids: chunk,
             mode: 'textmark'
@@ -204,11 +219,27 @@ async function fetchBlockContents(
             });
             Object.assign(md, m);
         }
+    }
+
+    for (const chunk of chunkIds(uniqueIds)) {
         const a = await ctx.callEndpoint<Record<string, Record<string, string>>>(
             'attr.batchGetBlockAttrs',
             { ids: chunk }
         );
         Object.assign(attrs, a);
+    }
+
+    const missingTm = nonDocIds.filter((id) => typeof textmark[id] !== 'string');
+    const missingMd = needMd ? nonDocIds.filter((id) => typeof md[id] !== 'string') : [];
+    const missingAttrs = uniqueIds.filter((id) => !attrs[id] || typeof attrs[id] !== 'object');
+    if (missingTm.length > 0 || missingMd.length > 0 || missingAttrs.length > 0) {
+        const sample = [...new Set([...missingTm, ...missingMd, ...missingAttrs])].slice(0, 5);
+        throw new CliError(
+            ExitCode.PERMISSION,
+            'BLOCK_READ_INCOMPLETE',
+            `Live content or attribute read was incomplete/filtered for block(s): ${sample.join(', ')}. Refusing to proceed with fabricated defaults.`,
+            'Check read permissions and confirm the target blocks still exist.'
+        );
     }
 
     return { textmark, md, attrs };
@@ -222,13 +253,14 @@ async function checkInboundRefs(
     if (unique.length === 0) return { refTargetIds: [], truncated: false };
     const idList = unique.map((id) => `'${escapeSqliteLiteral(id)}'`).join(',');
     const rows = await ctx.callEndpoint<Array<{ def_block_id: string }>>('query.sql', {
-        stmt: `SELECT DISTINCT def_block_id FROM refs WHERE def_block_id IN (${idList}) LIMIT ${REFS_QUERY_CAP + 1}`
+        stmt: `SELECT DISTINCT def_block_id FROM refs WHERE def_block_id IN (${idList}) LIMIT ${SQL_CHECK_CAP + 1}`
     });
-    const truncated = rows.length > REFS_QUERY_CAP;
-    return {
-        refTargetIds: rows.slice(0, REFS_QUERY_CAP).map((r) => r.def_block_id),
-        truncated
-    };
+    const truncated = rows.length > SQL_CHECK_CAP;
+    const sorted = rows
+        .slice(0, SQL_CHECK_CAP)
+        .map((r) => r.def_block_id)
+        .sort();
+    return { refTargetIds: sorted, truncated };
 }
 
 async function checkSpanIals(
@@ -239,40 +271,73 @@ async function checkSpanIals(
     if (unique.length === 0) return { blockIdsWithSpanIal: [], truncated: false };
     const idList = unique.map((id) => `'${escapeSqliteLiteral(id)}'`).join(',');
     const rows = await ctx.callEndpoint<Array<{ block_id: string; ial?: string }>>('query.sql', {
-        stmt: `SELECT block_id, ial FROM spans WHERE block_id IN (${idList}) AND ial != '' LIMIT ${REFS_QUERY_CAP + 1}`
+        stmt: `SELECT block_id, ial FROM spans WHERE block_id IN (${idList}) AND ial != '' LIMIT ${SQL_CHECK_CAP + 1}`
     });
-    const truncated = rows.length > REFS_QUERY_CAP;
+    const truncated = rows.length > SQL_CHECK_CAP;
     const hitIds = new Set<string>();
-    for (const row of rows.slice(0, REFS_QUERY_CAP)) {
+    for (const row of rows.slice(0, SQL_CHECK_CAP)) {
         if (parseIalAttrKeys(row.ial).length > 0) hitIds.add(row.block_id);
     }
-    return { blockIdsWithSpanIal: [...hitIds], truncated };
+    return { blockIdsWithSpanIal: [...hitIds].sort(), truncated };
 }
 
 function buildFingerprint(
     tree: LiveDocTree,
     id: string,
-    textmarkKramdown: string,
+    textmarkKramdown: string | undefined,
     attrs: Record<string, string>,
-    includeDescendants: boolean
+    opts: { includeDescendants: boolean; inboundRefIds?: string[] }
 ): BlockFingerprint {
-    const info = tree.treeInfos[id];
-    const type = normalizeBlockType(info?.type ?? (id === tree.docId ? 'd' : ''));
+    const info = tree.treeInfos[id]!;
+    const type = normalizeBlockType(info.type);
+    const isDoc = id === tree.docId;
+    if (!isDoc && typeof textmarkKramdown !== 'string') {
+        throw new CliError(
+            ExitCode.GENERAL,
+            'BLOCK_READ_INCOMPLETE',
+            `Cannot fingerprint block ${id} without live textmark content.`
+        );
+    }
     const fp: BlockFingerprint = {
         id,
         type,
-        parentId: info?.parentID ?? '',
-        previousId: info?.previousID ?? '',
-        nextId: typeof info?.nextID === 'string' ? info.nextID : '',
-        contentHash: sha256(textmarkKramdown),
+        parentId: info.parentID ?? '',
+        previousId: info.previousID ?? '',
+        nextId: typeof info.nextID === 'string' ? info.nextID : '',
+        ...(!isDoc ? { contentHash: sha256(textmarkKramdown!) } : {}),
         attrsHash: sha256(canonicalAttrsString(attrs))
     };
-    if (includeDescendants) {
+    if (opts.includeDescendants || isDoc) {
         const children = tree.childrenByParent.get(id) ?? [];
         const descendants = collectPhysicalDescendants(tree, id);
         fp.descendantIdsHash = sha256(JSON.stringify({ children, descendants }));
     }
+    if (opts.inboundRefIds !== undefined) {
+        fp.inboundRefHash = sha256(JSON.stringify([...opts.inboundRefIds].sort()));
+    }
     return fp;
+}
+
+/**
+ * Map an insert op to its canonical physical gap `(parentId, slotIndex)` in `tree.childrenByParent`.
+ */
+function resolveInsertSlot(
+    tree: LiveDocTree,
+    op: ParsedInsertOp
+): { parentId: string; slotIndex: number } | null {
+    if (op.verb === 'prepend') {
+        return { parentId: op.targetId, slotIndex: 0 };
+    }
+    if (op.verb === 'append') {
+        const count = (tree.childrenByParent.get(op.targetId) ?? []).length;
+        return { parentId: op.targetId, slotIndex: count };
+    }
+    const parentId = tree.treeInfos[op.targetId]?.parentID;
+    if (!parentId) return null;
+    const siblings = tree.childrenByParent.get(parentId) ?? [];
+    const idx = siblings.indexOf(op.targetId);
+    if (idx === -1) return null;
+    return { parentId, slotIndex: op.verb === 'before' ? idx : idx + 1 };
 }
 
 function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): PlannedEndpointCall[] {
@@ -281,7 +346,6 @@ function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): PlannedEndpo
     const inserts = actions.filter((a): a is ResolvedInsertOp => a.kind === 'insert');
     const deletes = actions.filter((a): a is ResolvedDeleteOp => a.kind === 'delete');
 
-    // 1. Updates: merge into one atomic synchronous batchUpdateBlock with lockType=true
     if (updates.length > 0) {
         calls.push({
             endpoint: 'block.batchUpdateBlock',
@@ -305,12 +369,7 @@ function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): PlannedEndpo
         }
     }
 
-    // 2. Inserts: group by (verb, targetId) so multiple inserts at the same anchor
-    //    produce final document order identical to DSL declaration order:
-    //    - `after A` [X, Y] => insert(prev=A, Y), then insert(prev=A, X) => A, X, Y
-    //    - `before A` [X, Y] => insert(next=A, X), then insert(next=A, Y) => X, Y, A
-    //    - `prepend C` [X, Y] => prepend(C, Y), then prepend(C, X) => [X, Y, ...]
-    //    - `append C` [X, Y] => append(C, X), then append(C, Y) => [..., X, Y]
+    // Group same-(verb, targetId) inserts (mixed anchors on same slot already rejected in planner)
     const insertGroups = new Map<string, ResolvedInsertOp[]>();
     const groupOrder: string[] = [];
     for (const ins of inserts) {
@@ -350,7 +409,6 @@ function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): PlannedEndpo
         }
     }
 
-    // 3. Deletes: last, synchronous per block
     for (const del of deletes) {
         calls.push({
             endpoint: 'block.deleteBlock',
@@ -383,7 +441,7 @@ export async function prepareEditPlan(
     const { docId, ops } = opts;
     const issues: PatchIssue[] = [];
 
-    // 1. Kernel version check before planning writes
+    // 1. Kernel version gate
     const hasStructural = ops.some(
         (o) =>
             o.verb === 'before' ||
@@ -417,43 +475,42 @@ export async function prepareEditPlan(
         };
     }
 
-    // 2. Load live physical document tree
+    // 2. Load live physical document tree (fail closed if any treeInfo is missing/filtered)
     const tree = await loadLiveDocTree(ctx, docId);
 
-    // 3. Validate existence & single-document scope for all addressed ops
-    const addressedIds = new Set<string>();
+    // 3. Validate existence & single-document scope; collect ALL IDs that will be read or fingerprinted
+    const contentIds = new Set<string>();
     const hasUnaddressedText = ops.some((o) => o.verb === 'text' && !o.targetId);
-
-    for (const op of ops) {
-        if ('targetId' in op && op.targetId) {
-            const existsInDoc = op.targetId === docId || tree.orderSet.has(op.targetId);
-            if (!existsInDoc) {
-                issues.push({
-                    opIndex: op.index,
-                    verb: op.verb,
-                    targetId: op.targetId,
-                    code: 'BLOCK_NOT_IN_DOCUMENT',
-                    message: `Target block ${op.targetId} does not exist in document ${docId}.`,
-                    hint: 'Re-read the document with `tool get-block-content <doc-id> --edit true` to get live block IDs.'
-                });
-                continue;
-            }
-            addressedIds.add(op.targetId);
-        }
-    }
-
-    // 4. Collect blocks whose content/attrs must be read from the live tree
-    const contentIds = new Set<string>(addressedIds);
     const setContainerDescendants = new Map<string, string[]>();
     const deleteDescendants = new Map<string, string[]>();
 
     for (const op of ops) {
-        if (op.verb === 'set-container' && (op.targetId === docId || tree.orderSet.has(op.targetId))) {
+        if (!('targetId' in op) || !op.targetId) continue;
+        const existsInDoc = op.targetId === docId || tree.orderSet.has(op.targetId);
+        if (!existsInDoc) {
+            issues.push({
+                opIndex: op.index,
+                verb: op.verb,
+                targetId: op.targetId,
+                code: 'BLOCK_NOT_IN_DOCUMENT',
+                message: `Target block ${op.targetId} does not exist in document ${docId}.`,
+                hint: 'Re-read the document with `tool get-block-content <doc-id> --edit true` to get live block IDs.'
+            });
+            continue;
+        }
+        contentIds.add(op.targetId);
+
+        // Always read the physical parent of delete/before/after targets so parent fingerprints have real live content!
+        const parentId = tree.treeInfos[op.targetId]?.parentID;
+        if (parentId && (op.verb === 'delete' || op.verb === 'before' || op.verb === 'after')) {
+            contentIds.add(parentId);
+        }
+
+        if (op.verb === 'set-container') {
             const desc = collectPhysicalDescendants(tree, op.targetId);
             setContainerDescendants.set(op.targetId, desc);
             for (const d of desc) contentIds.add(d);
-        }
-        if (op.verb === 'delete' && tree.orderSet.has(op.targetId)) {
+        } else if (op.verb === 'delete') {
             const desc = collectPhysicalDescendants(tree, op.targetId);
             deleteDescendants.set(op.targetId, desc);
             for (const d of desc) contentIds.add(d);
@@ -462,20 +519,19 @@ export async function prepareEditPlan(
 
     if (hasUnaddressedText) {
         for (const id of tree.order) {
-            const type = normalizeBlockType(tree.treeInfos[id]?.type);
-            if (!PHYSICAL_CONTAINER_BLOCK_TYPES.has(type)) {
-                contentIds.add(id);
-            }
+            const type = normalizeBlockType(tree.treeInfos[id]!.type);
+            if (!PHYSICAL_CONTAINER_BLOCK_TYPES.has(type)) contentIds.add(id);
         }
     }
 
-    const { textmark: tmMap, md: mdMap, attrs: attrsMap } = await fetchBlockContents(
+    const { textmark: tmMap, md: mdMap, attrs: attrsMap } = await fetchBlockContentsStrict(
         ctx,
+        docId,
         [...contentIds],
         true
     );
 
-    // 5. Resolve unaddressed `@@ text` ops uniquely across the document
+    // 4. Resolve unaddressed `@@ text` ops uniquely across the document
     const resolvedTargetByOp = new Map<number, string>();
     for (const op of ops) {
         if ('targetId' in op && op.targetId) {
@@ -486,11 +542,11 @@ export async function prepareEditPlan(
 
         const candidates: Array<{ id: string; type: string; snippet: string; supported: boolean; reason?: string }> = [];
         for (const id of tree.order) {
-            const type = normalizeBlockType(tree.treeInfos[id]?.type);
+            const type = normalizeBlockType(tree.treeInfos[id]!.type);
             if (PHYSICAL_CONTAINER_BLOCK_TYPES.has(type)) continue;
-            const tmRaw = tmMap[id] ?? '';
-            const mdRaw = mdMap[id] ?? tmRaw;
-            const attrs = attrsMap[id] ?? {};
+            const tmRaw = tmMap[id]!;
+            const mdRaw = mdMap[id]!;
+            const attrs = attrsMap[id]!;
             const cap = classifyBlockEditCapability({ type, attrs, textmarkKramdown: tmRaw });
             const searchBody =
                 op.format === 'textmark' || cap.mode === 'textmark'
@@ -529,7 +585,6 @@ export async function prepareEditPlan(
             });
             continue;
         }
-
         const only = candidates[0]!;
         if (!only.supported) {
             issues.push({
@@ -545,7 +600,7 @@ export async function prepareEditPlan(
         resolvedTargetByOp.set(op.index, only.id);
     }
 
-    // 6. Order-independent inter-operation conflict & dependency checks
+    // 5. Order-independent inter-operation conflict & physical-slot checks
     const deleteOpsByTarget = new Map<string, ParsedPatchOp[]>();
     const setOpsByTarget = new Map<string, ParsedSetOp[]>();
     const textOpsByTarget = new Map<string, ParsedTextOp[]>();
@@ -555,62 +610,48 @@ export async function prepareEditPlan(
         const targetId = resolvedTargetByOp.get(op.index);
         if (!targetId) continue;
         if (op.verb === 'delete') {
-            const list = deleteOpsByTarget.get(targetId) ?? [];
-            list.push(op);
-            deleteOpsByTarget.set(targetId, list);
+            (deleteOpsByTarget.get(targetId) ?? deleteOpsByTarget.set(targetId, []).get(targetId)!).push(op);
         } else if (op.verb === 'set' || op.verb === 'set-container') {
-            const list = setOpsByTarget.get(targetId) ?? [];
-            list.push(op);
-            setOpsByTarget.set(targetId, list);
+            (setOpsByTarget.get(targetId) ?? setOpsByTarget.set(targetId, []).get(targetId)!).push(op);
             if (op.verb === 'set-container') setContainerTargets.set(targetId, op);
         } else if (op.verb === 'text') {
-            const list = textOpsByTarget.get(targetId) ?? [];
-            list.push(op);
-            textOpsByTarget.set(targetId, list);
+            (textOpsByTarget.get(targetId) ?? textOpsByTarget.set(targetId, []).get(targetId)!).push(op);
         }
     }
 
     for (const [targetId, dels] of deleteOpsByTarget.entries()) {
-        if (dels.length > 1) {
-            for (const dup of dels.slice(1)) {
-                issues.push({
-                    opIndex: dup.index,
-                    verb: 'delete',
-                    targetId,
-                    code: 'DUPLICATE_DELETE',
-                    message: `Duplicate @@ delete on block ${targetId} (already deleted by operation #${dels[0]!.index}).`
-                });
-            }
+        for (const dup of dels.slice(1)) {
+            issues.push({
+                opIndex: dup.index,
+                verb: 'delete',
+                targetId,
+                code: 'DUPLICATE_DELETE',
+                message: `Duplicate @@ delete on block ${targetId} (already deleted by operation #${dels[0]!.index}).`
+            });
         }
     }
 
     for (const [targetId, sets] of setOpsByTarget.entries()) {
-        if (sets.length > 1) {
-            for (const dup of sets.slice(1)) {
-                issues.push({
-                    opIndex: dup.index,
-                    verb: dup.verb,
-                    targetId,
-                    code: 'CONFLICTING_OPS',
-                    message: `Multiple replacement operations on block ${targetId} (conflicts with operation #${sets[0]!.index}).`
-                });
-            }
+        for (const dup of sets.slice(1)) {
+            issues.push({
+                opIndex: dup.index,
+                verb: dup.verb,
+                targetId,
+                code: 'CONFLICTING_OPS',
+                message: `Multiple replacement operations on block ${targetId} (conflicts with operation #${sets[0]!.index}).`
+            });
         }
-        const texts = textOpsByTarget.get(targetId);
-        if (texts && texts.length > 0) {
-            for (const t of texts) {
-                issues.push({
-                    opIndex: t.index,
-                    verb: 'text',
-                    targetId,
-                    code: 'CONFLICTING_OPS',
-                    message: `@@ text on block ${targetId} conflicts with whole-block replacement in operation #${sets[0]!.index}.`
-                });
-            }
+        for (const t of textOpsByTarget.get(targetId) ?? []) {
+            issues.push({
+                opIndex: t.index,
+                verb: 'text',
+                targetId,
+                code: 'CONFLICTING_OPS',
+                message: `@@ text on block ${targetId} conflicts with whole-block replacement in operation #${sets[0]!.index}.`
+            });
         }
     }
 
-    // Check every op against deleted targets/ancestors AND set-container targets/ancestors
     for (const op of ops) {
         const targetId = resolvedTargetByOp.get(op.index);
         if (!targetId) continue;
@@ -618,17 +659,15 @@ export async function prepareEditPlan(
         for (const [delId, delOps] of deleteOpsByTarget.entries()) {
             const firstDel = delOps[0]!;
             if (op.index === firstDel.index) continue;
-            if (targetId === delId) {
-                if (op.verb !== 'delete') {
-                    issues.push({
-                        opIndex: op.index,
-                        verb: op.verb,
-                        targetId,
-                        code: 'DEPENDENCY_CONFLICT',
-                        message: `Operation #${op.index} (${op.verb}) targets block ${targetId}, which is deleted by operation #${firstDel.index}.`,
-                        hint: 'Remove the conflicting operation or choose a surviving anchor.'
-                    });
-                }
+            if (targetId === delId && op.verb !== 'delete') {
+                issues.push({
+                    opIndex: op.index,
+                    verb: op.verb,
+                    targetId,
+                    code: 'DEPENDENCY_CONFLICT',
+                    message: `Operation #${op.index} (${op.verb}) targets block ${targetId}, which is deleted by operation #${firstDel.index}.`,
+                    hint: 'Remove the conflicting operation or choose a surviving anchor.'
+                });
             } else if (isPhysicalDescendantOf(tree, targetId, delId)) {
                 issues.push({
                     opIndex: op.index,
@@ -657,38 +696,102 @@ export async function prepareEditPlan(
         }
     }
 
-    // 7. Single-operation structural, capability, and protection checks
+    // Check combined deletes emptying a tab item (e.g. deleting ALL children of a tab across multiple ops)
+    const deletedSet = new Set(deleteOpsByTarget.keys());
+    const tabParentsTouched = new Set<string>();
+    for (const delId of deletedSet) {
+        const pId = tree.treeInfos[delId]?.parentID;
+        if (pId && normalizeBlockType(tree.treeInfos[pId]?.type) === 'tab') {
+            tabParentsTouched.add(pId);
+        }
+    }
+    for (const tabId of tabParentsTouched) {
+        const tabChildren = tree.childrenByParent.get(tabId) ?? [];
+        const remaining = tabChildren.filter((cid) => !deletedSet.has(cid));
+        if (remaining.length === 0) {
+            const firstDel = deleteOpsByTarget.get(tabChildren[0]!)?.[0];
+            issues.push({
+                opIndex: firstDel?.index ?? 0,
+                verb: 'delete',
+                targetId: tabId,
+                code: 'CANNOT_EMPTY_TAB_ITEM',
+                message: `Combined @@ delete operations would remove all ${tabChildren.length} child block(s) of tab item ${tabId}.`,
+                hint: 'Keep at least one body block inside each tab item, or edit tabs in SiYuan.'
+            });
+        }
+    }
+
+    // Check mixed-anchor writes to the same physical insert slot (e.g., adjacent `after A` + `before B`,
+    // `prepend C` + `before firstChild`, or `append C` + `after lastChild`)
+    const insertOps = ops.filter(
+        (o): o is ParsedInsertOp =>
+            o.verb === 'before' || o.verb === 'after' || o.verb === 'prepend' || o.verb === 'append'
+    );
+    const opsByPhysicalSlot = new Map<string, ParsedInsertOp[]>();
+    for (const op of insertOps) {
+        if (op.targetId !== docId && !tree.orderSet.has(op.targetId)) continue;
+        const slot = resolveInsertSlot(tree, op);
+        if (!slot) continue;
+        const slotKey = `${slot.parentId}#${slot.slotIndex}`;
+        (opsByPhysicalSlot.get(slotKey) ?? opsByPhysicalSlot.set(slotKey, []).get(slotKey)!).push(op);
+    }
+    for (const slotOps of opsByPhysicalSlot.values()) {
+        if (slotOps.length < 2) continue;
+        const firstAnchor = `${slotOps[0]!.verb}:${slotOps[0]!.targetId}`;
+        const mixed = slotOps.filter((o) => `${o.verb}:${o.targetId}` !== firstAnchor);
+        if (mixed.length > 0) {
+            for (const m of mixed) {
+                issues.push({
+                    opIndex: m.index,
+                    verb: m.verb,
+                    targetId: m.targetId,
+                    code: 'AMBIGUOUS_INSERT_SLOT',
+                    message: `Operation #${m.index} (${m.verb} ${m.targetId}) targets the same physical insertion slot as operation #${slotOps[0]!.index} (${slotOps[0]!.verb} ${slotOps[0]!.targetId}).`,
+                    hint: `Use the same anchor (${slotOps[0]!.verb} ${slotOps[0]!.targetId}) for all inserts into this gap so their order is unambiguous.`
+                });
+            }
+        }
+    }
+
+    // 6. Single-operation structural, capability, and protection checks
     const actions: ResolvedPatchAction[] = [];
     const riskFlags = new Set<PlanRiskFlag>();
     const planWarnings: string[] = [];
     const fingerprints: Record<string, BlockFingerprint> = {};
 
-    const recordFingerprint = (id: string, includeDescendants = false) => {
+    const recordFingerprint = (
+        id: string,
+        opts: { includeDescendants?: boolean; inboundRefIds?: string[] } = {}
+    ) => {
         const prev = fingerprints[id];
-        if (prev && (!includeDescendants || prev.descendantIdsHash !== undefined)) return;
-        fingerprints[id] = buildFingerprint(
-            tree,
-            id,
-            tmMap[id] ?? '',
-            attrsMap[id] ?? {},
-            includeDescendants
-        );
+        const includeDescendants = Boolean(opts.includeDescendants || prev?.descendantIdsHash !== undefined);
+        const inboundRefIds = opts.inboundRefIds;
+        if (prev && (!opts.includeDescendants || prev.descendantIdsHash !== undefined) && inboundRefIds === undefined) {
+            return;
+        }
+        fingerprints[id] = buildFingerprint(tree, id, tmMap[id], attrsMap[id]!, {
+            includeDescendants,
+            inboundRefIds: inboundRefIds !== undefined ? inboundRefIds : undefined
+        });
+        if (prev?.inboundRefHash && inboundRefIds === undefined) {
+            fingerprints[id]!.inboundRefHash = prev.inboundRefHash;
+        }
     };
 
-    // 7a. Process grouped `@@ text` ops per target block (supports multiple non-overlapping edits on same block!)
+    // 6a. Grouped `@@ text` per target block
     for (const [targetId, textOps] of textOpsByTarget.entries()) {
         if (!tree.orderSet.has(targetId)) continue;
         if (setOpsByTarget.has(targetId) || deleteOpsByTarget.has(targetId)) continue;
 
-        const type = normalizeBlockType(tree.treeInfos[targetId]?.type);
-        const attrs = attrsMap[targetId] ?? {};
-        const tmRaw = tmMap[targetId] ?? '';
-        const mdRaw = mdMap[targetId] ?? tmRaw;
+        const type = normalizeBlockType(tree.treeInfos[targetId]!.type);
+        const attrs = attrsMap[targetId]!;
+        const tmRaw = tmMap[targetId]!;
+        const mdRaw = mdMap[targetId]!;
         const cap = classifyBlockEditCapability({ type, attrs, textmarkKramdown: tmRaw });
 
         if (!PATCH_EDITABLE_LEAF_TYPES.has(type) || cap.mode === 'unsupported') {
+            const directKids = tree.childrenByParent.get(targetId) ?? [];
             for (const op of textOps) {
-                const directKids = tree.childrenByParent.get(targetId) ?? [];
                 issues.push({
                     opIndex: op.index,
                     verb: 'text',
@@ -707,8 +810,7 @@ export async function prepareEditPlan(
         const anyExplicitTextmark = textOps.some((o) => o.format === 'textmark');
         const writeMode: 'md' | 'textmark' =
             cap.mode === 'textmark' || anyExplicitTextmark ? 'textmark' : 'md';
-        const sourceRaw = writeMode === 'textmark' ? tmRaw : mdRaw;
-        const { body } = splitTrailingBlockIal(sourceRaw);
+        const { body } = splitTrailingBlockIal(writeMode === 'textmark' ? tmRaw : mdRaw);
 
         const spans: Array<{ op: ParsedTextOp; start: number; end: number }> = [];
         let blockFailed = false;
@@ -749,7 +851,6 @@ export async function prepareEditPlan(
 
         if (blockFailed || spans.length === 0) continue;
 
-        // Check overlapping spans on the same block
         const sortedAsc = [...spans].sort((a, b) => a.start - b.start);
         let hasOverlap = false;
         for (let i = 1; i < sortedAsc.length; i++) {
@@ -769,14 +870,11 @@ export async function prepareEditPlan(
         }
         if (hasOverlap) continue;
 
-        // Apply non-overlapping replacements end-to-start on original body
         let updatedBody = body;
         for (const s of [...spans].sort((a, b) => b.start - a.start)) {
-            updatedBody =
-                updatedBody.slice(0, s.start) + s.op.newText + updatedBody.slice(s.end);
+            updatedBody = updatedBody.slice(0, s.start) + s.op.newText + updatedBody.slice(s.end);
         }
 
-        // Re-verify resulting leaf body won't silently truncate/convert block type
         const postCheck = validateLeafSetContent({
             targetType: type,
             currentBody: body,
@@ -794,7 +892,7 @@ export async function prepareEditPlan(
             continue;
         }
 
-        recordFingerprint(targetId, false);
+        recordFingerprint(targetId);
         actions.push({
             kind: 'update',
             opIndices: textOps.map((o) => o.index),
@@ -802,6 +900,7 @@ export async function prepareEditPlan(
             targetType: type,
             isContainer: false,
             writeMode,
+            oldBody: body,
             newData: updatedBody,
             preservedAttrs: extractPreservedAttrs(attrs),
             preview: {
@@ -809,20 +908,19 @@ export async function prepareEditPlan(
                 newSnippet: makeSnippet(updatedBody),
                 replacements: textOps.map((o) => ({ oldText: o.oldText, newText: o.newText }))
             },
-            expectedTailToken: extractTailVerificationToken(updatedBody),
             wasEmptyParagraph: type === 'p' && isEmptyParagraphBody(body)
         });
     }
 
-    // 7b. Process `set` and `set-container`
+    // 6b. `set` and `set-container`
     for (const [targetId, sets] of setOpsByTarget.entries()) {
         if (sets.length !== 1) continue;
         const op = sets[0]!;
         if (textOpsByTarget.has(targetId) || deleteOpsByTarget.has(targetId)) continue;
         if (targetId !== docId && !tree.orderSet.has(targetId)) continue;
 
-        const type = normalizeBlockType(tree.treeInfos[targetId]?.type ?? (targetId === docId ? 'd' : ''));
-        const attrs = attrsMap[targetId] ?? {};
+        const type = normalizeBlockType(tree.treeInfos[targetId]!.type);
+        const attrs = attrsMap[targetId]!;
         const tmRaw = tmMap[targetId] ?? '';
         const mdRaw = mdMap[targetId] ?? tmRaw;
         const cap = classifyBlockEditCapability({ type, attrs, textmarkKramdown: tmRaw });
@@ -879,7 +977,8 @@ export async function prepareEditPlan(
                 continue;
             }
 
-            const currentBody = splitTrailingBlockIal(op.format === 'textmark' ? tmRaw : mdRaw).body;
+            const writeMode: 'md' | 'textmark' = op.format === 'textmark' ? 'textmark' : 'md';
+            const currentBody = splitTrailingBlockIal(writeMode === 'textmark' ? tmRaw : mdRaw).body;
             const singleCheck = validateLeafSetContent({
                 targetType: type,
                 currentBody,
@@ -897,21 +996,21 @@ export async function prepareEditPlan(
                 continue;
             }
 
-            recordFingerprint(targetId, false);
+            recordFingerprint(targetId);
             actions.push({
                 kind: 'update',
                 opIndices: [op.index],
                 targetId,
                 targetType: type,
                 isContainer: false,
-                writeMode: op.format === 'textmark' ? 'textmark' : 'md',
+                writeMode,
+                oldBody: currentBody,
                 newData: op.content,
                 preservedAttrs: extractPreservedAttrs(attrs),
                 preview: {
                     oldSnippet: makeSnippet(currentBody),
                     newSnippet: makeSnippet(op.content)
                 },
-                expectedTailToken: extractTailVerificationToken(op.content),
                 wasEmptyParagraph: type === 'p' && isEmptyParagraphBody(currentBody)
             });
             continue;
@@ -956,10 +1055,7 @@ export async function prepareEditPlan(
             continue;
         }
 
-        const closureCheck = validateContainerSetContent({
-            targetType: type,
-            newContent: op.content
-        });
+        const closureCheck = validateContainerSetContent({ targetType: type, newContent: op.content });
         if (!closureCheck.ok) {
             issues.push({
                 opIndex: op.index,
@@ -972,14 +1068,13 @@ export async function prepareEditPlan(
             continue;
         }
 
-        // Protect descendants against positional ID re-pinning (`pinDescendantBlockIDs`)
         const descendants = setContainerDescendants.get(targetId) ?? [];
         const protectedReasons: string[] = [];
 
         for (const descId of descendants) {
-            const descType = normalizeBlockType(tree.treeInfos[descId]?.type);
-            const descAttrs = attrsMap[descId] ?? {};
-            const descTm = tmMap[descId] ?? '';
+            const descType = normalizeBlockType(tree.treeInfos[descId]!.type);
+            const descAttrs = attrsMap[descId]!;
+            const descTm = tmMap[descId]!;
             const descCap = classifyBlockEditCapability({
                 type: descType,
                 attrs: descAttrs,
@@ -988,32 +1083,27 @@ export async function prepareEditPlan(
             if (descCap.mode === 'unsupported' && descType !== 'tb') {
                 protectedReasons.push(`unsupported descendant ${descId} (type="${descType}")`);
             }
-            const descNonSysAttrs = Object.keys(descAttrs).filter(
-                (k) => k !== 'id' && k !== 'updated'
-            );
-            const { ialLine } = splitTrailingBlockIal(descTm);
-            const descIalKeys = getNonSystemIalKeys(ialLine);
+            const descNonSysAttrs = Object.keys(descAttrs).filter((k) => k !== 'id' && k !== 'updated');
+            const descIalKeys = getNonSystemIalKeys(splitTrailingBlockIal(descTm).ialLine);
             if (descNonSysAttrs.length > 0 || descIalKeys.length > 0) {
                 protectedReasons.push(
-                    `descendant ${descId} has preserved/custom attrs (${[...new Set([...descNonSysAttrs, ...descIalKeys])].join(', ')})`
+                    `descendant ${descId} has protected attrs (${[...new Set([...descNonSysAttrs, ...descIalKeys])].join(', ')})`
                 );
             }
         }
 
-        if (descendants.length > 0) {
-            const { refTargetIds, truncated: refsTruncated } = await checkInboundRefs(ctx, descendants);
-            if (refsTruncated) {
-                protectedReasons.push('inbound refs query hit truncation cap (failing closed)');
-            } else if (refTargetIds.length > 0) {
-                protectedReasons.push(`descendants have inbound refs (${refTargetIds.slice(0, 5).join(', ')})`);
-            }
+        const { refTargetIds, truncated: refsTruncated } = await checkInboundRefs(ctx, descendants);
+        if (refsTruncated) {
+            protectedReasons.push('inbound refs query hit truncation cap (failing closed)');
+        } else if (refTargetIds.length > 0) {
+            protectedReasons.push(`descendants have inbound refs (${refTargetIds.slice(0, 5).join(', ')})`);
+        }
 
-            const { blockIdsWithSpanIal, truncated: spansTruncated } = await checkSpanIals(ctx, descendants);
-            if (spansTruncated) {
-                protectedReasons.push('span IAL query hit truncation cap (failing closed)');
-            } else if (blockIdsWithSpanIal.length > 0) {
-                protectedReasons.push(`descendants have inline span IALs (${blockIdsWithSpanIal.slice(0, 5).join(', ')})`);
-            }
+        const { blockIdsWithSpanIal, truncated: spansTruncated } = await checkSpanIals(ctx, descendants);
+        if (spansTruncated) {
+            protectedReasons.push('span IAL query hit truncation cap (failing closed)');
+        } else if (blockIdsWithSpanIal.length > 0) {
+            protectedReasons.push(`descendants have inline span IALs (${blockIdsWithSpanIal.slice(0, 5).join(', ')})`);
         }
 
         if (protectedReasons.length > 0) {
@@ -1028,11 +1118,14 @@ export async function prepareEditPlan(
             continue;
         }
 
+        const writeMode: 'md' | 'textmark' = op.format === 'textmark' ? 'textmark' : 'md';
+        const oldContainerBody = splitTrailingBlockIal(writeMode === 'textmark' ? tmRaw : mdRaw).body;
+
         riskFlags.add('has-set-container');
         const rebindWarning = `set-container on ${targetId} (${descendants.length} descendant(s)): SiYuan re-pins child block IDs by position; reordering or prepending changes child identities.`;
         planWarnings.push(rebindWarning);
-        recordFingerprint(targetId, true);
-        for (const d of descendants) recordFingerprint(d, false);
+        recordFingerprint(targetId, { includeDescendants: true, inboundRefIds: refTargetIds });
+        for (const d of descendants) recordFingerprint(d);
 
         actions.push({
             kind: 'update',
@@ -1040,30 +1133,24 @@ export async function prepareEditPlan(
             targetId,
             targetType: type,
             isContainer: true,
-            writeMode: op.format === 'textmark' ? 'textmark' : 'md',
+            writeMode,
+            oldBody: oldContainerBody,
             newData: op.content,
             preservedAttrs: extractPreservedAttrs(attrs),
             preview: {
-                oldSnippet: makeSnippet(splitTrailingBlockIal(mdRaw).body),
+                oldSnippet: makeSnippet(oldContainerBody),
                 newSnippet: makeSnippet(op.content),
                 warning: rebindWarning
             },
-            expectedTailToken: extractTailVerificationToken(op.content),
             wasEmptyParagraph: false
         });
     }
 
-    // 7c. Process `before`, `after`, `prepend`, `append`
-    const insertOps = ops.filter(
-        (o): o is ParsedInsertOp =>
-            o.verb === 'before' || o.verb === 'after' || o.verb === 'prepend' || o.verb === 'append'
-    );
+    // 6c. `before`, `after`, `prepend`, `append`
     for (const op of insertOps) {
         const targetId = op.targetId;
         if (targetId !== docId && !tree.orderSet.has(targetId)) continue;
-        const targetType = normalizeBlockType(
-            tree.treeInfos[targetId]?.type ?? (targetId === docId ? 'd' : '')
-        );
+        const targetType = normalizeBlockType(tree.treeInfos[targetId]!.type);
 
         if (op.verb === 'before' || op.verb === 'after') {
             if (targetId === docId || targetType === 'd') {
@@ -1077,9 +1164,9 @@ export async function prepareEditPlan(
                 });
                 continue;
             }
-            const info = tree.treeInfos[targetId];
-            const parentId = info?.parentID ?? '';
-            const parentType = normalizeBlockType(info?.parentType);
+            const info = tree.treeInfos[targetId]!;
+            const parentId = info.parentID ?? '';
+            const parentType = normalizeBlockType(info.parentType);
             if (!parentId) {
                 issues.push({
                     opIndex: op.index,
@@ -1104,7 +1191,8 @@ export async function prepareEditPlan(
             }
 
             riskFlags.add('has-structural-writes');
-            recordFingerprint(targetId, false);
+            recordFingerprint(targetId);
+            recordFingerprint(parentId, { includeDescendants: true });
             actions.push({
                 kind: 'insert',
                 opIndex: op.index,
@@ -1113,6 +1201,7 @@ export async function prepareEditPlan(
                 targetType,
                 parentId,
                 parentType,
+                preInsertParentChildren: [...(tree.childrenByParent.get(parentId) ?? [])],
                 data: op.content,
                 preview: {
                     locationSummary:
@@ -1156,7 +1245,7 @@ export async function prepareEditPlan(
         }
 
         riskFlags.add('has-structural-writes');
-        recordFingerprint(targetId, true);
+        recordFingerprint(targetId, { includeDescendants: true });
         actions.push({
             kind: 'insert',
             opIndex: op.index,
@@ -1165,6 +1254,7 @@ export async function prepareEditPlan(
             targetType,
             parentId: targetId,
             parentType: targetType,
+            preInsertParentChildren: [...(tree.childrenByParent.get(targetId) ?? [])],
             data: op.content,
             preview: {
                 locationSummary: `${op.verb === 'prepend' ? 'Prepend at start of' : 'Append at end of'} ${targetType} ${targetId}`,
@@ -1173,7 +1263,7 @@ export async function prepareEditPlan(
         });
     }
 
-    // 7d. Process `delete`
+    // 6d. `delete`
     for (const [targetId, dels] of deleteOpsByTarget.entries()) {
         if (dels.length !== 1) continue;
         const op = dels[0]!;
@@ -1190,26 +1280,11 @@ export async function prepareEditPlan(
         }
         if (!tree.orderSet.has(targetId)) continue;
 
-        const targetType = normalizeBlockType(tree.treeInfos[targetId]?.type);
-        const parentId = tree.treeInfos[targetId]?.parentID ?? '';
-        const parentType = normalizeBlockType(tree.treeInfos[targetId]?.parentType);
-        const siblings = parentId ? tree.childrenByParent.get(parentId) ?? [] : [];
-
-        // Reject deleting the sole body block of a tab item (NodeTabItem requires >=1 body block)
-        if (parentType === 'tab' && siblings.length <= 1) {
-            issues.push({
-                opIndex: op.index,
-                verb: 'delete',
-                targetId,
-                code: 'CANNOT_EMPTY_TAB_ITEM',
-                message: `Refusing @@ delete on ${targetId}: it is the only child block of tab item ${parentId}.`,
-                hint: 'Insert replacement content inside the tab first, or edit the tabs block in SiYuan.'
-            });
-            continue;
-        }
-
+        const targetType = normalizeBlockType(tree.treeInfos[targetId]!.type);
+        const parentId = tree.treeInfos[targetId]!.parentID ?? '';
         const descendants = deleteDescendants.get(targetId) ?? [];
         const subtreeIds = [targetId, ...descendants];
+
         const { refTargetIds, truncated: refsTruncated } = await checkInboundRefs(ctx, subtreeIds);
         if (refsTruncated) {
             issues.push({
@@ -1241,9 +1316,9 @@ export async function prepareEditPlan(
 
         riskFlags.add('has-delete');
         riskFlags.add('has-structural-writes');
-        recordFingerprint(targetId, true);
-        if (parentId && parentId !== docId) {
-            recordFingerprint(parentId, false);
+        recordFingerprint(targetId, { includeDescendants: true, inboundRefIds: refTargetIds });
+        if (parentId) {
+            recordFingerprint(parentId, { includeDescendants: true });
         }
 
         actions.push({
@@ -1306,8 +1381,8 @@ export async function prepareEditPlan(
 }
 
 /**
- * Re-verify live tree fingerprints immediately before execution (and AFTER approval completes)
- * so concurrent edits during plan review or human approval are never silently overwritten.
+ * Re-verify live tree fingerprints AND inbound-ref/dependency invariants immediately before execution
+ * (and AFTER approval completes) so concurrent edits or newly added inbound refs are never overwritten.
  */
 export async function verifyPlanFreshness(
     ctx: ToolContext,
@@ -1327,29 +1402,71 @@ export async function verifyPlanFreshness(
     }
 
     if (existingIds.length > 0) {
-        const { textmark: tmMap, attrs: attrsMap } = await fetchBlockContents(ctx, existingIds, false);
+        const { textmark: tmMap, attrs: attrsMap } = await fetchBlockContentsStrict(
+            ctx,
+            plan.docId,
+            existingIds,
+            false
+        );
+
         for (const id of existingIds) {
             const expected = plan.fingerprints[id]!;
-            const current = buildFingerprint(
-                tree,
-                id,
-                tmMap[id] ?? '',
-                attrsMap[id] ?? {},
-                expected.descendantIdsHash !== undefined
-            );
+            let inboundRefIds: string[] | undefined;
+
+            if (expected.inboundRefHash !== undefined) {
+                const isSetContainer = plan.actions.some(
+                    (a) => a.kind === 'update' && a.isContainer && a.targetId === id
+                );
+                const descendants = collectPhysicalDescendants(tree, id);
+                const refScope = isSetContainer ? descendants : [id, ...descendants];
+                const { refTargetIds, truncated } = await checkInboundRefs(ctx, refScope);
+                if (truncated) {
+                    staleBlocks.push({ id, reason: 'inbound refs re-check hit SQL truncation cap' });
+                    continue;
+                }
+                inboundRefIds = refTargetIds;
+
+                // For set-container, also re-check newly added span IALs on descendants
+                if (isSetContainer && descendants.length > 0) {
+                    const { blockIdsWithSpanIal, truncated: spanTrunc } = await checkSpanIals(ctx, descendants);
+                    if (spanTrunc || blockIdsWithSpanIal.length > 0) {
+                        staleBlocks.push({
+                            id,
+                            reason: spanTrunc
+                                ? 'descendant span IAL re-check hit SQL truncation cap'
+                                : `descendant span IAL added (${blockIdsWithSpanIal.slice(0, 4).join(', ')})`
+                        });
+                        continue;
+                    }
+                }
+            }
+
+            const current = buildFingerprint(tree, id, tmMap[id], attrsMap[id]!, {
+                includeDescendants: expected.descendantIdsHash !== undefined,
+                inboundRefIds
+            });
+
             const diffs: string[] = [];
             if (current.type !== expected.type) diffs.push(`type changed (${expected.type} -> ${current.type})`);
             if (current.parentId !== expected.parentId) diffs.push('parent changed');
             if (current.previousId !== expected.previousId || current.nextId !== expected.nextId) {
                 diffs.push('neighbor position changed');
             }
-            if (current.contentHash !== expected.contentHash) diffs.push('content modified');
+            if (expected.contentHash !== undefined && current.contentHash !== expected.contentHash) {
+                diffs.push('content modified');
+            }
             if (current.attrsHash !== expected.attrsHash) diffs.push('attributes modified');
             if (
                 expected.descendantIdsHash !== undefined &&
                 current.descendantIdsHash !== expected.descendantIdsHash
             ) {
                 diffs.push('descendant structure changed');
+            }
+            if (
+                expected.inboundRefHash !== undefined &&
+                current.inboundRefHash !== expected.inboundRefHash
+            ) {
+                diffs.push('inbound references changed');
             }
             if (diffs.length > 0) {
                 staleBlocks.push({ id, reason: diffs.join(', ') });
