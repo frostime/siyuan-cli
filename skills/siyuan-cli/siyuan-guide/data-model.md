@@ -31,9 +31,9 @@ Resolve with `filetree.getIDsByHPath` (notebook + human path), `filetree.getHPat
 
 ### Common type codes
 
-- Containers: `d` document, `l` list (subtype `o` ordered, `u` unordered, `t` task), `i` list item, `b` blockquote, `s` super block.
+- Containers: `d` document, `l` list (subtype `o` ordered, `u` unordered, `t` task), `i` list item, `b` blockquote, `s` super block, `callout`, `tabs`, `tab`, `mindmap`, `mindmap_item`.
 - `h` heading (`h1`–`h6`), `p` paragraph, `c` code, `m` math, `t` table, `tb` thematic break.
-- `query_embed` embedded query, `av` attribute view, `html`, `iframe`, `widget`, `audio`, `video`. For embed encoding see `siyuan-guide/markdown.md`.
+- `query_embed` embedded query, `av` attribute view, `custom` custom block, `html`, `iframe`, `widget`, `audio`, `video`. For block and embed syntax see `siyuan-guide/markdown.md`.
 
 ## References
 
@@ -53,7 +53,7 @@ LIMIT 64
 
 Join `block_id` to `blocks.id`; `root_id` scopes each table to a document.
 
-- `attributes`: `box`, `name`, `value`. Custom names require `custom-`. Markers include `custom-hidden` (doc tree), `custom-sy-readonly`, `custom-sy-fullwidth` and `custom-avs` (linked attribute views). For `custom-dailynote-YYYYMMDD` see `siyuan-guide/dailynote-model.md`. Read or write via `attr.getBlockAttrs` / `attr.setBlockAttrs` or their batch variants.
+- `attributes`: `box`, `name`, `value`, `type` (`'b'` for block-level attributes, `'s'` for inline span attributes—filter `type = 'b'` when querying block attributes only). Custom names require `custom-`. Markers include `custom-hidden` (doc tree), `custom-sy-readonly`, `custom-sy-fullwidth` and `custom-avs` (linked attribute views). For `custom-dailynote-YYYYMMDD` see `siyuan-guide/dailynote-model.md`. Read or write block attributes via `attr.getBlockAttrs` / `attr.setBlockAttrs` or their batch variants.
 - `assets`: `box`, `docpath` (document), `path` (asset), `name`, `title`. The owning block references the file.
 - `spans`: `content`, `markdown`, `type`, `ial` describe inline elements. Match whole tokens: `textmark a code` is a link too. For tags use `'% tag %'` in place of `'% a %'`.
 
