@@ -29,7 +29,7 @@ import {
     splitTrailingBlockIal
 } from '@/shared/block-safety.js';
 import {
-    hasSafeTextMatch,
+    containsStandaloneBlockIalLine,
     isEmptyParagraphBody,
     matchSafeTextEdit,
     validateContainerSetContent,
@@ -86,6 +86,17 @@ function extractPreservedAttrs(attrs: Record<string, string>): Record<string, st
 function makeSnippet(text: string, max = 100): string {
     const flat = text.replace(/\s+/g, ' ').trim();
     return flat.length <= max ? flat : `${flat.slice(0, max)}…`;
+}
+
+/**
+ * Single source-of-truth writeMode selector shared by unaddressed @@ text discovery
+ * and addressed @@ text replacement so search and write always inspect the exact same source.
+ */
+function resolveTextWriteMode(
+    capMode: 'md' | 'textmark' | 'unsupported',
+    opFormat?: 'md' | 'textmark'
+): 'md' | 'textmark' {
+    return capMode === 'textmark' || opFormat === 'textmark' ? 'textmark' : 'md';
 }
 
 async function loadLiveDocTree(ctx: ToolContext, docId: string) {
@@ -455,8 +466,7 @@ export async function prepareEditPlan(
         }
         if (op.verb !== 'text') continue;
 
-        const safeCandidates: Array<{ id: string; type: string; snippet: string; supported: boolean; reason?: string }> = [];
-        const protectedOnlyCandidates: Array<{ id: string; type: string; snippet: string; supported: boolean; reason?: string }> = [];
+        const candidates: Array<{ id: string; type: string; snippet: string; supported: boolean; reason?: string }> = [];
         for (const id of tree.order) {
             const type = normalizeBlockType(tree.treeInfos[id]!.type);
             if (PHYSICAL_CONTAINER_BLOCK_TYPES.has(type)) continue;
@@ -469,7 +479,7 @@ export async function prepareEditPlan(
 
             if (!supported) {
                 if (mdBody.includes(op.oldText)) {
-                    safeCandidates.push({
+                    candidates.push({
                         id,
                         type,
                         snippet: makeSnippet(mdBody, 90),
@@ -480,31 +490,20 @@ export async function prepareEditPlan(
                 continue;
             }
 
-            const writeMode: 'md' | 'textmark' =
-                op.format === 'textmark' || cap.mode === 'textmark' ? 'textmark' : 'md';
+            // Use the exact same source representation that addressed @@ text will edit (no cross-mode fallback).
+            const writeMode = resolveTextWriteMode(cap.mode, op.format);
             const searchBody = writeMode === 'textmark' ? splitTrailingBlockIal(tmRaw).body : mdBody;
 
-            if (hasSafeTextMatch({ body: searchBody, oldText: op.oldText, targetType: type, mode: writeMode })) {
-                safeCandidates.push({
+            if (searchBody.includes(op.oldText)) {
+                candidates.push({
                     id,
                     type,
-                    snippet: makeSnippet(mdBody, 90),
-                    supported: true,
-                    reason: cap.reason
-                });
-            } else if (mdBody.includes(op.oldText)) {
-                // Only inspect Markdown body for fallback so HTML span tag attributes never masquerade as text
-                protectedOnlyCandidates.push({
-                    id,
-                    type,
-                    snippet: makeSnippet(mdBody, 90),
+                    snippet: makeSnippet(searchBody, 90),
                     supported: true,
                     reason: cap.reason
                 });
             }
         }
-
-        const candidates = safeCandidates.length > 0 ? safeCandidates : protectedOnlyCandidates;
 
         if (candidates.length === 0) {
             issues.push({
@@ -777,9 +776,22 @@ export async function prepareEditPlan(
             continue;
         }
 
-        const anyExplicitTextmark = textOps.some((o) => o.format === 'textmark');
-        const writeMode: 'md' | 'textmark' =
-            cap.mode === 'textmark' || anyExplicitTextmark ? 'textmark' : 'md';
+        // Reject mixed md/textmark @@ text modes on the same block so search and write never drift across sources.
+        const resolvedModes = new Set(textOps.map((o) => resolveTextWriteMode(cap.mode, o.format)));
+        if (resolvedModes.size > 1) {
+            for (const op of textOps.slice(1)) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: 'text',
+                    targetId,
+                    code: 'CONFLICTING_OPS',
+                    message: `Mixed md and textmark @@ text operations target block ${targetId}.`,
+                    hint: 'Use one consistent source format (either md or textmark) for all @@ text edits on the same block.'
+                });
+            }
+            continue;
+        }
+        const writeMode: 'md' | 'textmark' = resolveTextWriteMode(cap.mode, textOps[0]!.format);
         const { body } = splitTrailingBlockIal(writeMode === 'textmark' ? tmRaw : mdRaw);
 
         const spans: Array<{ op: ParsedTextOp; start: number; end: number }> = [];
@@ -798,7 +810,7 @@ export async function prepareEditPlan(
                 const needsTmHint =
                     cap.mode === 'textmark' &&
                     op.format !== 'textmark' &&
-                    (match.code === 'TEXT_NOT_FOUND' || match.code === 'PROTECTED_SYNTAX_MATCH');
+                    match.code === 'TEXT_NOT_FOUND';
                 const includeTm =
                     needsTmHint && Buffer.byteLength(tmRaw, 'utf8') <= INLINE_TEXTMARK_LIMIT_BYTES;
                 issues.push({
@@ -807,10 +819,10 @@ export async function prepareEditPlan(
                     targetId,
                     code: needsTmHint ? 'REQUIRES_TEXTMARK' : match.code,
                     message: needsTmHint
-                        ? `Block ${targetId} contains rich inline markup; plain text match failed or crossed markup boundaries.`
+                        ? `Search text not found in textmark source of block ${targetId} (this block uses textmark mode).`
                         : match.message,
                     hint: needsTmHint
-                        ? 'Re-submit using `@@ text <id> textmark` or `@@ set <id> textmark` against the textmark source.'
+                        ? 'Inspect the exact textmark source (`tool get-block-content <id> --edit true --format textmark`) and re-submit using `@@ text <id> textmark` or `@@ set <id> textmark`.'
                         : match.hint,
                     ...(includeTm ? { textmarkSource: splitTrailingBlockIal(tmRaw).body } : {})
                 });
@@ -843,6 +855,18 @@ export async function prepareEditPlan(
         let updatedBody = body;
         for (const s of [...spans].sort((a, b) => b.start - a.start)) {
             updatedBody = updatedBody.slice(0, s.start) + s.op.newText + updatedBody.slice(s.end);
+        }
+
+        if (type !== 'c' && type !== 'm' && containsStandaloneBlockIalLine(updatedBody)) {
+            issues.push({
+                opIndex: textOps[0]!.index,
+                verb: 'text',
+                targetId,
+                code: 'TEXT_INJECTS_BLOCK_SYNTAX',
+                message: '@@ text cannot introduce a standalone block-level Kramdown IAL line (`{: ...}`).',
+                hint: 'Use `api attr.setBlockAttrs` for block-level attributes. Inline span IALs on the same line as an inline element remain allowed.'
+            });
+            continue;
         }
 
         const postCheck = validateLeafSetContent({
@@ -962,6 +986,17 @@ export async function prepareEditPlan(
 
             const writeMode: 'md' | 'textmark' = op.format === 'textmark' ? 'textmark' : 'md';
             const currentBody = splitTrailingBlockIal(writeMode === 'textmark' ? tmRaw : mdRaw).body;
+            if (type !== 'c' && type !== 'm' && containsStandaloneBlockIalLine(op.content)) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: 'set',
+                    targetId,
+                    code: 'TEXT_INJECTS_BLOCK_SYNTAX',
+                    message: '@@ set cannot include a standalone block-level Kramdown IAL line (`{: ...}`).',
+                    hint: 'Use `api attr.setBlockAttrs` for block-level attributes. Inline span IALs on the same line as an inline element remain allowed.'
+                });
+                continue;
+            }
             const singleCheck = validateLeafSetContent({
                 targetType: type,
                 currentBody,

@@ -50,11 +50,22 @@ function nonFenceLines(body: string): string[] {
         .filter((l) => l.length > 0 && !/^(?:`{3,}|~{3,}|\$\$|:{3,}|\}\}\}|;;;)$/.test(l));
 }
 
-function bodyContainsToken(liveBody: string, livePlain: string, token: string): boolean {
+function tokenObservedInLive(opts: {
+    liveNorm: string;
+    livePlain: string;
+    altLiveNorm?: string;
+    token: string;
+    allowMarkupStrip: boolean;
+}): boolean {
+    const { liveNorm, livePlain, altLiveNorm, token, allowMarkupStrip } = opts;
     if (!token) return true;
-    if (liveBody.includes(token)) return true;
-    const plainToken = stripInlineMarkup(token);
-    return plainToken.length > 0 && livePlain.includes(plainToken);
+    if (liveNorm.includes(token)) return true;
+    if (altLiveNorm && altLiveNorm.includes(token)) return true;
+    if (allowMarkupStrip) {
+        const plainToken = stripInlineMarkup(token);
+        return plainToken.length > 0 && livePlain.includes(plainToken);
+    }
+    return false;
 }
 
 function resolveInsertGapBounds(
@@ -295,38 +306,130 @@ export async function verifyExecutedPlan(
                 });
             }
 
-            // For `@@ text` updates, verify every non-empty replacement string is present
+            // Lazy alternate-mode kernel read-back for non-code/math updates where kernel
+            // legitimately re-serialized syntax (e.g., Markdown `**bold**` written into a textmark block
+            // reads back as `<span data-type="strong">` in textmark, while `mode=md` preserves `**bold**`).
+            let altLiveNorm: string | undefined;
+            const getAltLiveNorm = async (): Promise<string | undefined> => {
+                if (altLiveNorm !== undefined) return altLiveNorm;
+                if (u.targetType === 'c' || u.targetType === 'm') return undefined;
+                const altMode = u.writeMode === 'textmark' ? 'md' : 'textmark';
+                const altMap = altMode === 'md' ? liveMd : liveTm;
+                if (typeof altMap[u.targetId] !== 'string') {
+                    try {
+                        const fetched = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
+                            ids: [u.targetId],
+                            mode: altMode
+                        });
+                        if (typeof fetched?.[u.targetId] === 'string') {
+                            altMap[u.targetId] = fetched[u.targetId]!;
+                        }
+                    } catch {
+                        // Best-effort alternate read-back; absence fails conservatively below
+                    }
+                }
+                altLiveNorm = typeof altMap[u.targetId] === 'string' ? normalizeBodyForCompare(altMap[u.targetId]!) : '';
+                return altLiveNorm || undefined;
+            };
+
+            const isCodeOrMath = u.targetType === 'c' || u.targetType === 'm';
+
+            // For `@@ text` updates, verify every non-empty replacement string is literally present
+            // in the live block source (or alternate kernel serialization when syntax was re-serialized).
             if (u.preview.replacements) {
                 for (const r of u.preview.replacements) {
                     const newTok = r.newText.replace(/\r\n/g, '\n').replace(/\u200b/g, '').trim();
-                    if (newTok.length > 0 && !bodyContainsToken(liveNorm, livePlain, newTok)) {
-                        issues.push({
-                            id: u.targetId,
-                            code: 'VERIFY_REPLACEMENT_MISSING',
-                            message: `Expected replacement "${newTok.slice(0, 32)}" was not observed in live block ${u.targetId}.`
+                    if (newTok.length === 0) continue;
+                    const primaryMatch = tokenObservedInLive({
+                        liveNorm,
+                        livePlain,
+                        token: newTok,
+                        allowMarkupStrip: !isCodeOrMath && stripInlineMarkup(newTok) === newTok
+                    });
+                    if (!primaryMatch) {
+                        const altNorm = await getAltLiveNorm();
+                        const altMatch = tokenObservedInLive({
+                            liveNorm,
+                            livePlain,
+                            altLiveNorm: altNorm,
+                            token: newTok,
+                            allowMarkupStrip: false
                         });
+                        if (!altMatch) {
+                            issues.push({
+                                id: u.targetId,
+                                code: 'VERIFY_REPLACEMENT_MISSING',
+                                message: `Expected replacement "${newTok.slice(0, 32)}" was not observed in live block ${u.targetId}.`
+                            });
+                        }
                     }
                 }
             }
 
-            // Verify both first and last non-fence lines (even 1-character Chinese!) to catch head or tail truncation
+            // Verify first and last non-fence lines to catch head or tail truncation.
+            // For single-line @@ text edits where non-empty replacement tokens were already literally
+            // verified above, only require non-empty live content (avoiding false failures when a
+            // hybrid line mixes newly inserted Markdown markup with existing TextMark spans).
             const expectedLines = nonFenceLines(expectedNorm);
-            if (expectedLines.length > 0) {
+            const verifiedSingleLineTextOp =
+                Boolean(u.preview.replacements?.some((r) => r.newText.replace(/\r\n/g, '\n').replace(/\u200b/g, '').trim().length > 0)) &&
+                expectedLines.length === 1;
+            if (verifiedSingleLineTextOp) {
+                if (liveNorm.length === 0) {
+                    issues.push({
+                        id: u.targetId,
+                        code: 'VERIFY_CONTENT_MISMATCH',
+                        message: `Live block ${u.targetId} became unexpectedly empty after @@ text update.`
+                    });
+                }
+            } else if (expectedLines.length > 0) {
                 const firstLine = expectedLines[0]!;
                 const lastLine = expectedLines[expectedLines.length - 1]!;
-                if (!bodyContainsToken(liveNorm, livePlain, firstLine)) {
+                let firstOk = tokenObservedInLive({
+                    liveNorm,
+                    livePlain,
+                    token: firstLine,
+                    allowMarkupStrip: !isCodeOrMath
+                });
+                if (!firstOk) {
+                    firstOk = tokenObservedInLive({
+                        liveNorm,
+                        livePlain,
+                        altLiveNorm: await getAltLiveNorm(),
+                        token: firstLine,
+                        allowMarkupStrip: false
+                    });
+                }
+                if (!firstOk) {
                     issues.push({
                         id: u.targetId,
                         code: 'VERIFY_CONTENT_MISMATCH',
                         message: `Leading expected content ("${firstLine.slice(0, 32)}") was not observed in live block ${u.targetId}.`
                     });
                 }
-                if (lastLine !== firstLine && !bodyContainsToken(liveNorm, livePlain, lastLine)) {
-                    issues.push({
-                        id: u.targetId,
-                        code: 'VERIFY_TRUNCATION_SUSPECTED',
-                        message: `Trailing expected content ("${lastLine.slice(-32)}") was not observed in live block ${u.targetId}; possible silent truncation.`
+                if (lastLine !== firstLine) {
+                    let lastOk = tokenObservedInLive({
+                        liveNorm,
+                        livePlain,
+                        token: lastLine,
+                        allowMarkupStrip: !isCodeOrMath
                     });
+                    if (!lastOk) {
+                        lastOk = tokenObservedInLive({
+                            liveNorm,
+                            livePlain,
+                            altLiveNorm: await getAltLiveNorm(),
+                            token: lastLine,
+                            allowMarkupStrip: false
+                        });
+                    }
+                    if (!lastOk) {
+                        issues.push({
+                            id: u.targetId,
+                            code: 'VERIFY_TRUNCATION_SUSPECTED',
+                            message: `Trailing expected content ("${lastLine.slice(-32)}") was not observed in live block ${u.targetId}; possible silent truncation.`
+                        });
+                    }
                 }
             }
         }

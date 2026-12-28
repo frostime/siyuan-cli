@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePatchDsl } from '../src/tool/patch/parser.ts';
 import {
+    containsStandaloneBlockIalLine,
     matchSafeTextEdit,
     validateContainerSetContent,
     validateInsertForParent,
@@ -181,50 +182,39 @@ test('container set guard rejects unclosed containers and callout without body',
     );
 });
 
-test('text guard blocks protected syntax matches and block-splitting replacements', () => {
-    // Link URL protected
-    const urlHit = matchSafeTextEdit({
-        body: 'See [docs](https://example.com/old) here.',
-        oldText: 'example.com/old',
-        newText: 'example.com/new',
-        targetType: 'p',
-        mode: 'md'
-    });
-    assert.equal(urlHit.ok, false);
-    if (!urlHit.ok) assert.equal(urlHit.code, 'PROTECTED_SYNTAX_MATCH');
+test('text guard performs faithful literal source matching while blocking fence corruption and block-splitting', () => {
+    // Editing URLs, block refs, inline code, inline math, span tags/attrs, and adding inline Markdown are allowed
+    for (const [body, oldText, newText, mode] of [
+        ['See [docs](https://example.com/old) here.', 'example.com/old', 'example.com/new', 'md'],
+        ['See [manual](https://example.org/wiki/Title_(sub)/suffix) here', 'suffix', 'newpath', 'md'],
+        [`Ref ((${ID1} 'anchor')) text`, ID1, ID2, 'md'],
+        ['Use `foo_bar` for testing.', 'foo_bar', 'baz_qux', 'md'],
+        ['Formula $E=mc^2$ here.', '$E=mc^2$', '$E=hf$', 'md'],
+        ['Hello Python world', 'Python', '**Python**', 'md'],
+        ['Hello plain world', 'plain', 'plain [a](https://x.com)', 'md'],
+        ['<span data-type="strong">alpha</span> beta', 'data-type="strong"', 'data-type="em"', 'textmark'],
+        ['Read <span data-type="inline-memo" data-inline-memo-content="校勘说明">甲文</span> end', '校勘说明', '新说明', 'textmark'],
+        ['<span data-type="a" data-href="https://a.com">link</span>{: custom-a="1"}', 'custom-a="1"', 'custom-a="2"', 'textmark']
+    ] as const) {
+        const res = matchSafeTextEdit({ body, oldText, newText, targetType: 'p', mode });
+        assert.equal(res.ok, true, `Expected faithful source edit to succeed for ${oldText} -> ${newText}`);
+    }
 
-    // Block ref ID protected
-    const refHit = matchSafeTextEdit({
-        body: `Ref ((${ID1} 'anchor')) text`,
-        oldText: ID1,
-        newText: ID2,
-        targetType: 'p',
-        mode: 'md'
-    });
-    assert.equal(refHit.ok, false);
-    if (!refHit.ok) assert.equal(refHit.code, 'PROTECTED_SYNTAX_MATCH');
-
-    // Span tag protected in textmark mode; visible text inside span allowed
-    const spanTagHit = matchSafeTextEdit({
-        body: '<span data-type="strong">alpha</span> beta',
-        oldText: 'data-type="strong"',
-        newText: 'data-type="em"',
+    // Same literal word in attribute and visible text is 2 real source matches -> AMBIGUOUS_MATCH
+    const dupAttrAndBody = matchSafeTextEdit({
+        body: '<span data-type="inline-memo" data-inline-memo-content="解释预算的来源">预算</span>',
+        oldText: '预算',
+        newText: '开支',
         targetType: 'p',
         mode: 'textmark'
     });
-    assert.equal(spanTagHit.ok, false);
-    if (!spanTagHit.ok) assert.equal(spanTagHit.code, 'PROTECTED_SYNTAX_MATCH');
+    assert.equal(dupAttrAndBody.ok, false);
+    if (!dupAttrAndBody.ok) {
+        assert.equal(dupAttrAndBody.code, 'AMBIGUOUS_MATCH');
+        assert.equal(dupAttrAndBody.matchCount, 2);
+    }
 
-    const spanTextHit = matchSafeTextEdit({
-        body: '<span data-type="strong">alpha</span> beta',
-        oldText: 'alpha',
-        newText: 'gamma',
-        targetType: 'p',
-        mode: 'textmark'
-    });
-    assert.equal(spanTextHit.ok, true);
-
-    // Code block fence line protected, interior code allowed
+    // Code block outer fence line remains protected; interior code allowed
     const fenceHit = matchSafeTextEdit({
         body: '```ts\nconst x = 1;\n```',
         oldText: '```ts',
@@ -252,6 +242,21 @@ test('text guard blocks protected syntax matches and block-splitting replacement
     });
     assert.equal(splitInject.ok, false);
     if (!splitInject.ok) assert.equal(splitInject.code, 'TEXT_INJECTS_BLOCK_SYNTAX');
+
+    // Standalone block-level IAL line detected, while same-line inline span IAL is allowed
+    assert.equal(containsStandaloneBlockIalLine('Hello\n{: custom-x="1"}'), true);
+    assert.equal(containsStandaloneBlockIalLine('{: id="20240101000000-aaaaaaa"}'), true);
+    assert.equal(containsStandaloneBlockIalLine('**bold**{: custom-x="1"}'), false);
+    assert.equal(
+        containsStandaloneBlockIalLine('<span data-type="a" data-href="https://a.com">link</span>{: custom-source="keep"}'),
+        false
+    );
+
+    // Spaced thematic break and setext underline after single newline rejected in leaf set
+    for (const badSet of ['line 1\n- - -', 'line 1\n===', 'line 1\n* * *', 'first\n{{SELECT * FROM blocks}}']) {
+        const res = validateLeafSetContent({ targetType: 'p', currentBody: 'old', newContent: badSet });
+        assert.equal(res.ok, false, `Expected rejection for: ${badSet}`);
+    }
 });
 
 test('insert parent guard enforces list markers inside lists and rejects direct tabs/mindmap inserts', () => {
@@ -261,82 +266,20 @@ test('insert parent guard enforces list markers inside lists and rejects direct 
     assert.equal(validateInsertForParent({ parentType: 'mindmap', content: '- item' }).ok, false);
 });
 
-test('text guard protects textmark block-ref anchor text, inline code, bare URLs, and blocks syntax injection', () => {
-    // Textmark block-ref inner anchor text is protected!
-    const tmRefAnchor = matchSafeTextEdit({
-        body: `See <span data-type="block-ref" data-subtype="d" data-id="${ID1}">Linked Title</span> now.`,
-        oldText: 'Linked Title',
-        newText: 'Changed Title',
-        targetType: 'p',
-        mode: 'textmark'
-    });
-    assert.equal(tmRefAnchor.ok, false);
-    if (!tmRefAnchor.ok) assert.equal(tmRefAnchor.code, 'PROTECTED_SYNTAX_MATCH');
-
-    // Textmark inline code span inner text is protected
-    const tmCode = matchSafeTextEdit({
-        body: 'Run <span data-type="code">npm test</span> today.',
-        oldText: 'npm test',
-        newText: 'pnpm test',
-        targetType: 'p',
-        mode: 'textmark'
-    });
-    assert.equal(tmCode.ok, false);
-    if (!tmCode.ok) assert.equal(tmCode.code, 'PROTECTED_SYNTAX_MATCH');
-
-    // Markdown inline code and bare URLs are protected
-    const mdCode = matchSafeTextEdit({
-        body: 'Use `foo_bar` for testing.',
-        oldText: 'foo_bar',
-        newText: 'baz_qux',
-        targetType: 'p',
-        mode: 'md'
-    });
-    assert.equal(mdCode.ok, false);
-    if (!mdCode.ok) assert.equal(mdCode.code, 'PROTECTED_SYNTAX_MATCH');
-
-    const bareUrl = matchSafeTextEdit({
-        body: 'Visit https://example.com/old-path or siyuan://blocks/20260101000001-aaaaaaa now.',
-        oldText: 'old-path',
-        newText: 'new-path',
-        targetType: 'p',
-        mode: 'md'
-    });
-    assert.equal(bareUrl.ok, false);
-    if (!bareUrl.ok) assert.equal(bareUrl.code, 'PROTECTED_SYNTAX_MATCH');
-
-    // Injecting raw IAL, HTML spans, inline code, or links via @@ text is rejected
-    for (const badNew of [
-        'plain {: style="color:red;"}',
-        'plain <span data-type="strong">b</span>',
-        'plain `code`',
-        'plain [a](https://x.com)'
-    ]) {
-        const res = matchSafeTextEdit({
-            body: 'Hello plain world',
-            oldText: 'plain',
-            newText: badNew,
-            targetType: 'p',
-            mode: 'md'
-        });
-        assert.equal(res.ok, false, `Expected injection block for: ${badNew}`);
-        if (!res.ok) assert.equal(res.code, 'TEXT_INJECTS_BLOCK_SYNTAX');
-    }
-
-    // Spaced thematic break and setext underline after single newline rejected in leaf set
-    for (const badSet of ['line 1\n- - -', 'line 1\n===', 'line 1\n* * *']) {
-        const res = validateLeafSetContent({ targetType: 'p', currentBody: 'old', newContent: badSet });
-        assert.equal(res.ok, false, `Expected rejection for: ${badSet}`);
-    }
-});
-
 test('set-container guard rejects parallel/multi-block truncations on i, l, b, callout, s, tabs and rejects tab', () => {
-    // List item (`i`) cannot accept two top-level items (- one\n- two)
+    // List item (`i`) requires indentation >= opening marker width
     assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '- one\n- two' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '- first\n - second' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '1. first\n  2. second' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '1. first\n   continuation' }).ok, true);
     assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '- one\n  - nested\n  continuation' }).ok, true);
 
-    // List (`l`) cannot switch list family or break out to plain paragraph
+    // List (`l`) cannot switch list marker/delimiter (even with insufficient 1-space indent) or break out
     assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '- one\n\n1. two' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '- first\n* second' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '- one\n * two' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '1. first\n2) second' }).ok, false);
+    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '1. first\n2. second' }).ok, true);
     assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '- one\n- two\n  - nested' }).ok, true);
 
     // Blockquote (`b`) & callout cannot have bare blank lines (> a\n\n> b splits into 2 blockquotes!)
@@ -364,122 +307,6 @@ test('set-container guard rejects parallel/multi-block truncations on i, l, b, c
 
     // Single `tab` item cannot be safely replaced standalone via Markdown
     assert.equal(validateContainerSetContent({ targetType: 'tab', newContent: '@tab A\nbody' }).ok, false);
-});
-
-test('general rich-inline textmark replacement stays working for styled text and link labels', () => {
-    const styled = matchSafeTextEdit({
-        body: 'Check <span data-type="text" style="color: red;">styled</span> word',
-        oldText: 'styled',
-        newText: 'highlighted',
-        targetType: 'p',
-        mode: 'textmark'
-    });
-    assert.equal(styled.ok, true);
-
-    const linkLabel = matchSafeTextEdit({
-        body: 'Read <span data-type="a" data-href="https://example.com">old label</span> now',
-        oldText: 'old label',
-        newText: 'new label',
-        targetType: 'p',
-        mode: 'textmark'
-    });
-    assert.equal(linkLabel.ok, true);
-});
-
-test('R2 guards: query-embed truncation, list indent/marker switches, paren URLs, quoted block-refs, escaped math, and inline-memo', () => {
-    // Query embed after single newline rejected
-    assert.equal(
-        validateLeafSetContent({ targetType: 'p', currentBody: 'old', newContent: 'first\n{{SELECT * FROM blocks}}' }).ok,
-        false
-    );
-
-    // List item (`i`) requires indentation >= opening marker width
-    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '- first\n - second' }).ok, false);
-    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '1. first\n  2. second' }).ok, false);
-    assert.equal(validateContainerSetContent({ targetType: 'i', newContent: '1. first\n   continuation' }).ok, true);
-
-    // List (`l`) rejects switching unordered bullet or ordered delimiter
-    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '- first\n* second' }).ok, false);
-    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '1. first\n2) second' }).ok, false);
-    assert.equal(validateContainerSetContent({ targetType: 'l', newContent: '1. first\n2. second' }).ok, true);
-
-    // Markdown link URL containing balanced parentheses is fully protected
-    const parenUrl = matchSafeTextEdit({
-        body: 'See [manual](https://example.org/wiki/Title_(sub)/suffix) here',
-        oldText: 'suffix',
-        newText: 'newpath',
-        targetType: 'p',
-        mode: 'md'
-    });
-    assert.equal(parenUrl.ok, false);
-    if (!parenUrl.ok) assert.equal(parenUrl.code, 'PROTECTED_SYNTAX_MATCH');
-
-    // Bare URL with parentheses is protected
-    const bareParenUrl = matchSafeTextEdit({
-        body: 'Visit https://example.org/wiki/Title_(sub)/tail now',
-        oldText: 'tail',
-        newText: 'other',
-        targetType: 'p',
-        mode: 'md'
-    });
-    assert.equal(bareParenUrl.ok, false);
-    if (!bareParenUrl.ok) assert.equal(bareParenUrl.code, 'PROTECTED_SYNTAX_MATCH');
-
-    // Block ref with parentheses in quoted anchor text protects BOTH ID and anchor
-    const refBody = 'Check ((20241016135347-zlrn2cz "函数 f(x) 定义")) done';
-    for (const token of ['20241016135347-zlrn2cz', '函数 f(x) 定义', '定义']) {
-        const refHit = matchSafeTextEdit({
-            body: refBody,
-            oldText: token,
-            newText: 'changed',
-            targetType: 'p',
-            mode: 'md'
-        });
-        assert.equal(refHit.ok, false, `Expected block-ref token "${token}" to be protected`);
-        if (!refHit.ok) assert.equal(refHit.code, 'PROTECTED_SYNTAX_MATCH');
-    }
-
-    // Inline math containing escaped \$ stays protected
-    const mathHit = matchSafeTextEdit({
-        body: 'Cost is $x + \\$5 + y$ total',
-        oldText: '+ y',
-        newText: '+ z',
-        targetType: 'p',
-        mode: 'md'
-    });
-    assert.equal(mathHit.ok, false);
-    if (!mathHit.ok) assert.equal(mathHit.code, 'PROTECTED_SYNTAX_MATCH');
-
-    // Textmark: file-annotation-ref is fully protected; inline-memo locks memo attr while allowing visible text edit
-    const fileRefHit = matchSafeTextEdit({
-        body: 'See <span data-type="file-annotation-ref" data-id="assets/a.pdf/123">quote</span> end',
-        oldText: 'quote',
-        newText: 'edited',
-        targetType: 'p',
-        mode: 'textmark'
-    });
-    assert.equal(fileRefHit.ok, false);
-    if (!fileRefHit.ok) assert.equal(fileRefHit.code, 'PROTECTED_SYNTAX_MATCH');
-
-    const memoBody = 'Read <span data-type="inline-memo" data-inline-memo-content="校勘说明">甲文</span> end';
-    const memoAttrHit = matchSafeTextEdit({
-        body: memoBody,
-        oldText: '校勘说明',
-        newText: '改了',
-        targetType: 'p',
-        mode: 'textmark'
-    });
-    assert.equal(memoAttrHit.ok, false);
-    if (!memoAttrHit.ok) assert.equal(memoAttrHit.code, 'PROTECTED_SYNTAX_MATCH');
-
-    const memoVisibleHit = matchSafeTextEdit({
-        body: memoBody,
-        oldText: '甲文',
-        newText: '乙文',
-        targetType: 'p',
-        mode: 'textmark'
-    });
-    assert.equal(memoVisibleHit.ok, true);
 });
 
 test('R2 block-safety: MD-first for plain refs/math/sup/sub; textmark for inline-memo, multiline math, quoted static ref, and span IAL', () => {

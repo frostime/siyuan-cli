@@ -748,15 +748,100 @@ test('R2 pre-delete verification halts before deletes on truncation or unverifia
     assert.equal(noIdRes.passed, true);
     assert.ok(noIdRes.warnings && noIdRes.warnings.some((w) => /order not verified/i.test(w)));
 
-    // 4. Unaddressed @@ text ignores HTML span attributes (data-href) so it does not cause false AMBIGUOUS_MATCH
+    // 4. Faithful source matching: unaddressed @@ text matches the exact source of each block (so
+    // `Unique` inside RICH_P's textmark data-href and P2's md body are 2 real matches -> AMBIGUOUS_MATCH)
     const { ctx: attrCtx, tmData: attrTm } = makeDocCtx();
     attrTm[RICH_P] = `Click <span data-type="a" data-href="https://example.org/Unique">here</span>{: custom-source="keep"}\n{: id="${RICH_P}"}`;
     const unaddr = await prepareEditPlan(attrCtx, {
         docId: DOC,
         ops: parsePatchDsl('@@ text\n<<<\nUnique\n===\nUpdated\n>>>').ops
     });
-    assert.equal(unaddr.ok, true);
-    if (unaddr.ok) {
-        assert.equal(unaddr.plan.actions[0]!.targetId, P2);
+    assert.equal(unaddr.ok, false);
+    if (!unaddr.ok) {
+        assert.equal(unaddr.issues[0]!.code, 'AMBIGUOUS_MATCH');
+        assert.equal(unaddr.issues[0]!.candidates?.length, 2);
     }
+
+    // 5. Mixed md and textmark @@ text on the same block is rejected with CONFLICTING_OPS
+    const mixedMode = await prepareEditPlan(attrCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(
+            `@@ text ${P1}\n<<<\nAlpha\n===\nALPHA\n>>>\n\n@@ text ${P1} textmark\n<<<\ngamma\n===\nGAMMA\n>>>`
+        ).ops
+    });
+    assert.equal(mixedMode.ok, false);
+    if (!mixedMode.ok) assert.equal(mixedMode.issues[0]!.code, 'CONFLICTING_OPS');
+
+    // 6. Standalone block-level IAL line injection rejected in @@ text and @@ set, while same-line span IAL allowed
+    const blockIalText = await prepareEditPlan(attrCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${P1}\n<<<\ngamma\n===\ngamma\n{: custom-injected="1"}\n>>>`).ops
+    });
+    assert.equal(blockIalText.ok, false);
+    if (!blockIalText.ok) assert.equal(blockIalText.issues[0]!.code, 'TEXT_INJECTS_BLOCK_SYNTAX');
+
+    const blockIalSet = await prepareEditPlan(attrCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ set ${P1}\nClean line\n{: custom-injected="1"}`).ops
+    });
+    assert.equal(blockIalSet.ok, false);
+    if (!blockIalSet.ok) assert.equal(blockIalSet.issues[0]!.code, 'TEXT_INJECTS_BLOCK_SYNTAX');
+
+    const inlineSpanIalText = await prepareEditPlan(attrCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${P1}\n<<<\ngamma\n===\n**gamma**{: custom-span="1"}\n>>>`).ops
+    });
+    assert.equal(inlineSpanIalText.ok, true);
+
+    // 7. verifyExecutedPlan on-demand alternate-mode read-back accepts kernel-serialized **bold** in a textmark block
+    // and rejects when bold markup was silently dropped
+    const boldPrep = await prepareEditPlan(attrCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${RICH_P}\n<<<\nClick\n===\n**Click**\n>>>`).ops
+    });
+    assert.equal(boldPrep.ok, true);
+    if (!boldPrep.ok) return;
+
+    const boldNormalizedCtx = {
+        ...attrCtx,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.getBlockKramdowns' && payload.mode === 'textmark') {
+                return {
+                    [RICH_P]: `<span data-type="strong">Click</span> <span data-type="a" data-href="https://example.org/Unique">here</span>{: custom-source="keep"}\n{: id="${RICH_P}"}`
+                };
+            }
+            if (endpoint === 'block.getBlockKramdowns' && payload.mode === 'md') {
+                return {
+                    [RICH_P]: `**Click** [here](https://example.org/Unique){: custom-source="keep"}\n{: id="${RICH_P}"}`
+                };
+            }
+            return attrCtx.callEndpoint(endpoint, payload);
+        }
+    } as any;
+    const verifiedBold = await verifyExecutedPlan(boldNormalizedCtx, boldPrep.plan, []);
+    assert.equal(verifiedBold.passed, true);
+
+    const boldDroppedCtx = {
+        ...attrCtx,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.getBlockKramdowns' && payload.mode === 'textmark') {
+                return {
+                    [RICH_P]: `Click <span data-type="a" data-href="https://example.org/Unique">here</span>{: custom-source="keep"}!\n{: id="${RICH_P}"}`
+                };
+            }
+            if (endpoint === 'block.getBlockKramdowns' && payload.mode === 'md') {
+                return {
+                    [RICH_P]: `Click [here](https://example.org/Unique){: custom-source="keep"}!\n{: id="${RICH_P}"}`
+                };
+            }
+            return attrCtx.callEndpoint(endpoint, payload);
+        }
+    } as any;
+    await assert.rejects(
+        () => verifyExecutedPlan(boldDroppedCtx, boldPrep.plan, []),
+        (err: unknown) =>
+            err instanceof CliError &&
+            err.errorType === 'PATCH_VERIFICATION_FAILED' &&
+            (err.details as any).verification.issues.some((i: any) => i.code === 'VERIFY_REPLACEMENT_MISSING')
+    );
 });

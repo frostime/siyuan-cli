@@ -441,7 +441,11 @@ export const tool: ToolSchema = {
                         ...(typeof tmRaw === 'string' ? { textmarkKramdown: tmRaw } : {})
                     });
                     entry.contentFormat = cap.mode === 'unsupported' ? 'anchor-only' : cap.mode;
-                    if (cap.reason) entry.formatReason = cap.reason;
+                    if (cap.reason) {
+                        entry.formatReason = cap.reason;
+                    } else if (cap.isContainer && cap.mode === 'md') {
+                        entry.formatReason = 'container self only; descendants may require textmark';
+                    }
                 }
             }
 

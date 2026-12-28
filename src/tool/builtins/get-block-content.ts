@@ -505,6 +505,9 @@ async function runEditView(
         ...(nextCursor
             ? [`next: siyuan-cli tool get-block-content ${root.id} --range ${range} --limit ${limit} --edit true --cursor ${nextCursor}${editFormat === 'textmark' ? ' --format textmark' : ''}`]
             : []),
+        ...(editFormat === 'md' && blockDetails.some((b) => b.editMode === 'textmark')
+            ? ['hint: blocks tagged [textmark-required] are matched and edited against textmark source; inspect a target with --edit true --format textmark.']
+            : []),
         ...(truncated && range === 'context' ? ['hint: context truncated; increase --limit if more neighboring blocks are needed.'] : []),
         '--- BEGIN ANNOTATED BLOCK CONTENT ---'
     ];

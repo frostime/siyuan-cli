@@ -1,11 +1,12 @@
 /**
- * Conservative, Lute-free content and structural guards for `tool patch`.
+ * Conservative, Lute-free structural guards for `tool patch` and `tool update-block`.
  *
  * - Never guesses lossless Markdown round-trips via a bundled local Lute.
  * - Rejects single-newline block interruptors, empty-paragraph type conversions
- *   (kernel `lockType` exempts empty paragraphs), protected syntax collisions
- *   (URLs, inline code, block-ref IDs/anchors, IALs, span tags, code/math fences),
- *   and syntax injection in replacement text.
+ *   (kernel `lockType` exempts empty paragraphs), multi-container truncations, and
+ *   standalone block-level Kramdown IAL lines inside leaf content updates.
+ * - `@@ text` performs faithful, exact literal substring replacement on the target
+ *   block's editable source (MD or TextMark) without implicit inline syntax fences.
  */
 import { splitTrailingBlockIal } from '@/shared/block-safety.js';
 
@@ -18,6 +19,22 @@ const BLOCK_INTERRUPTOR_LINE_RE =
 
 const LIST_ITEM_START_RE = /^\s*(?:[-*+]\s|\d+[.)]\s)/;
 const CODE_FENCE_OPEN_RE = /^(\s*)(`{3,}|~{3,})/;
+
+/**
+ * Return true if `content` contains any standalone block-level Kramdown IAL line
+ * (`{: ...}` occupying a line on its own). Inline span IALs attached to inline
+ * elements on the same line (e.g. `</span>{: custom-x="1"}`) return false.
+ */
+export function containsStandaloneBlockIalLine(content: string): boolean {
+    const normalized = content.replace(/\r\n/g, '\n');
+    for (const line of normalized.split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('{:') && trimmed.endsWith('}')) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /** Check whether a paragraph body is empty (whitespace or zero-width spaces only). */
 export function isEmptyParagraphBody(body: string): boolean {
@@ -341,8 +358,8 @@ export function validateContainerSetContent(opts: {
 
     if (targetType === 'l') {
         const firstLine = lines[0] ?? '';
-        const unorderedMatch = /^([-*+])\s/.exec(firstLine);
-        const orderedMatch = /^\d+([.)])\s/.exec(firstLine);
+        const unorderedMatch = /^([-*+])(\s+)/.exec(firstLine);
+        const orderedMatch = /^(\d+([.)])\s+)/.exec(firstLine);
         if (!unorderedMatch && !orderedMatch) {
             return {
                 ok: false,
@@ -352,14 +369,19 @@ export function validateContainerSetContent(opts: {
             };
         }
         const bulletChar = unorderedMatch?.[1];
-        const orderedDelim = orderedMatch?.[1];
+        const orderedDelim = orderedMatch?.[2];
+        const minIndent = unorderedMatch
+            ? unorderedMatch[1]!.length + unorderedMatch[2]!.length
+            : orderedMatch![1]!.length;
         for (let i = 1; i < lines.length; i++) {
             const line = lines[i]!;
             if (line.trim() === '') continue;
-            if (/^\s+/.test(line)) continue;
+            const indentWidth = leadingIndentWidth(line);
+            if (indentWidth >= minIndent) continue;
+            const trimmed = line.trimStart();
             const sameKind = bulletChar
-                ? line.startsWith(`${bulletChar} `) || line.startsWith(`${bulletChar}\t`)
-                : new RegExp(`^\\d+\\${orderedDelim}\\s`).test(line);
+                ? trimmed.startsWith(`${bulletChar} `) || trimmed.startsWith(`${bulletChar}\t`)
+                : new RegExp(`^\\d+\\${orderedDelim}\\s`).test(trimmed);
             if (!sameKind) {
                 return {
                     ok: false,
@@ -392,274 +414,6 @@ function leadingIndentWidth(line: string): number {
     return width;
 }
 
-/**
- * Scan Markdown link/image destinations `](...)` on the same line, handling balanced
- * nested parentheses (e.g. Wikipedia URLs `Title_(sub)/suffix`), escaped `\)`, angle-bracket
- * destinations `<...>`, and optional quoted titles.
- */
-function findMarkdownLinkDestRanges(body: string): Array<[number, number]> {
-    const ranges: Array<[number, number]> = [];
-    let pos = 0;
-    while (pos < body.length) {
-        const openIdx = body.indexOf('](', pos);
-        if (openIdx === -1) break;
-        const start = openIdx;
-        let i = openIdx + 2;
-        let depth = 1;
-        let inAngle = false;
-        let quote: '"' | "'" | null = null;
-        let closed = false;
-
-        while (i < body.length) {
-            const ch = body[i]!;
-            if (ch === '\n') break;
-            if (ch === '\\' && i + 1 < body.length && body[i + 1] !== '\n') {
-                i += 2;
-                continue;
-            }
-            if (quote) {
-                if (ch === quote) quote = null;
-                i++;
-                continue;
-            }
-            if (inAngle) {
-                if (ch === '>') inAngle = false;
-                i++;
-                continue;
-            }
-            if (ch === '<' && i === openIdx + 2) {
-                inAngle = true;
-                i++;
-                continue;
-            }
-            if ((ch === '"' || ch === "'") && i > openIdx + 2 && /\s/.test(body[i - 1]!)) {
-                quote = ch;
-                i++;
-                continue;
-            }
-            if (ch === '(') depth++;
-            else if (ch === ')') {
-                depth--;
-                if (depth === 0) {
-                    ranges.push([start, i + 1]);
-                    pos = i + 1;
-                    closed = true;
-                    break;
-                }
-            }
-            i++;
-        }
-
-        if (!closed) {
-            // Unclosed `](` on this line: protect conservatively to end of line
-            ranges.push([start, i]);
-            pos = i + 1;
-        }
-    }
-    return ranges;
-}
-
-/**
- * Scan bare URLs (`https://...`, `http://...`, `siyuan://...`) allowing balanced
- * parentheses inside the URL path while excluding unmatched trailing `)`.
- */
-function findBareUrlRanges(body: string): Array<[number, number]> {
-    const ranges: Array<[number, number]> = [];
-    const re = /(?:https?|siyuan):\/\//gi;
-    for (const m of body.matchAll(re)) {
-        if (m.index === undefined) continue;
-        const start = m.index;
-        let i = start + m[0].length;
-        let parenDepth = 0;
-        while (i < body.length) {
-            const ch = body[i]!;
-            if (/[\s<>"'[\]]/.test(ch)) break;
-            if (ch === '(') {
-                parenDepth++;
-                i++;
-                continue;
-            }
-            if (ch === ')') {
-                if (parenDepth === 0) break;
-                parenDepth--;
-                i++;
-                continue;
-            }
-            i++;
-        }
-        if (i > start + m[0].length) {
-            ranges.push([start, i]);
-        }
-    }
-    return ranges;
-}
-
-/**
- * Scan SiYuan Markdown block refs `((id ...))` and file annotation refs `<<id ...>>`,
- * supporting quoted anchor text that contains parentheses (e.g. `((id "函数 f(x) 定义"))`).
- */
-function findBlockRefRanges(body: string): Array<[number, number]> {
-    const ranges: Array<[number, number]> = [];
-    const blockRefStartRe = /\(\(\d{14}-[0-9a-z]{7}(?=[\s)])/g;
-    for (const m of body.matchAll(blockRefStartRe)) {
-        if (m.index === undefined) continue;
-        const start = m.index;
-        let i = start + m[0].length;
-        let quote: '"' | "'" | null = null;
-        let closed = false;
-
-        while (i < body.length) {
-            const ch = body[i]!;
-            if (ch === '\n') break;
-            if (ch === '\\' && i + 1 < body.length && body[i + 1] !== '\n') {
-                i += 2;
-                continue;
-            }
-            if (quote) {
-                if (ch === quote) quote = null;
-                i++;
-                continue;
-            }
-            if ((ch === '"' || ch === "'") && /\s/.test(body[i - 1]!)) {
-                quote = ch;
-                i++;
-                continue;
-            }
-            if (ch === ')' && body[i + 1] === ')') {
-                ranges.push([start, i + 2]);
-                closed = true;
-                break;
-            }
-            i++;
-        }
-        if (!closed && i > start) {
-            ranges.push([start, i]);
-        }
-    }
-
-    // File annotation refs `<<id "anchor">>`
-    const fileRefStartRe = /<<\d{14}-[0-9a-z]{7}(?=[\s>])/g;
-    for (const m of body.matchAll(fileRefStartRe)) {
-        if (m.index === undefined) continue;
-        const start = m.index;
-        let i = start + m[0].length;
-        let quote: '"' | "'" | null = null;
-        let closed = false;
-        while (i < body.length) {
-            const ch = body[i]!;
-            if (ch === '\n') break;
-            if (ch === '\\' && i + 1 < body.length && body[i + 1] !== '\n') {
-                i += 2;
-                continue;
-            }
-            if (quote) {
-                if (ch === quote) quote = null;
-                i++;
-                continue;
-            }
-            if ((ch === '"' || ch === "'") && /\s/.test(body[i - 1]!)) {
-                quote = ch;
-                i++;
-                continue;
-            }
-            if (ch === '>' && body[i + 1] === '>') {
-                ranges.push([start, i + 2]);
-                closed = true;
-                break;
-            }
-            i++;
-        }
-        if (!closed && i > start) {
-            ranges.push([start, i]);
-        }
-    }
-    return ranges;
-}
-
-/**
- * Compute protected character ranges inside a block body that `@@ text` must NOT overlap:
- * - Opening/closing fence lines of `c`/`m` blocks
- * - Kramdown IAL `{: ...}`
- * - Markdown block refs `((id ...))`, file-annotation refs `<<id ...>>`, link/image
- *   destinations `](...)` (balanced parens / `<...>`), inline code `` `...` ``,
- *   inline math `$...$` (escaped `\$` aware), and bare URLs (`https://...`, `http://...`, `siyuan://...`)
- * - In `textmark` mode: entire `block-ref`, `file-annotation-ref`, `code`, and `inline-math` spans
- *   plus all `<span ...>` / `</span>` tags (locking `inline-memo` tags/attributes while allowing
- *   plain-text edits to annotated visible text).
- */
-export function computeProtectedRanges(
-    body: string,
-    opts: { targetType: string; mode: 'md' | 'textmark' }
-): Array<[number, number]> {
-    const ranges: Array<[number, number]> = [];
-    const { targetType, mode } = opts;
-
-    if (targetType === 'c' || targetType === 'm') {
-        const firstNl = body.indexOf('\n');
-        if (firstNl !== -1) {
-            ranges.push([0, firstNl + 1]);
-            const lastNl = body.lastIndexOf('\n');
-            if (lastNl > firstNl) ranges.push([lastNl, body.length]);
-        } else {
-            ranges.push([0, body.length]);
-        }
-        return ranges;
-    }
-
-    const addMatches = (re: RegExp) => {
-        for (const m of body.matchAll(re)) {
-            if (m.index !== undefined) ranges.push([m.index, m.index + m[0].length]);
-        }
-    };
-
-    // Always protect Kramdown IAL, Markdown block/file refs, link destinations, and bare URLs
-    addMatches(/\{:[^}\n]*\}/g);
-    ranges.push(...findBlockRefRanges(body));
-    ranges.push(...findMarkdownLinkDestRanges(body));
-    ranges.push(...findBareUrlRanges(body));
-
-    if (mode === 'md') {
-        // Protect inline code spans (single or multi-backtick) and inline math (escaped \$ aware)
-        addMatches(/(`+)[^\n]+?\1/g);
-        addMatches(/(?<!\\)\$(?:\\.|[^$\n])+\$/g);
-        // Protect HTML tags such as `<span data-type="text" style="...">` or `<sup>`
-        addMatches(/<\/?(?:span|sup|sub|kbd|u)\b[^>]*>/gi);
-    } else {
-        // In textmark mode, protect entire block-ref, file-annotation-ref, code, and inline-math spans.
-        // Note: `inline-memo` tags and `data-inline-memo-content` attribute are locked by the tag rule below,
-        // allowing safe plain-text edits to the visible annotated text inside.
-        addMatches(
-            /<span\b[^>]*data-type="[^"]*(?:block-ref|file-annotation-ref|code|inline-math)[^"]*"[^>]*>[\s\S]*?<\/span>/gi
-        );
-        // Protect all remaining span tags (attributes, hrefs, styles, inline-memo content, etc.)
-        addMatches(/<\/?span\b[^>]*>/gi);
-    }
-
-    return ranges;
-}
-
-/** Check whether `oldText` has at least one occurrence in `body` outside protected ranges. */
-export function hasSafeTextMatch(opts: {
-    body: string;
-    oldText: string;
-    targetType: string;
-    mode: 'md' | 'textmark';
-}): boolean {
-    const { body, oldText, targetType, mode } = opts;
-    if (!oldText) return false;
-    const protectedRanges = computeProtectedRanges(body, { targetType, mode });
-    let pos = 0;
-    while (pos <= body.length) {
-        const idx = body.indexOf(oldText, pos);
-        if (idx === -1) return false;
-        const end = idx + oldText.length;
-        const blocked = protectedRanges.some(([ps, pe]) => idx < pe && end > ps);
-        if (!blocked) return true;
-        pos = idx + 1;
-    }
-    return false;
-}
-
 export interface TextMatchResult {
     ok: true;
     start: number;
@@ -671,7 +425,6 @@ export interface TextMatchFailure {
     code:
         | 'TEXT_NOT_FOUND'
         | 'AMBIGUOUS_MATCH'
-        | 'PROTECTED_SYNTAX_MATCH'
         | 'TEXT_INJECTS_BLOCK_SYNTAX';
     message: string;
     matchCount?: number;
@@ -679,8 +432,11 @@ export interface TextMatchFailure {
 }
 
 /**
- * Find a unique, safe occurrence of `oldText` inside `body` without overlapping any
- * protected range, and verify `newText` will not inject block-splitting or raw markup syntax.
+ * Find a unique, exact literal occurrence of `oldText` inside the block's editable source
+ * `body` (without trailing block IAL). Does not impose implicit fences on URLs, block refs,
+ * inline code, inline math, or inline span attributes. Still enforces single-block structural
+ * boundaries (no blank lines / single-newline block interruptors / outer code or math fence
+ * corruption / standalone block-level IAL lines).
  */
 export function matchSafeTextEdit(opts: {
     body: string;
@@ -689,7 +445,7 @@ export function matchSafeTextEdit(opts: {
     targetType: string;
     mode: 'md' | 'textmark';
 }): TextMatchResult | TextMatchFailure {
-    const { body, oldText, newText, targetType, mode } = opts;
+    const { body, oldText, newText, targetType } = opts;
 
     if (targetType !== 'c' && targetType !== 'm') {
         if (/\n\s*\n/.test(newText)) {
@@ -710,30 +466,6 @@ export function matchSafeTextEdit(opts: {
                     hint: 'Use @@ after <id> to insert headings, lists, quotes, rules, or containers.'
                 };
             }
-        }
-        if (/\{:[^}\n]*\}/.test(newText)) {
-            return {
-                ok: false,
-                code: 'TEXT_INJECTS_BLOCK_SYNTAX',
-                message: '@@ text cannot inject raw Kramdown IAL `{: ...}` syntax.',
-                hint: 'Use `api attr.setBlockAttrs` for block attributes, or @@ set <id> textmark for span attributes.'
-            };
-        }
-        if (/<\/?span\b/i.test(newText) || /<\/?div\b/i.test(newText)) {
-            return {
-                ok: false,
-                code: 'TEXT_INJECTS_BLOCK_SYNTAX',
-                message: '@@ text cannot inject raw HTML <span> or <div> tags.',
-                hint: 'Use @@ set <id> textmark to modify span markup.'
-            };
-        }
-        if (/\(\(\d{14}-[0-9a-z]{7}/.test(newText) || /\]\([^)\n]+\)/.test(newText) || /`/.test(newText)) {
-            return {
-                ok: false,
-                code: 'TEXT_INJECTS_BLOCK_SYNTAX',
-                message: '@@ text cannot inject Markdown link, block-ref, or inline-code syntax.',
-                hint: 'Use @@ set <id> (or @@ set <id> textmark) to rewrite markup.'
-            };
         }
     } else {
         const firstLine = body.split('\n')[0] ?? '';
@@ -759,46 +491,49 @@ export function matchSafeTextEdit(opts: {
         }
     }
 
-    const protectedRanges = computeProtectedRanges(body, { targetType, mode });
-    const overlapsProtected = (start: number, end: number): boolean =>
-        protectedRanges.some(([ps, pe]) => start < pe && end > ps);
-
-    const allHits: Array<{ start: number; end: number; blocked: boolean }> = [];
+    const hits: Array<{ start: number; end: number }> = [];
     let pos = 0;
     while (pos <= body.length) {
         const idx = body.indexOf(oldText, pos);
         if (idx === -1) break;
-        const end = idx + oldText.length;
-        allHits.push({ start: idx, end, blocked: overlapsProtected(idx, end) });
+        hits.push({ start: idx, end: idx + oldText.length });
         pos = idx + 1;
     }
 
-    if (allHits.length === 0) {
-        return { ok: false, code: 'TEXT_NOT_FOUND', message: 'Search text not found in target block.' };
+    if (hits.length === 0) {
+        return { ok: false, code: 'TEXT_NOT_FOUND', message: 'Search text not found in target block source.' };
     }
 
-    const safeHits = allHits.filter((h) => !h.blocked);
-    if (safeHits.length === 0) {
-        return {
-            ok: false,
-            code: 'PROTECTED_SYNTAX_MATCH',
-            message:
-                'Matched text overlaps protected syntax (link/bare URL, inline code, block-ref ID/anchor, IAL, span tag, inline math, or code/math fence).',
-            hint: 'Use @@ text only on plain visible text, or use @@ set <id> [textmark] to rewrite the block.'
-        };
-    }
-
-    if (allHits.length > 1) {
+    if (hits.length > 1) {
         return {
             ok: false,
             code: 'AMBIGUOUS_MATCH',
-            matchCount: allHits.length,
-            message: `Search text matches ${allHits.length} times in target block.`,
-            hint: 'Include more surrounding words to make the match unique.'
+            matchCount: hits.length,
+            message: `Search text matches ${hits.length} times in target block source.`,
+            hint: 'Include more surrounding source text to make the match unique.'
         };
     }
 
-    return { ok: true, start: safeHits[0]!.start, end: safeHits[0]!.end };
+    const hit = hits[0]!;
+    // Keep outer code/math block fence lines intact during @@ text
+    if (targetType === 'c' || targetType === 'm') {
+        const firstNl = body.indexOf('\n');
+        const lastNl = body.lastIndexOf('\n');
+        const touchesFence =
+            firstNl === -1 ||
+            hit.start < firstNl + 1 ||
+            (lastNl > firstNl && hit.end > lastNl);
+        if (touchesFence) {
+            return {
+                ok: false,
+                code: 'TEXT_INJECTS_BLOCK_SYNTAX',
+                message: '@@ text cannot modify the opening or closing fence lines of a code or math block.',
+                hint: 'Use @@ set <id> to change the code language or block fence.'
+            };
+        }
+    }
+
+    return { ok: true, start: hit.start, end: hit.end };
 }
 
 /** Validate that insertion content is structurally compatible with a parent container. */
