@@ -2,11 +2,12 @@
 
 ## R2 收尾与验收（2026-12-28）
 
-`pnpm run typecheck`、`pnpm run build`、`pnpm run test`（**360/360**）全部通过；构建产物的 `--help` 和 `skill read` 已核对。以下真实验收在 dev 3.8.10 TEMP 下新建的独立临时文档完成，测试后已删除：
+`pnpm run typecheck`、`pnpm run build`、`pnpm run test`（**357/357**）全部通过；构建产物的 `--help` 和 `skill read` 已核对。以下真实验收均在 dev 3.8.10 TEMP 下新建的独立临时文档完成，测试后已删除：
 
+- **`@@ text` 收缩为忠实字面源码替换**：移除 `guards.ts` 中全部隐式行内语法屏蔽（URL、块引用、行内代码、公式、span/行内属性及行内语法注入限制），属性与正文同词按两次真实源码命中拒绝歧义；保留单块/类型/围栏边界，并在 `@@ text` 与 `@@ set`（非 `c`/`m`）拒绝独占一行的块级 `{: ...}` 注入（放行同行 span IAL，不改变 `update-block` 契约）；列表 `l` 复用 `leadingIndentWidth` 拦截 1 格缩进换符号（`- one\n * two`）后停止扩张正则。无 ID 与有 ID `@@ text` 共用 `resolveTextWriteMode`，拒绝同块混用 `md`/`textmark`；`verify.ts` 保持源码级校验并按需做对侧 `md`/`textmark` 内核回读以兼容合法转写。实测 dev 3.8.10：`@@ text` 修改 URL、行内公式、行内 span 属性以及在 `inline-memo` 段落中插入 `**加粗**` 均通过验证且 DOM 保真；同词歧义、块尾独立 IAL 注入、列表 1 格缩进换符号均正确拒绝。
 - **MD 优先、TextMark 按需**：`classifyBlockEditCapability` 补入 `inline-memo`、多行 `inline-math`、含双引号静态 `block-ref`、无空格 span IAL 及 `file-annotation-ref`；普通无 IAL `block-ref`（含 `f(x)`）、单行 `inline-math`、`sup`/`sub` 放宽回 `md`。实测 `tool patch --file -` 提交 `apply:true` 修改含 `inline-memo` 段落的无关词，经 `block.getBlockDOM` 确认 `data-type="inline-memo"` 与备注内容完整保留；普通含 `f(x)` 引用 + 公式 + 括号 URL 段落在 `md` 模式下改字保留全部行内结构。
-- **Patch 安全与验证加固**：补齐 `{{` 查询嵌入、列表项 `i` marker 缩进宽度、列表 `l` 符号与有序分隔符检查；补齐括号配对 URL、含括号块引用及转义 `\$` 公式保护（实测修改括号 URL 后半段与引用锚文本均触发 `PROTECTED_SYNTAX_MATCH`）；拒绝自折叠标题（`fold="1" && heading-fold!="1"`）的 `@@ after`（实测返回 `FOLDED_HEADING_AFTER_UNSUPPORTED`）；计划绑定 `docBox`/`docPath` 并在 `verifyPlanFreshness` 复核；含删除的计划在执行 `deleteBlock` 前先校验前序更新与插入，插入按原兄弟间隙与 `opIndex` 声明顺序核对（混合删除无可靠 ID 时 fail-closed 停删）；精简 JSON 预览 `actions`；修复 `configPath` 路径处理与过期计划领取时立即擦除正文；修复 `command.ts` 布尔参数默认值覆盖 `--file`/`--json` 载荷的问题。
-- **周边工具对齐**：`update-block` 保留整块替换语义，更新 `guideline` 并在 `--dry-run` 给出非阻塞富行内提示（实测命中 `inline-memo` 输出警告）；`brute-edit` 在文档与 `guideline` 中降级为纯草稿 `--overwrite`，STEP 4 同步补查并拦截无 IAL 的 `inline-memo`/`text`（实测 `--check true` 拦截）；`get-block-info` 修正块级 `type='b'` 自定义属性统计，单块增加实时 advisory `contentFormat`，文档增加按权限过滤的 `special structures (indexed)` 与 `textmark recommended (indexed)` 摘要及去重块 ID（实测准确列出 `tabs`、`table` 与 `inline-memo` 所属段落 ID）。
+- **Patch 安全与验证加固**：补齐 `{{` 查询嵌入、列表项 `i` marker 缩进宽度、列表 `l` 符号与有序分隔符检查；拒绝自折叠标题（`fold="1" && heading-fold!="1"`）的 `@@ after`（实测返回 `FOLDED_HEADING_AFTER_UNSUPPORTED`）；计划绑定 `docBox`/`docPath` 并在 `verifyPlanFreshness` 复核；含删除的计划在执行 `deleteBlock` 前先校验前序更新与插入，插入按原兄弟间隙与 `opIndex` 声明顺序核对（混合删除无可靠 ID 时 fail-closed 停删）；精简 JSON 预览 `actions`；修复 `configPath` 路径处理与过期计划领取时立即擦除正文；修复 `command.ts` 布尔参数默认值覆盖 `--file`/`--json` 载荷的问题。
+- **周边工具对齐**：`update-block` 保留整块替换语义，更新 `guideline` 并在 `--dry-run` 给出非阻塞富行内提示（实测命中 `inline-memo` 输出警告）；`brute-edit` 在文档与 `guideline` 中降级为纯草稿 `--overwrite`，STEP 4 同步补查并拦截无 IAL 的 `inline-memo`/`text`（实测 `--check true` 拦截）；`get-block-info` 修正块级 `type='b'` 自定义属性统计，单块增加实时 advisory `contentFormat`（容器标明仅针对自身），文档增加按权限过滤的 `special structures (indexed)` 与 `textmark recommended (indexed)` 摘要及去重块 ID（实测准确列出 `tabs`、`table` 与 `inline-memo` 所属段落 ID）；`get-block-content --edit true` 在出现 `[textmark-required]` 块时附带查看精确源码提示。
 
 ## R2 复核（2026-12-28，代码仍为 `bde4b95`）
 
