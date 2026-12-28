@@ -54,15 +54,15 @@ Prefer `--patch @stdin` or `--patch @file:./changes.patch`; an inline `--patch` 
 - `@@ before <id>`, `@@ after <id>`, `@@ prepend <container-id>`, and `@@ append <container-id>` take new Markdown (multiple blocks allowed).
 - `@@ delete <block-id>` takes no body.
 
-## Source matching, format, and unsupported blocks
+## Match the editable source
 
-`@@ text` automatically selects each target block's source format: `md` for ordinary blocks, and `textmark` for blocks marked `[textmark-required]`. Because of that, plain Markdown shown in a reading view is not always the text `@@ text` searches. Adding the optional `textmark` keyword on `@@ text` forces TextMark mode on an ordinary block. For `@@ set`, blocks marked `[textmark-required]` must explicitly include `textmark`. To read exact editable source when needed, see `recipes/read-content.md`; for Markdown vs TextMark syntax rules, see `siyuan-guide/markdown.md`.
+`@@ text` searches the block's source, not just visible text. The old string must occur exactly once in the specified block, or in the document if you omit the block ID. It can span lines but not blocks. If a word occurs in both a link label and its URL, include enough surrounding source to distinguish them.
 
-`@@ text` matches an exact, unique literal substring in the target leaf's editable source (excluding the trailing block-level IAL) and may span lines within one block. You may edit URLs, block refs, inline code, inline math, inline markup, and same-line span attributes. Standalone block-level `{: ...}` lines are rejected in paragraphs and headings, and outer code or math fences stay protected.
+`@@ text` uses Markdown by default and switches to TextMark for `[textmark-required]` blocks. Add `textmark` to force that format on an ordinary block. Use one format per block. For `@@ set`, specify `textmark` explicitly on `[textmark-required]` blocks. See `recipes/read-content.md` for exact source and `siyuan-guide/markdown.md` for syntax.
 
-When you omit the block ID on `@@ text`, the search string must match uniquely across the document. If a word appears in both an attribute and visible text within the same source, that counts as two matches and fails as ambiguous; include more surrounding source text to make it unique. Do not mix `md` and `textmark` `@@ text` operations on the same block. If a match misses on a small `[textmark-required]` block, the error inlines its current textmark source.
+URLs, references, inline code, math, and span attributes are editable. The trailing block IAL and outer code or math fences are not. Paragraphs and headings reject standalone `{: ...}` lines.
 
-`@@ after` rejects self-folded headings; unfold the heading or anchor after a surviving sibling instead. Blocks marked `[anchor-only]`—tables, databases, mindmaps, custom/HTML/embed blocks, and thematic breaks—cannot be content-edited through Markdown or TextMark. Use them only as `before`/`after` anchors, and edit their contents directly in SiYuan without bypassing tool guards.
+Use `[anchor-only]` blocks as `before` or `after` anchors; edit their contents in SiYuan. If `@@ after` rejects a folded heading, unfold it or choose a sibling at the intended position.
 
 ## Execution flow, high-risk confirmation, and failures
 
@@ -74,7 +74,9 @@ Multi-step patches are not atomic. Plans that combine updates or inserts with de
 
 # Whole-block leaf replacement (`tool update-block`)
 
-When you supply the complete new body of known leaf blocks (`p`, `h`, `c`, `m`), pass `tool update-block --blocks @stdin` a JSON array of `{id,data}` items; one call may span documents. Each `data` replaces the full body, while supported block attributes are restored (raw `block.updateBlock` / `block.batchUpdateBlock` erase them). Inline styles, inline memos, and span attributes are body content: include them in `data` as TextMark (see `recipes/read-content.md`) if they must survive. `lockType` defaults to true; set `"lockType": false` on an item only to change its type on purpose. Preview with `--dry-run`, which also flags targets that need TextMark.
+Pass a JSON array of `{id, data}` items to `tool update-block --blocks @stdin`. One call can span documents. Preview with `--dry-run`.
+
+`data` replaces the entire body, including inline markup and inline memos. The tool restores supported block attributes and locks the block type by default (`lockType: true`).
 
 # Whole-document draft overwrite (`tool brute-edit`)
 

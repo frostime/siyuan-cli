@@ -27,7 +27,7 @@ Default range is `self` for leaf blocks and `children` for documents, headings, 
 
 Edit-view markers (`@@<id>@@<type>`), nesting indentation, and the header summaries shown for containers outside `--range self` are not source. Never write compact edit output back.
 
-For the exact body of one non-document block, read it with `--range self` in JSON (without `self`, a heading returns its whole section):
+Headings default to reading the section rather than the heading itself. To get the exact body of a heading or another non-document block, use `--range self` with JSON output:
 
 ```bash
 siyuan-cli tool get-block-content 20241016135350-a1b2c3d --range self --edit true --print json
