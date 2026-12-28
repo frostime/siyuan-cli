@@ -844,4 +844,62 @@ test('R2 pre-delete verification halts before deletes on truncation or unverifia
             err.errorType === 'PATCH_VERIFICATION_FAILED' &&
             (err.details as any).verification.issues.some((i: any) => i.code === 'VERIFY_REPLACEMENT_MISSING')
     );
+
+    // 8. Single-line @@ text truncation counterexample: "今天开会，预算十万。" -> kernel returns only "明天"
+    // MUST fail VERIFY_CONTENT_MISMATCH in pre-delete verification and block subsequent delete
+    const { ctx: singleTruncBase, tmData: stTm } = makeDocCtx();
+    stTm[P1] = `今天开会，预算十万。\n{: id="${P1}"}`;
+    const singleTruncPrepCtx = {
+        ...singleTruncBase,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.getBlockKramdowns' && payload.mode === 'md') {
+                return { [P1]: `今天开会，预算十万。\n{: id="${P1}"}`, [P2]: `Unique target sentence here\n{: id="${P2}"}` };
+            }
+            return singleTruncBase.callEndpoint(endpoint, payload);
+        }
+    } as any;
+    const singleTruncPrep = await prepareEditPlan(singleTruncPrepCtx, {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${P1}\n<<<\n今天\n===\n明天\n>>>\n\n@@ delete ${P2}`).ops
+    });
+    assert.equal(singleTruncPrep.ok, true);
+    if (!singleTruncPrep.ok) return;
+
+    const truncatedReadCtx = {
+        ...singleTruncBase,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.getBlockKramdowns') {
+                return { [P1]: `明天\n{: id="${P1}"}` };
+            }
+            return singleTruncBase.callEndpoint(endpoint, payload);
+        }
+    } as any;
+    await assert.rejects(
+        () => verifyExecutedPlan(truncatedReadCtx, singleTruncPrep.plan, [], { phase: 'pre-delete' }),
+        (err: unknown) =>
+            err instanceof CliError &&
+            err.errorType === 'PATCH_VERIFICATION_FAILED' &&
+            (err.details as any).verification.issues.some((i: any) => i.code === 'VERIFY_CONTENT_MISMATCH')
+    );
+
+    // 9. Hybrid textmark line (**Click** + untouched tail): fails if untouched tail is truncated
+    const boldTailTruncCtx = {
+        ...attrCtx,
+        async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+            if (endpoint === 'block.getBlockKramdowns' && payload.mode === 'textmark') {
+                return { [RICH_P]: `<span data-type="strong">Click</span>\n{: id="${RICH_P}"}` };
+            }
+            if (endpoint === 'block.getBlockKramdowns' && payload.mode === 'md') {
+                return { [RICH_P]: `**Click**\n{: id="${RICH_P}"}` };
+            }
+            return attrCtx.callEndpoint(endpoint, payload);
+        }
+    } as any;
+    await assert.rejects(
+        () => verifyExecutedPlan(boldTailTruncCtx, boldPrep.plan, []),
+        (err: unknown) =>
+            err instanceof CliError &&
+            err.errorType === 'PATCH_VERIFICATION_FAILED' &&
+            (err.details as any).verification.issues.some((i: any) => i.code === 'VERIFY_CONTENT_MISMATCH')
+    );
 });

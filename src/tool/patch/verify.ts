@@ -333,6 +333,9 @@ export async function verifyExecutedPlan(
             };
 
             const isCodeOrMath = u.targetType === 'c' || u.targetType === 'm';
+            let usedAltSerialization = false;
+            let allReplacementsOk = true;
+            const altVerifiedTokens: string[] = [];
 
             // For `@@ text` updates, verify every non-empty replacement string is literally present
             // in the live block source (or alternate kernel serialization when syntax was re-serialized).
@@ -355,7 +358,11 @@ export async function verifyExecutedPlan(
                             token: newTok,
                             allowMarkupStrip: false
                         });
-                        if (!altMatch) {
+                        if (altMatch) {
+                            usedAltSerialization = true;
+                            altVerifiedTokens.push(newTok);
+                        } else {
+                            allReplacementsOk = false;
                             issues.push({
                                 id: u.targetId,
                                 code: 'VERIFY_REPLACEMENT_MISSING',
@@ -367,69 +374,81 @@ export async function verifyExecutedPlan(
             }
 
             // Verify first and last non-fence lines to catch head or tail truncation.
-            // For single-line @@ text edits where non-empty replacement tokens were already literally
-            // verified above, only require non-empty live content (avoiding false failures when a
-            // hybrid line mixes newly inserted Markdown markup with existing TextMark spans).
-            const expectedLines = nonFenceLines(expectedNorm);
-            const verifiedSingleLineTextOp =
-                Boolean(u.preview.replacements?.some((r) => r.newText.replace(/\r\n/g, '\n').replace(/\u200b/g, '').trim().length > 0)) &&
-                expectedLines.length === 1;
-            if (verifiedSingleLineTextOp) {
-                if (liveNorm.length === 0) {
-                    issues.push({
-                        id: u.targetId,
-                        code: 'VERIFY_CONTENT_MISMATCH',
-                        message: `Live block ${u.targetId} became unexpectedly empty after @@ text update.`
-                    });
-                }
-            } else if (expectedLines.length > 0) {
-                const firstLine = expectedLines[0]!;
-                const lastLine = expectedLines[expectedLines.length - 1]!;
-                let firstOk = tokenObservedInLive({
-                    liveNorm,
-                    livePlain,
-                    token: firstLine,
-                    allowMarkupStrip: !isCodeOrMath
-                });
-                if (!firstOk) {
-                    firstOk = tokenObservedInLive({
+            // If an @@ text replacement was legitimately re-serialized across md/textmark (creating a
+            // hybrid expected line combining new Markdown with untouched TextMark spans), verify every
+            // untouched prefix/suffix fragment of that line against live read-back rather than skipping the line.
+            const verifyExpectedLine = async (line: string): Promise<boolean> => {
+                if (
+                    tokenObservedInLive({
                         liveNorm,
                         livePlain,
-                        altLiveNorm: await getAltLiveNorm(),
-                        token: firstLine,
-                        allowMarkupStrip: false
-                    });
+                        token: line,
+                        allowMarkupStrip: !isCodeOrMath
+                    })
+                ) {
+                    return true;
                 }
-                if (!firstOk) {
+                const altNorm = await getAltLiveNorm();
+                if (
+                    tokenObservedInLive({
+                        liveNorm,
+                        livePlain,
+                        altLiveNorm: altNorm,
+                        token: line,
+                        allowMarkupStrip: false
+                    })
+                ) {
+                    return true;
+                }
+                if (usedAltSerialization && allReplacementsOk && !isCodeOrMath && altVerifiedTokens.length > 0) {
+                    let segments = [line];
+                    let matchedAny = false;
+                    for (const tok of altVerifiedTokens) {
+                        const nextSegments: string[] = [];
+                        for (const seg of segments) {
+                            const idx = seg.indexOf(tok);
+                            if (idx === -1) {
+                                nextSegments.push(seg);
+                            } else {
+                                matchedAny = true;
+                                nextSegments.push(seg.slice(0, idx), seg.slice(idx + tok.length));
+                            }
+                        }
+                        segments = nextSegments;
+                    }
+                    if (matchedAny) {
+                        const untouched = segments.map((s) => s.trim()).filter((s) => s.length > 0);
+                        return untouched.every((frag) =>
+                            tokenObservedInLive({
+                                liveNorm,
+                                livePlain,
+                                altLiveNorm: altNorm,
+                                token: frag,
+                                allowMarkupStrip: true
+                            })
+                        );
+                    }
+                }
+                return false;
+            };
+
+            const expectedLines = nonFenceLines(expectedNorm);
+            if (expectedLines.length > 0) {
+                const firstLine = expectedLines[0]!;
+                const lastLine = expectedLines[expectedLines.length - 1]!;
+                if (!(await verifyExpectedLine(firstLine))) {
                     issues.push({
                         id: u.targetId,
                         code: 'VERIFY_CONTENT_MISMATCH',
                         message: `Leading expected content ("${firstLine.slice(0, 32)}") was not observed in live block ${u.targetId}.`
                     });
                 }
-                if (lastLine !== firstLine) {
-                    let lastOk = tokenObservedInLive({
-                        liveNorm,
-                        livePlain,
-                        token: lastLine,
-                        allowMarkupStrip: !isCodeOrMath
+                if (lastLine !== firstLine && !(await verifyExpectedLine(lastLine))) {
+                    issues.push({
+                        id: u.targetId,
+                        code: 'VERIFY_TRUNCATION_SUSPECTED',
+                        message: `Trailing expected content ("${lastLine.slice(-32)}") was not observed in live block ${u.targetId}; possible silent truncation.`
                     });
-                    if (!lastOk) {
-                        lastOk = tokenObservedInLive({
-                            liveNorm,
-                            livePlain,
-                            altLiveNorm: await getAltLiveNorm(),
-                            token: lastLine,
-                            allowMarkupStrip: false
-                        });
-                    }
-                    if (!lastOk) {
-                        issues.push({
-                            id: u.targetId,
-                            code: 'VERIFY_TRUNCATION_SUSPECTED',
-                            message: `Trailing expected content ("${lastLine.slice(-32)}") was not observed in live block ${u.targetId}; possible silent truncation.`
-                        });
-                    }
                 }
             }
         }
