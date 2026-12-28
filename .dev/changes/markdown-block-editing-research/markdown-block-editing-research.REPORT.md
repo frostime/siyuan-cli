@@ -4,7 +4,7 @@
 - **环境**：`siyuan-cli` 项目 `.siyuan-cli.yaml` 指向 dev workspace（`H:\Project_Active\SiYuanDevSpace`），SiYuan `3.8.10`；Lute 版本从 `kernel/go.mod` 读到 `github.com/88250/lute v1.7.9-0.20261109055119-18fb7e8f8a9f`（commit `18fb7e8f8a9f`）。
 - **状态**：研究快照。本目录未修改仓库源码；实验产生的文档位于 dev workspace 的 `TEMP` 笔记本，为可丢弃夹具。
 - **本文档只记录**：做过的实验、观察到的结果、读过的源码/文档/项目路径，以及明确的未验证项。推测与未证实解释会单独标注。
-- **相关 change**：后续 Block Patch 实现、验收与独立核查见 `.dev/changes/block-patch/`（[README](../block-patch/README.md)、[handover](../block-patch/handover/R1-edit-acceptance.HANDOVER.md) `## Extra`、[AUDIT](../block-patch/audit/R1-edit-acceptance.AUDIT.md)）。
+- **相关 change**：后续 Block Patch 实现、验收与独立核查见 `.dev/changes/block-patch/`（[README](../block-patch/README.md)、[AUDIT](../block-patch/audit/R1-edit-acceptance.AUDIT.md)）。
 
 ## 0. 背景问题（用户提出的调研目标）
 

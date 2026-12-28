@@ -2,7 +2,7 @@
 
 - **日期**：2026-12-27（UTC+08:00）
 - **核查来源 session**：`.pi/sessions/2026-12-26T08-31-54-595Z_01a2b17a-56e2-76ec-9391-41c969d0842e.jsonl`（前期内核调研 session 的延续；2026-12-27 在本次核查中继续写入）
-- **核查范围**：[R1-edit-acceptance.HANDOVER.md](../handover/R1-edit-acceptance.HANDOVER.md)、[TARGET-SPEC](../block-patch.TARGET-SPEC.md)、[METHOD](../block-patch.METHOD.md)、`feat/block-patch` 的代码与 bundled skill。
+- **核查范围**：R1-edit-acceptance.HANDOVER.md（整理前基线 `d0a2773`）、[TARGET-SPEC](../block-patch.TARGET-SPEC.md)、block-patch.METHOD.md（整理前基线 `d0a2773`）、`feat/block-patch` 的代码与 bundled skill。
 - **做法**：只读代码 + 运行 CLI 做实测。未修改源码；未修改 handover 的 `consumed: false`。真实写入只在 dev 3.8.10 的 `TEMP` 笔记本中新建的一次性夹具上执行，测试后已删除。
 - **基线**：`main` `10661ad`；`feat/block-patch` HEAD `5e7cb59`（代码至 `bde4b95`）。
 - **全量测试**：`pnpm run test` → **351/351 通过**（约 121s）。
@@ -104,9 +104,9 @@
 
 ## 5. 材料
 
-- [Handover](../handover/R1-edit-acceptance.HANDOVER.md)
+- [README](../README.md)
 - [TARGET-SPEC](../block-patch.TARGET-SPEC.md)
-- [METHOD](../block-patch.METHOD.md)
+- [TEST-RECORDS](../block-patch.TEST-RECORDS.md)
 - 代码：`src/tool/builtins/{patch,get-block-content,update-block,brute-edit,checkpoint-doc}.ts`、`src/tool/patch/*`、`src/tool/edit-tree.ts`、`src/shared/block-safety.ts`、`src/api/endpoints/block/{updateBlock,batchUpdateBlock}.ts`、`src/api/guard.ts`
 - Skill：`skills/siyuan-cli/{SKILL.md,recipes/edit-content.md,recipes/read-content.md}`
 - 前期调研报告：`.dev/changes/markdown-block-editing-research/markdown-block-editing-research.REPORT.md`

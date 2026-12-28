@@ -11,7 +11,7 @@
 | 写入 API 能否接受 TextMark？IAL 会挂到哪里？ | 预调研 §3.2、§3.3、§4：块级和行内 IAL 的位置、可解析语法、写入端点 | [25 对 DOM 对照](../spike/R2-inline-roundtrip.SPIKE.md)：在旧段落中只改无关词，再经 `update-block` 写回 |
 | Tabs、表格、脑图如何表达？ | 预调研 §3.5、§3.9–3.11；§6.2 是**旧版**整篇重写实验 | [R1 真实验收 §2](R1-edit-acceptance.AUDIT.md) 已验证能单改页签内段落。本轮没有重测 Tabs |
 | 为什么做 Patch 而不是整篇替换？ | 预调研 §6、§8；[目标与验收](../block-patch.TARGET-SPEC.md) | 对照 `@@ text` 和整块替换，找出谁负责保留未编辑内容 |
-| 哪些意见仍有效？ | [R1 审计 §3.1](R1-edit-acceptance.AUDIT.md) 及 [Gemini 交叉审查](R1-review-and-design-alignment.REPORT.md) 是当时的判断 | 下文区分已复现缺陷、历史结论修正、用户提议和未实施建议 |
+| 哪些意见仍有效？ | [R1 审计 §3.1](R1-edit-acceptance.AUDIT.md) 及 Gemini 交叉审查（整理前基线 `d0a2773`）是当时的判断 | 下文区分已复现缺陷、历史结论修正、用户提议和未实施建议 |
 
 ## 1. 编辑操作决定要保留什么
 
