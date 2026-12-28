@@ -7,7 +7,7 @@ summary: Choose the right edit path by intent, inspect only what is needed, appl
 
 Make the smallest change that preserves existing block IDs and attributes. Confirm the workspace with `siyuan-cli current which`. Resolve titles, keywords, and human paths to stable IDs first (`recipes/find-target.md`), and ask before ambiguous or unconfirmed destructive writes. `--yes` is not a safety check.
 
-Gather only the context your edit is missing. Creating a document or appending to a known parent needs no prior read. To replace a unique phrase inside a confirmed document, omit the block ID on `@@ text` in `tool patch`. Check `tool get-block-info <id>` when you need document structure or special-block IDs; run a bounded `tool get-block-content <id> --edit true` when you need leaf block IDs, physical nesting, or editable source.
+Gather only the context your edit is missing. Creating a document or appending to a known parent needs no prior read. To replace a unique phrase inside a confirmed document, omit the block ID on `@@ text` in `tool patch`. Check `tool get-block-info <id>` when you need document structure or special-block IDs; run a bounded `tool get-block-content <id> --edit true` when you need leaf block IDs, physical nesting (`i` list items vs `p` paragraphs), capability markers (`[textmark-required]`, `[anchor-only]`), or editable source.
 
 # Choose a write path
 
@@ -29,8 +29,6 @@ Use `@stdin` or `@file:./path` for multiline input. Relative anchored inserts de
 
 # Batched document edits (`tool patch`)
 
-Inspect the document with `tool get-block-content <doc-id> --edit true` when you need real block IDs, physical nesting (`i` list items vs `p` paragraphs), or capability markers (`[textmark-required]`, `[anchor-only]`).
-
 Submit a declarative patch against the original document state. Replace the sample IDs below with real IDs from your document:
 
 ```bash
@@ -51,11 +49,10 @@ Prefer `--patch @stdin` or `--patch @file:./changes.patch`; an inline `--patch` 
 
 ## Patch verbs
 
-- `@@ text [block-id] [textmark]` followed by `<<<` / `===` / `>>>` — replace a unique literal substring inside a leaf block. Use longer delimiters (`<<<<` / `====` / `>>>>`) when content contains `===` or `>>>`.
-- `@@ set <leaf-id> [textmark]` followed by the complete new single-block body (`p`, `h`, `c`, `m` only). Blocks marked `[textmark-required]` must include `textmark`.
-- `@@ set-container <container-id> [textmark]` followed by the replacement container body. High-risk: SiYuan re-pins child IDs by position, so never use `set-container` to move blocks.
-- `@@ before <id>`, `@@ after <id>`, `@@ prepend <container-id>`, `@@ append <container-id>` followed by Markdown (multi-block allowed).
-- `@@ delete <block-id>` with no body. High-risk.
+- `@@ text [block-id] [textmark]` uses the `<<<` / `===` / `>>>` delimiters shown above; lengthen all three equally when the content contains them.
+- `@@ set <leaf-id> [textmark]` (`p`, `h`, `c`, `m` only) and `@@ set-container <container-id> [textmark]` take the complete new body on the following lines. `set-container` reassigns child IDs by position; never use it to move blocks.
+- `@@ before <id>`, `@@ after <id>`, `@@ prepend <container-id>`, and `@@ append <container-id>` take new Markdown (multiple blocks allowed).
+- `@@ delete <block-id>` takes no body.
 
 ## Source matching, format, and unsupported blocks
 
@@ -77,15 +74,7 @@ Multi-step patches are not atomic. Plans that combine updates or inserts with de
 
 # Whole-block leaf replacement (`tool update-block`)
 
-Use `tool update-block` when you intentionally supply the complete new body of known leaf blocks (`p`, `h`, `c`, `m`), rather than raw `block.updateBlock` or `block.batchUpdateBlock` which erase block attributes.
-
-`tool update-block` saves and restores supported block-level attributes and defaults `lockType=true` per item (pass `"lockType": false` per item only for intentional leaf type changes). Inline styles, inline memos, and span attributes belong to body content. `--dry-run` warns when a target requires TextMark. Pass ordinary Markdown for plain blocks, or pass TextMark read via `recipes/read-content.md` when preserving rich inline content.
-
-```bash
-siyuan-cli tool update-block --blocks @stdin <<'EOF'
-[{"id":"20241016135350-a1b2c3d","data":"Replacement content."}]
-EOF
-```
+When you supply the complete new body of known leaf blocks (`p`, `h`, `c`, `m`), pass `tool update-block --blocks @stdin` a JSON array of `{id,data}` items; one call may span documents. Each `data` replaces the full body, while supported block attributes are restored (raw `block.updateBlock` / `block.batchUpdateBlock` erase them). Inline styles, inline memos, and span attributes are body content: include them in `data` as TextMark (see `recipes/read-content.md`) if they must survive. `lockType` defaults to true; set `"lockType": false` on an item only to change its type on purpose. Preview with `--dry-run`, which also flags targets that need TextMark.
 
 # Whole-document draft overwrite (`tool brute-edit`)
 
@@ -95,8 +84,10 @@ Before overwriting, run `checkpoint-doc` once and verify `data.localRecovery.sta
 
 # Verification
 
-`tool patch` verifies updated, inserted, and deleted blocks against the live tree automatically. Wait 1–2 seconds only before follow-up SQL, backlink, or export queries.
+`tool patch` verifies updated, inserted, and deleted blocks against the live tree automatically.
 
-`update-block`, `brute-edit`, and direct `api block.*` writes do not verify automatically. For a known leaf block or a newly returned block ID after an append, verify with `tool get-block-content <block-id> --range self --edit true`. When verifying an append or rewrite via the parent or document ID without a new block ID, remember `--range self` on a document returns only its title and `--range children` reads only the first 30 blocks by default—paginate to the tail or pass `--limit=-1` to observe appended content. Wait 1–2 seconds before SQL-backed reads.
+`update-block`, `brute-edit`, and direct `api block.*` writes do not verify automatically. For a known leaf block or a newly returned block ID after an append, verify with `tool get-block-content <block-id> --range self --edit true`. When verifying an append or rewrite via the parent or document ID without a new block ID, remember `--range self` on a document returns only its title and `--range children` reads only the first 30 blocks by default—paginate to the tail or pass `--limit=-1` to observe appended content.
+
+After any write, wait 1–2 seconds before SQL, backlink, or export queries.
 
 For `ENDPOINT_DENIED`, `CONTENT_DENIED`, or approval requirements, see `cli-usage/permission.md`.

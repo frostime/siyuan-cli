@@ -25,23 +25,21 @@ Default range is `self` for leaf blocks and `children` for documents, headings, 
 
 ## Get the source for a patch
 
-Compact `--edit true` output injects `@@<id>@@<type>` markers and 2-space nesting indentation, and shows header summaries rather than full markup for containers outside `--range self`. Never write compact edit output back directly.
+Edit-view markers (`@@<id>@@<type>`), nesting indentation, and the header summaries shown for containers outside `--range self` are not source. Never write compact edit output back.
 
-To inspect exact unindented body text (without trailing block IAL) for a leaf block or a non-document `--range self` target, use JSON output:
+For the exact body of one non-document block, read it with `--range self` in JSON (without `self`, a heading returns its whole section):
 
 ```bash
 siyuan-cli tool get-block-content 20241016135350-a1b2c3d --range self --edit true --print json
 ```
 
-Read `data.blocks[].body`, and compare `data.format` (the view format returned) with `data.blocks[].editMode` (the block's recommended capability). If `editMode` is `"textmark"` while `data.format` is `"md"`, re-read with `--format textmark` before taking `body`.
+Take `data.blocks[].body` (unindented, without the trailing block IAL). `data.format` is the format actually returned; `data.blocks[].editMode` is the block's recommended format. If `editMode` is `"textmark"` while `data.format` is `"md"`, re-read with `--format textmark` before using `body`.
 
-Raw kernel reads via `api block.getBlockKramdown` or `api block.getBlockKramdowns` (adding `--mode textmark` when needed) include a trailing `{: id="..." updated="..."}` block IAL line; exclude that trailing block IAL before passing source into `patch`. Use `api block.getBlockDOM --id <id>` for read-only native DOM inspection.
+Raw `api block.getBlockKramdown` / `api block.getBlockKramdowns` reads (add `--mode textmark` when needed) end with a `{: id="..." updated="..."}` block IAL line; drop it before passing source to `patch`. Use `api block.getBlockDOM --id <id>` only for read-only DOM inspection.
 
 ## Continue an incomplete read
 
-When an edit view is truncated (`truncated: true`), follow `next:` or pass JSON `nextCursor` as `--cursor <id>` with the **original anchor and range**. `children` and `after` advance; `before` moves backward. Do not reuse a nested cursor ID as a new sibling anchor, and restart the read if the tree changed. For `context`, increase `--limit` instead.
-
-If `CONTENT_FILTERED` appears, permission rules hid some items. Report the partial view and never infer absence.
+When an edit view is truncated, rerun it with the original anchor, range, and flags plus `--cursor <nextCursor>` (from `next:` or JSON `nextCursor`; it is not a new anchor). For `context`, increase `--limit` instead. Restart if the tree changes.
 
 # Reference navigation
 
@@ -52,7 +50,7 @@ If `CONTENT_FILTERED` appears, permission rules hid some items. Report the parti
 
 - Block not found: confirm workspace, re-resolve via `recipes/find-target.md`, or check whether the ID belongs to another workspace.
 - Too large: reduce `--limit`, read a narrower `context`/`before`/`after` window, or inspect by section.
-- Filtered: report the partial view; ask for a narrower target or permission adjustment only if the task cannot finish from visible content.
+- Filtered (`CONTENT_FILTERED`): permission rules hid some items. Report the partial view and never infer absence; ask for a narrower target or permission adjustment only if the task cannot finish from visible content.
 
 # Related docs
 
