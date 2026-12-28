@@ -109,6 +109,7 @@ Format: `- [name](docs/<file>) — one-line summary`
 -->
 
 - [EndpointSchema](docs/endpoint-schema.md) — Authored contract for endpoint identity, classification/severity metadata, guard coupling, CLI semantics, output precedence, and cache boundaries
+- [content-editing-model](docs/content-editing-model.md) — Read before changing content read/write tools, format classification, pre-write guards, or post-write verification; defines block layers, write boundaries, source fidelity, and review criteria
 - [permission-model](docs/permission-model.md) — Permission engine architecture: rule-list model, two-phase evaluation, tool-level enforcement, bypassPermission, rule cascade, project override semantics, and approval effect semantics
 - [error-model](docs/error-model.md) — Process-level error contract: structured stderr output, exit categories, agent handling, and framework warnings
 - [process-binding](docs/process-binding.md) — Read when changing the experimental workspace-binding algorithm, process observation, runtime support, or related failure handling; covers motivation, scope identity, lifecycle, evidence, and revalidation
