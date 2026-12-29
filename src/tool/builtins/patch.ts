@@ -328,11 +328,12 @@ Use --dry-run for a preview without a saved plan.
 Use --patch @stdin or --patch @file:path (in PowerShell quote '@stdin' / '@file:path'; an inline flag needs @@@ on its first header because the CLI escapes a leading @).
 Delete, set-container, and replace always require plan confirmation; run tool checkpoint-doc <doc-id> explicitly before high-risk edits (tool patch never creates a checkpoint implicitly). Never replay a consumed or partially failed plan—re-read live state first.
 Supported verbs: text [id] [textmark], set <leaf-id> [textmark], set-container <container-id> [textmark], replace <start-id>..<end-id>, before/after/prepend/append <id>, delete <id>.
+Only @@ text uses <<< / === / >>> delimiters; set, set-container, replace, and before/after/prepend/append take raw content directly on the following lines.
 Full guide: siyuan-cli skill read recipes/edit-content.md`,
         examples: [
             {
                 command:
-                    "siyuan-cli tool patch 20241016135347-zlrn2cz --patch @stdin <<'EOF'\n@@ text\n<<<\nold phrase\n===\nnew phrase\n>>>\nEOF",
+                    "siyuan-cli tool patch 20241016135347-zlrn2cz --patch @stdin <<'EOF'\n@@ text\n<<<\nold phrase\n===\nnew phrase\n>>>\n\n@@ after 20241016135350-a1b2c3d\nNew follow-up paragraph.\nEOF",
                 description: 'Preview and save a confirmable edit plan (no SiYuan writes yet)'
             },
             {
