@@ -54,7 +54,7 @@ README.md / README.zh-CN.md               modify grouped        local edit：现
 | `recipes/edit-content.md` | 从同一个例子演示改字选 `p`、添同级项选 `i`，区分借标题定位和真的修改多块；预览后如何继续 | 不把 `brute-edit` 作为匹配失败的退路，不复述整个 Help |
 | `siyuan-guide/markdown.md` | 保留原生 API 的 MD/TextMark/IAL 规则，指出默认编辑视图已代选 | 不把原生 `mode` 选择变成日常必做步骤 |
 
-### 风险提示的教学边界（仅在 I6 通过后）
+### 风险提示的教学边界（I6，已纳入 A1）
 
 只在 `recipes/read-content.md` 的已有例子中加一条带提示的块，配一句解释即可，不在入口和各命令重复铺开：
 

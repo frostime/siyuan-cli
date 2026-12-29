@@ -1,7 +1,7 @@
 ---
 title: Block Patch 子任务首次交接：从日常读写设计评议继续
 created: 2026-12-29T16:54:31+08:00
-consumed: false # Reader: set to true once you have read this. Questions about missing context go under "Clarifications".
+consumed: true # Reader: set to true once you have read this. Questions about missing context go under "Clarifications".
 ---
 
 ## Assume Reader

@@ -10,7 +10,7 @@
 
 R2 采用普通内容优先 MD、必要时 TextMark 的规则。`@@ text` 可以跨行但不跨块，不屏蔽 URL、引用或行内属性；`@@ set` / `update-block` 由调用方提供完整正文。计划确认与权限审批、显式 `checkpoint-doc` 互相独立。现行契约见[读写设计规范](../../docs/content-editing-model.md)。
 
-**继续工作请进入子 change [block-patch-agent-workflow](../block-patch-agent-workflow/README.md)（lai #46）。** 运行代码基线 `d7fd843` 通过 typecheck、build 和 357 项测试，但旧界面的读写选源不一致，Agent 试用也暴露了确认时重交 Patch 等问题。父目录保留[验证记录](block-patch.TEST-RECORDS.md)与[当时的问题清单](block-patch.PENDING-ISSUES.md)，不把旧原型或历史建议当作下一步实施计划。
+**继续工作请进入子 change [block-patch-agent-workflow](../block-patch-agent-workflow/README.md)（lai #46）。** 连续同级区间替换（`@@ replace`）已独立拆至 [block-patch-range-replace](../block-patch-range-replace/README.md)（待排期，不阻塞当前版本）。运行代码基线 `d7fd843` 通过 typecheck、build 和 357 项测试，但旧界面的读写选源不一致，Agent 试用也暴露了确认时重交 Patch 等问题。父目录保留[验证记录](block-patch.TEST-RECORDS.md)与[当时的问题清单](block-patch.PENDING-ISSUES.md)，不把旧原型或历史建议当作下一步实施计划。
 
 ## 历史会话索引
 
