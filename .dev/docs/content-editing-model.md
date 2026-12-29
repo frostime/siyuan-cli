@@ -1,10 +1,11 @@
 ---
 name: content-editing-model
 description: "Cross-module design model for reading, inspecting, and editing SiYuan content: block layers, write boundaries, source fidelity, execution guarantees, and review criteria for future changes."
-updated: 2026-12-28
+updated: 2026-12-29
 scope:
   - /src/shared/block-safety.ts
   - /src/tool/edit-tree.ts
+  - /src/tool/edit-view.ts
   - /src/tool/patch/**
   - /src/tool/builtins/get-block-info.ts
   - /src/tool/builtins/get-block-content.ts
@@ -51,16 +52,16 @@ Physical tree structure differs from SQL's indexed hierarchy. In SiYuan's AST, a
 |---|---|---|
 | Comprehension | `tool get-block-content` (default) | SQL `blocks` / `block.getChildBlocks` |
 | Discovery & overview | `tool locate-block`, `tool get-block-info`, search/filetree APIs | SQL index (+ live single-block check in `get-block-info`) |
-| Preparing edits | `tool get-block-content --edit true` (`--format md\|textmark`) | SQL root lookup, then live tree (`getDocBlocksOrders`, `getBlockTreeInfos`, `getBlockKramdowns`, `batchGetBlockAttrs`); heading `children` uses `getChildBlocks` |
+| Preparing edits | `tool get-block-content --edit true` (default `auto`; optional `--format md\|textmark`) | SQL root lookup, live tree (`getDocBlocksOrders`, `getBlockTreeInfos`, `getBlockKramdowns`, `batchGetBlockAttrs`), plus bounded permission-filtered `refs` hints; heading `children` uses `getChildBlocks` |
 | Verifying writes | `src/tool/patch/verify.ts`, `getBlockKramdowns`, `getBlockDOM` | Live memory tree |
 
 SiYuan updates its SQLite index asynchronously after writes. SQL is appropriate for search, discovery, document summaries, and bounded auxiliary checks such as inbound-ref queries that fail closed on truncation. It cannot serve alone as a freshness proof or post-write verification source.
 
 `tool get-block-info` (`src/tool/builtins/get-block-info.ts`) provides optional hints rather than a mandatory write step or permission gate. For single blocks, it checks live TextMark source to report `contentFormat` (`md`, `textmark`, or `anchor-only`), noting for containers that the check covers only the container itself. For documents, it summarizes indexed `special structures` and `textmark recommended` buckets with deduplicated, permission-filtered sample block IDs. Missing, filtered, or failed index queries never imply that a document is safe for plain Markdown.
 
-Plain reading views and edit views serve different purposes. Default `get-block-content` output is intentionally compact and need not be editable or lossless: `blocks.markdown` and `getChildBlocks` flatten `tabs` and drop layout metadata. In `get-block-content --edit true`, compact text injects `@@<id>@@<type>` markers and nesting indentation to distinguish list items (`i`) from child paragraphs (`p`), and neither belongs to block source. Containers outside `--range self` and document roots show only header summaries rather than full subtree markup.
+Plain reading views and edit views serve different purposes. Default `get-block-content` output is intentionally compact and need not be editable or lossless: `blocks.markdown` and `getChildBlocks` flatten `tabs` and drop layout metadata. In `get-block-content --edit true`, compact text renders indented `[type ID ...]` block headers (`src/tool/edit-view.ts`) to distinguish list items (`i`) from child paragraphs (`p`), while multiline leaf bodies start verbatim at column 0 without tree indentation. Containers outside `--range self` show only their own syntax markers (such as `- [x]`, `>`, `{{{col`, `::: tabs`), and document roots show only titles. Advisory `ref` and `custom-attr` header tags signal known visible inbound refs and own `custom-*` attributes (degrading gracefully on SQL denial or truncation; absence never implies safe deletion).
 
-To read a heading block itself instead of its section, callers pass `--range self`. Under `--edit true --print json`, `data.format` reports the view format actually returned (`md` or `textmark`), while each block's `data.blocks[].editMode` reports its recommended capability. Unindented body text without trailing block IAL is available in `data.blocks[].body` for leaf blocks or a non-document `--range self` target (a document `--range self` read returns only the title). If a block is marked `textmark-required` (`editMode: "textmark"`) while `data.format` is `md`, callers must re-read it with `--format textmark` before taking `body` as editable source.
+To read a heading or container block itself instead of its children, callers pass `--range self`. Under `--edit true --print json`, `data.format` reports the view selection policy (`"auto"` by default, or explicit `"md"` / `"textmark"`), `data.blocks[].format` reports the actual format returned for each full body (`"md"`, `"textmark"`, or `null` for summaries/titles), and `data.blocks[].editMode` reports block capability. Unindented verbatim body text without trailing block IAL is available in `data.blocks[].body` for leaf blocks or a non-document `--range self` target (a document `--range self` read returns only the title). Default `auto` mode uses the exact same `resolveTextWriteMode` rule as `tool patch @@ text`, so default edit-view bodies match `@@ text` without a second read.
 
 ## Choosing the write boundary
 

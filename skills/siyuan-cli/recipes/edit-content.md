@@ -7,7 +7,7 @@ summary: Choose the right edit path by intent, inspect only what is needed, appl
 
 Make the smallest change that preserves existing block IDs and attributes. Confirm the workspace with `siyuan-cli current which`. Resolve titles, keywords, and human paths to stable IDs first (`recipes/find-target.md`), and ask before ambiguous or unconfirmed destructive writes. `--yes` is not a safety check.
 
-Gather only the context your edit is missing. Creating a document or appending to a known parent needs no prior read. To replace a unique phrase inside a confirmed document, omit the block ID on `@@ text` in `tool patch`. Check `tool get-block-info <id>` when you need document structure or special-block IDs; run a bounded `tool get-block-content <id> --edit true` when you need leaf block IDs, physical nesting (`i` list items vs `p` paragraphs), capability markers (`[textmark-required]`, `[anchor-only]`), or editable source.
+Gather only the context your edit is missing. Creating a document or appending to a known parent needs no prior read. To replace a unique phrase inside a confirmed document, omit the block ID on `@@ text` in `tool patch` and verify the preview. Check `tool get-block-info <id>` when you need document structure or special-block IDs; run a bounded `tool get-block-content <id> --edit true` when you need block IDs, physical nesting (`i` list items vs `p` paragraphs), advisory `ref`/`custom-attr` hints, or exact per-block editable source.
 
 # Choose a write path
 
@@ -56,19 +56,19 @@ Prefer `--patch @stdin` or `--patch @file:./changes.patch`; an inline `--patch` 
 
 ## Match the editable source
 
-`@@ text` searches the block's source, not just visible text. The old string must occur exactly once in the specified block, or in the document if you omit the block ID. It can span lines but not blocks. If a word occurs in both a link label and its URL, include enough surrounding source to distinguish them.
+`@@ text` searches one leaf block's editable source, not just visible text. The old string must occur exactly once in the specified block, or in the document if you omit the block ID. It can span lines inside one block (such as multiline code) but never across blocks. If you need a heading only to disambiguate a paragraph, read `--edit true` (or check `AMBIGUOUS_MATCH` candidates) and target that paragraph's ID—do not include the heading in `@@ text` and never fall back to `brute-edit` because a cross-block match failed.
 
-`@@ text` uses Markdown by default and switches to TextMark for `[textmark-required]` blocks. Add `textmark` to force that format on an ordinary block. Use one format per block. For `@@ set`, specify `textmark` explicitly on `[textmark-required]` blocks. See `recipes/read-content.md` for exact source and `siyuan-guide/markdown.md` for syntax.
+Default `get-block-content --edit true` and default `@@ text` select the same per-block source automatically (`md` for ordinary blocks, `textmark` for blocks tagged `textmark` such as `inline-memo`). You do not need to re-read with `--format textmark` or pass `textmark` on `@@ text` unless you intentionally force TextMark on an ordinary block. For `@@ set`, still specify `textmark` explicitly on `textmark` blocks. In lists, edit text on the paragraph (`p`) and insert a sibling list item after the item (`i`).
 
 URLs, references, inline code, math, and span attributes are editable. The trailing block IAL and outer code or math fences are not. Paragraphs and headings reject standalone `{: ...}` lines.
 
-Use `[anchor-only]` blocks as `before` or `after` anchors; edit their contents in SiYuan. If `@@ after` rejects a folded heading, unfold it or choose a sibling at the intended position.
+Use `anchor-only` blocks as `before` or `after` anchors; edit their contents in SiYuan. If `@@ after` rejects a folded heading, unfold it or choose a sibling at the intended position.
 
 ## Execution flow, high-risk confirmation, and failures
 
-1. **Prepare and inspect.** Default `tool patch` validates the batch and saves a 15-minute single-use plan (`PLAN READY: ep_...`) without modifying SiYuan. Review the preview to confirm which blocks matched and what will change. Pass `--dry-run` to preview without saving, or `--apply` to run low-risk plans directly (`delete` and `set-container` always stop at `PLAN READY`).
+1. **Prepare and inspect (omit `--dry-run` when you plan to confirm).** Default `tool patch` validates the batch and saves a 15-minute single-use plan (`PLAN READY: ep_...`) without modifying SiYuan. Review the preview (including `near <heading>` context and insertion slot) to confirm you targeted the intended block, then run `siyuan-cli tool patch --confirm <plan-id>` without re-submitting the patch. Use `--dry-run` only for a throwaway check without saving a plan, or `--apply` to run low-risk plans directly (`delete` and `set-container` always stop at `PLAN READY`).
 2. **Create a checkpoint for high-risk plans.** Before confirming a plan with `delete` or `set-container`, run `siyuan-cli tool checkpoint-doc <doc-id> --print json` once per edit group (`tool patch` never creates a checkpoint implicitly). Confirm `data.localRecovery.status` is `"created"`; kernel history (`data.kernelHistory.status`) is requested when supported and can succeed or fail independently.
-3. **Confirm the plan.** Run `siyuan-cli tool patch --confirm <plan-id>`. Confirming a plan ID authorizes the staged edits only; permission policy and broker approval are evaluated separately (`cli-usage/permission.md`), and live freshness is re-checked afterward. Concurrent edits or document moves fail as `PLAN_STALE` with zero writes.
+3. **Confirm the plan.** Run `siyuan-cli tool patch --confirm <plan-id>`. Confirming a plan ID authorizes the staged edits only; permission policy and broker approval are evaluated separately (`cli-usage/permission.md`), and live freshness is re-checked afterward. Concurrent edits or document moves fail as `PLAN_STALE` with zero writes—re-read live state and prepare a fresh plan instead of presenting a new plan as the earlier one.
 
 Multi-step patches are not atomic. Plans that combine updates or inserts with deletes verify preceding writes before calling `deleteBlock`. On `PATCH_PARTIAL_FAILURE` or `PATCH_VERIFICATION_FAILED`, writes may already have occurred and the plan is consumed—never replay it. Re-read live state with `tool get-block-content <doc-id> --edit true` before preparing a new patch.
 

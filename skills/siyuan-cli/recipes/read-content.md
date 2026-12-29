@@ -19,27 +19,45 @@ Default range is `self` for leaf blocks and `children` for documents, headings, 
 ## Choose a view
 
 - Default `tool get-block-content <id>` returns compact Markdown for comprehension (`--- BEGIN BLOCK CONTENT ---`). It is not lossless for structures such as `tabs` or inline metadata.
-- Pass `--showId true` for lightweight ID annotations in citations or search-hit context outside edit view. Never write annotated output back.
-- Use `--edit true` when you need the physical block tree or editable source. It distinguishes list items (`i`) from their paragraphs (`p`) and marks `[textmark-required]` and `[anchor-only]` blocks. Read in `md` by default. Use `--format textmark` for a `[textmark-required]` block or when matching `@@ text <id> textmark`.
-- Pass `--bodyOnly true` only to strip the metadata header and BEGIN marker. It does not remove `--showId` or `--edit` annotations and does not guarantee lossless or unfiltered output.
+- Pass `--showId true` for lightweight `@@id@@type` annotations in citations or search-hit context outside edit view. Never write annotated output back.
+- Use `--edit true` when you need the physical block tree or editable source. It renders indented `[type ID]` block headers, container markers (`- [x]`, `>`, `{{{col`, `::: tabs`), and verbatim leaf bodies auto-selected per block (`md` for ordinary blocks, `textmark` for rich inline/tabs — matching `tool patch @@ text`). Pass `--format md` or `--format textmark` only when you explicitly want to override auto selection.
+- Pass `--bodyOnly true` only to strip the metadata header. It does not remove `--showId` or `--edit` markers and does not guarantee lossless or unfiltered output.
 
-## Get the source for a patch
+## Read the edit view and get exact source
 
-Edit-view markers (`@@<id>@@<type>`), nesting indentation, and the header summaries shown for containers outside `--range self` are not source. Never write compact edit output back.
+Only `[type ID]` headers are indented; multiline leaf bodies (such as code blocks) start verbatim on the next line at column 0 without added indentation. Container lines show only their own syntax marker and are not editable leaf source.
 
-Headings default to reading the section rather than the heading itself. To get the exact body of a heading or another non-document block, use `--range self` with JSON output:
+````text
+[p 20261229153005-kcw0s9d ref custom-attr] 小林负责验收。
+[l 20261229153006-nrs28az]
+  [i 20261229153007-5zyfwr1] - [x]
+    [p 20261229153008-p7v1g3c] 联调
+[s 20261229153014-rjh3hwd] {{{col
+  [b 20261229153015-me37qla] >
+    [c 20261229153017-4ad7b19]
+```python
+def positive(xs):
+    return [x for x in xs if x > 0]
+```
+````
+
+- For a list, edit text in the paragraph (`p`) and insert a sibling list item after the item (`i`).
+- `ref` flags a known incoming block reference. `custom-attr` flags custom attributes on this block, not inline formatting. Missing flags do not mean deletion is safe.
+- `textmark` notes that the block uses TextMark source (already shown in default `--edit true`); `anchor-only` blocks cannot be content-edited as Markdown.
+
+Headings default to reading the section rather than the heading itself. To read a heading or container itself, or to get exact programmatic fields, use `--range self --edit true --print json`:
 
 ```bash
 siyuan-cli tool get-block-content 20241016135350-a1b2c3d --range self --edit true --print json
 ```
 
-Take `data.blocks[].body` (unindented, without the trailing block IAL). `data.format` is the format actually returned; `data.blocks[].editMode` is the block's recommended format. If `editMode` is `"textmark"` while `data.format` is `"md"`, re-read with `--format textmark` before using `body`.
+Take `data.blocks[].body` (verbatim without trailing block IAL). `data.format` is `"auto"` by default (or explicit `"md"` / `"textmark"`), `data.blocks[].format` reports the actual format of each full body (`null` for summaries/titles), and `data.blocks[].editMode` reports block capability.
 
 Raw `api block.getBlockKramdown` / `api block.getBlockKramdowns` reads (add `--mode textmark` when needed) end with a `{: id="..." updated="..."}` block IAL line; drop it before passing source to `patch`. Use `api block.getBlockDOM --id <id>` only for read-only DOM inspection.
 
 ## Continue an incomplete read
 
-When an edit view is truncated, rerun it with the original anchor, range, and flags plus `--cursor <nextCursor>` (from `next:` or JSON `nextCursor`; it is not a new anchor). For `context`, increase `--limit` instead. Restart if the tree changes.
+When an edit view is truncated, rerun it with the original anchor, range, and flags plus `--cursor <nextCursor>` (from `next:` or JSON `nextCursor`; it is not a new anchor). If a page starts inside a container (such as a list paragraph), check the header's `ancestors:` line (or JSON `data.ancestors`) for the enclosing `i`/`l` IDs. For `context`, increase `--limit` instead. Restart if the tree changes.
 
 # Reference navigation
 
