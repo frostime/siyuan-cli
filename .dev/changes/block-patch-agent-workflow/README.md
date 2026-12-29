@@ -6,6 +6,8 @@
 
 ## 从这里开始
 
+新会话先读 [R1 交接：继续设计评议](handover/R1-design-review.HANDOVER.md)。已知限制和待确认项以当前 PLAN 与 SHAPE 为准。
+
 1. [目标和使用样例](block-patch-agent-workflow.TARGET-SPEC.md)：判断读取结果能否直接支持用户任务，区分已认可的方向和待定项。
 2. [代码与测试设计](block-patch-agent-workflow.SHAPE.md)：A1 运行行为、compact / JSON 契约、读时风险提示候选，另列可选的区间替换。
 3. [Help 与文档设计](block-patch-agent-workflow.AUTHORING.md)：A2 CLI Help 与 A3 随包 Skill / 文档各自的范围、示例及验证方式。
