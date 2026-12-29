@@ -1,6 +1,6 @@
 # Block patch
 
-- 使用 `change-based-development`；状态：**ongoing** · lai #44。R1/R2 已实现，用户体验验收、合并和发布尚未完成。
+- 使用 `change-based-development`；状态：**done · R1/R2 及子 change 均已实现验收并合入 `quasi-main`（待发版前 README 润色与合入 `main`）** · lai #44。
 - 创建：2026-12-27 09:16 +08:00；整理：2026-12-29 +08:00。分支 `feat/block-patch`，基线 `main` 的 `10661ad`。
 - 整理前快照：`2f8c0eb`。旧原型全文可用 `git show 2f8c0eb:.dev/changes/block-patch/block-patch.PROTOTYPE.md` 回查；更早的 R1/R2 原始交接见 `d0a2773`。
 
@@ -10,7 +10,7 @@
 
 R2 采用普通内容优先 MD、必要时 TextMark 的规则。`@@ text` 可以跨行但不跨块，不屏蔽 URL、引用或行内属性；`@@ set` / `update-block` 由调用方提供完整正文。计划确认与权限审批、显式 `checkpoint-doc` 互相独立。现行契约见[读写设计规范](../../docs/content-editing-model.md)。
 
-**继续工作请进入子 change [block-patch-agent-workflow](../block-patch-agent-workflow/README.md)（lai #46）。** 连续同级区间替换（`@@ replace`）已独立拆至 [block-patch-range-replace](../block-patch-range-replace/README.md)（待排期，不阻塞当前版本）。运行代码基线 `d7fd843` 通过 typecheck、build 和 357 项测试，但旧界面的读写选源不一致，Agent 试用也暴露了确认时重交 Patch 等问题。父目录保留[验证记录](block-patch.TEST-RECORDS.md)与[当时的问题清单](block-patch.PENDING-ISSUES.md)，不把旧原型或历史建议当作下一步实施计划。
+**子 change 均已完成并合入 `quasi-main`**：日常读写体验 [block-patch-agent-workflow](../block-patch-agent-workflow/README.md)（lai #46，done）与连续同级区间替换 [block-patch-range-replace](../block-patch-range-replace/README.md)（`@@ replace`，done）。旧基线 `d7fd843` 的读写选源不一致与确认摩擦均已在子 change 中闭环解决，并经多轮独立黑盒与 6 场景 One-Pass 压测验证。父目录保留[验证记录](block-patch.TEST-RECORDS.md)与[当时的问题清单](block-patch.PENDING-ISSUES.md)作为历史快照。
 
 ## 历史会话索引
 
@@ -24,6 +24,7 @@ R2 采用普通内容优先 MD、必要时 TextMark 的规则。`@@ text` 可以
 | 6 | AGY `ea0820e6-35ff-479f-ae09-d2dba40b82e8` | 12-28 19:07 → 19:12 | 读取 Pi `01a2b862` 写的 `R2-skill-refinement.HANDOVER.md` | 按 58 次实验结论精简 Skill，提交 `ddcf13a`；记录合并测试/自然触发/真实内核写入未测等缺口 | 交给 `01a2b862` 审核，引出最终调整 `d0a2773` | `step:0`、`step:76` |
 | 7 | Pi `01a2bd21-bc9b-70a5-9f2e-e28d49e5dcb8` | 12-28 22:53 → 12-29 | 分支接近完成，用户要求比较当前分支与全局 `siyuan-cli` 0.18.1 | 实机对比行为/体感；整理 Agent interface 案例；发现 `--edit` 格式与 patch 实际格式不一致；本次 session 梳理与整理方案分析 | 产生新的 pending issue；触发本次长任务整合 | `70316953`、`02330e99`、`9508dcfb`、`401f1232` |
 | 8 | Pi `01a2c046-2df5-734b-9bee-280ced5ba121` | 12-29 13:29 起 | 用户要求回到日常任务评议目标，指出 Agent 会自然地写出跨块搜索 | [三次隔离试用](block-patch.TEST-RECORDS.md#旧原型的三次-agent-试用)、多块插入实测；与 AGY `1ee73d63` 讨论编辑视图 | 转入子任务 #46，未改运行代码 | 运行基线 `d7fd843`，原型留底 `2f8c0eb` |
+| 9 | AGY `1ee73d63-9ec9-4a83-8a23-3328fcef810f` | 12-29 15:39 → 21:30 | 接手 Pi `01a2c046` 交接推进子任务 #46，并拆出 `block-patch-range-replace` | 落地 A1/A2/A3 与 3 组黑盒 UAT；独立设计、实机探针并实现 `@@ replace` 与 2 组黑盒 UAT；按 `skill-creator`/`i-ve-known-it` 重构 Skill 与 `--help` 并通过 `deepseek-v4.1-flash` 6/6 One-Pass 实机盲操压测 | 全套合入 `quasi-main`，三个 change 与 lai #44/#46 收敛为 `done` | `299d0ef`、`273dd68` |
 
 ### 会话文件与检索
 

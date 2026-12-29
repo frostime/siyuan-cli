@@ -6,11 +6,12 @@
 1. **A1 · 运行代码与回归测试（已完成，`b8c56c7` + 多行预览补丁）**：已完成 `dev` 容器 marker 校准、默认 `auto` 选源、`src/tool/edit-view.ts`、I6 读时提示、预览上下文与 363 项回归测试。
 2. **A2 · CLI Help；最小 A3 · Skill / 规范对齐（已完成，`4b06e56`、`cb90389` + PowerShell 引号补丁）**：已更新 3 个工具 `--help`、随包 Skill 与 `content-editing-model.md`；`README.md` / `README.zh-CN.md` 留待决定本分支合并/发布节奏时统一收尾。
 3. **联验（已完成，见 [UAT-RECORDS.md](block-patch-agent-workflow.UAT-RECORDS.md)）**：3 组独立 `flash` 黑盒 Subagent 在 `dev` 可丢弃夹具上全部通过并已清理夹具；联验发现的 PowerShell `'@stdin'` 提示与多行插入预览 `↵` 均已补修。
-4. **收尾决策 `<< CURRENT`**：确认是先补 README 合并发布当前 `feat/block-patch`（再另开分支做 `block-patch-range-replace`），还是继续在同一分支推进 `block-patch-range-replace` 后再统一发版。
+4. **第一性 Skill 重构与 One-Pass 压测（已完成）**：以 `d0a2773` 为基线执行 `i-ve-known-it` 消融评测（`deepseek-v4.1-flash` + `Gemini Helium Low`），补齐 `tool patch --help` 定界符边界，按「意图 × 身份保留」重构 `SKILL.md` / `recipes/edit-content.md` / `recipes/read-content.md` 并净精简 20 行；`deepseek-v4.1-flash` 6 场景 One-Pass 实机盲操 6/6 零报错通关（48/48 命令无报错）。
+5. **收口状态（done）**：已连同 [block-patch-range-replace](../block-patch-range-replace/README.md) 一并合入 `quasi-main`（`299d0ef`、`273dd68` 及后续 Help/Skill 提交）；仅留 `README.md` / `README.zh-CN.md` 面向用户的发版润色待 `quasi-main → main` 发版前统一处理。
 
 ## Current Phase
 
-**Now：** A1 / A2 / 最小 A3 与 3 组独立黑盒实机联验均已完成；等待用户决定下一步是直接推进 [block-patch-range-replace](../block-patch-range-replace/README.md)，还是先将当前 `feat/block-patch` 补完 README 合并发布。
+**Done：** A1 / A2 / A3、第一性 Skill 重构与全部实机黑盒及 One-Pass 联验均已收口并合入 `quasi-main`。
 
 范围外：连续同级区间替换（原 B / I5）已拆至 [block-patch-range-replace](../block-patch-range-replace/README.md)，不阻塞本单元。暂不增加精确计数、标题选择器或另一套切片协议。
 

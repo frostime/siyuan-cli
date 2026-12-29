@@ -25,8 +25,23 @@
 1. **PowerShell (`pwsh`) 未加引号的 `@stdin` 被解析为 splatting（3/3 组首次均踩中）**：照抄 `--patch @stdin` 在 `pwsh` 下报 `OPTION_VALUE_REQUIRED`，改为 `--patch '@stdin'` 后立刻成功。已在 `SKILL.md`、`cli-usage/cli-overview.md`、`recipes/edit-content.md` 及 `patch --help` 补充 PowerShell 引号提示。
 2. **多行 `AFTER`/`BEFORE`/`PREPEND`/`APPEND` 插入预览被拍成单行（组 2 发现）**：`makeSnippet` 将换行压缩为空格，两项列表预览显示为 `+ - [ ] 补回归测试 - [ ] 核对清单`。已改为 `makePreviewSnippet` 保留 `↵` 换行标记，与 `TEXT` 预览一致，并补入回归测试。
 
-## 未覆盖项
+## 第二轮：第一性 Skill 重构消融评测与 6 场景 One-Pass 实机盲操压测
 
-- 本次联验未测人工浏览器审批中心交互（`dev` 策略未触发审批阻断）；
-- 未对 `README.md` / `README.zh-CN.md` 做面向人类用户的最终润色（留待发布前统一收口）；
-- `brute-edit` 去留与独立拆出的 [block-patch-range-replace](../block-patch-range-replace/README.md) 仍待后续决策。
+- **日期**：2026-12-29 +08:00（合入 `block-patch-range-replace` 后）
+- **基线模型**：`opencode-go/deepseek-v4.1-flash`（`--thinking low`，`pi --no-session --no-skills --no-context-files --no-mcp` 纯真空隔离）+ `Gemini Helium (Low)` 交叉基线。
+- **关键消融发现**：
+  - 仅读 `tool patch --help` 时，因示例只展示了 `@@ text`（带 `<<< / === / >>>`），`deepseek-v4.1-flash` 把 `<<< / >>>` 错误泛化到了 `@@ after` / `@@ set`（2/2 失败）；在 `--help` 补齐「仅 `@@ text` 用定界符」并在首例并列 `@@ text` + `@@ after` 后彻底根治。
+  - 现状补丁版 `edit-content.md` 反而导致基线模型在多段重组时退化为手写 8 条操作；按「意图 × 身份保留」重构 `edit-content.md` 并精简 `SKILL.md` / `read-content.md`（净减 20 行）后稳定命中最优 `@@ replace` + `@@ set` 范式。
+- **6 场景 One-Pass 盲操压测**（仅加载打包后的 `dist/skills/siyuan-cli/SKILL.md` 与 `node bin/siyuan.mjs`，严禁写后回读或二次补救，主控独立核对内核实时状态，结束后全部 7 篇临时文档已删除且 SQL 复查 `0 rows`）：
+  - **S1（歧义版本快修 + 代码块防误改）**：✅ 8 条命令 0 报错；正文改为 `v2.4.0`，代码块保留 `v2.3.1-beta`。
+  - **S2（`inline-memo` + 带 `span IAL` 链接 + 块 `custom-*` 属性）**：✅ 5 条命令 0 报错；零 `--format textmark` 重读，一次 `--apply` 直通，所有富内联与块属性完好。
+  - **S3（6 段散记重组 + 外部 `ref` 保护）**：✅ 8 条命令 0 报错；主动 `checkpoint-doc` 并采用 `@@ replace + @@ set + @@ replace`，原 ID 与 `backlinks=1` 保留。
+  - **S4（26 项长任务表 + 引用块内合并 + `id..id` 单块拆分）**：✅ 9 条命令 0 报错；零 `<<<` 误用，同级任务项、引用块结构与拆分全部精准落位。
+  - **S5（列表 `i..i` 2 项换 3 项 + 绕开 `custom-attr`）**：✅ 7 条命令 0 报错；列表保持 5 项且保首尾原 ID，`custom-approver="cto"` 与原 ID 完好。
+  - **S6（按标题找文档 + 尾追加 + 设置文档自定义属性）**：✅ 11 条命令 0 报错；精准定位文档并追加章节与属性。
+  - **总计**：**6/6（100%）一次通关，0/48 命令报错**。
+
+## 剩余发版前事项
+
+- 人工浏览器审批中心交互仍由隔离 HTTP 测试覆盖，未人工点击 WebUI；
+- `README.md` / `README.zh-CN.md` 面向用户的最终润色与 `brute-edit` 去留判断留待 `quasi-main → main` 发版前统一处理。

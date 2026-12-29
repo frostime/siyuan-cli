@@ -4,7 +4,7 @@
 - 创建 / 更新：2026-12-29 +08:00。当前从 [block-patch-agent-workflow](../block-patch-agent-workflow/README.md) 拆出，父 change 为 [block-patch](../block-patch/README.md)。
 - 关联 change：
   - 父 change：[block-patch](../block-patch/README.md)（R1/R2 基线与核心写入边界）
-  - 兄弟 change：[block-patch-agent-workflow](../block-patch-agent-workflow/README.md)（已完成 A1/A2/最小 A3 与 3 组黑盒实机联验，已合入 `quasi-main` `299d0ef`）
+  - 兄弟 change：[block-patch-agent-workflow](../block-patch-agent-workflow/README.md)（done，已完成 A1/A2/A3、第一性 Skill 重构及黑盒/One-Pass 联验，已合入 `quasi-main`）
 - 会话记录：
   - `2026-12-29 15:08 +08:00` - Agent from Pi, session `01a2c046-2df5-734b-9bee-280ced5ba121`（提出区间替换方向并完成多块插入探针）
   - `2026-12-29 17:11 +08:00` - Agent from Antigravity, session `1ee73d63-9ec9-4a83-8a23-3328fcef810f`（拆出独立 change、完成多容器与 MD+TextMark 混编实机探针、敲定 Issues 01/02 并起草 SHAPE）

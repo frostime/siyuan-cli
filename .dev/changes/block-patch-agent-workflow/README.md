@@ -1,13 +1,13 @@
 # Block Patch：Agent 日常读写体验
 
-- 使用 `change-based-development`；状态：**ongoing · A1/A2/最小 A3 已完成并通过 3 组独立 Subagent 实机联验，待定发版前 README 润色与合并节奏**。lai #46，父任务 #44。
+- 使用 `change-based-development`；状态：**done · A1/A2/A3、第一性 Skill 重构与多轮黑盒/One-Pass 实机验收均已完成并合入 `quasi-main`**。lai #46，父任务 #44。
 - 关联 change：
-  - 父 change：[block-patch](../block-patch/README.md)。本单元在同一分支 `feat/block-patch` 上，以 `d7fd843` 的运行代码为基线，不另开 Git 分支。
-  - 独立拆出的兄弟 change：[block-patch-range-replace](../block-patch-range-replace/README.md)（连续同级区间替换 `@@ replace`，待排期，不阻塞本单元）。
+  - 父 change：[block-patch](../block-patch/README.md)（done，已合入 `quasi-main`）。
+  - 独立拆出的兄弟 change：[block-patch-range-replace](../block-patch-range-replace/README.md)（连续同级区间替换 `@@ replace`，done，已合入 `quasi-main` `273dd68`）。
 - 创建 / 更新：2026-12-29 +08:00。
 - 会话记录：
   - `2026-12-29 13:29 +08:00` - Agent from Pi, session `01a2c046-2df5-734b-9bee-280ced5ba121`（设计起草与 R1 交接，已退役）
-  - `2026-12-29 17:02 +08:00` - Agent from Antigravity, session `1ee73d63-9ec9-4a83-8a23-3328fcef810f`（前期参与方案讨论，现接手评议、拆分 `range-replace` 并锁定 A 线设计）
+  - `2026-12-29 17:02 +08:00` - Agent from Antigravity, session `1ee73d63-9ec9-4a83-8a23-3328fcef810f`（完成 A1/A2/A3、3 组黑盒 UAT、按 `skill-creator`/`i-ve-known-it` 完成 Skill 第一性重构与 6/6 One-Pass 实机盲操压测并合入 `quasi-main`）
 
 ## 从这里开始
 
