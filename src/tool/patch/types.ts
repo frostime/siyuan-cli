@@ -7,6 +7,7 @@ export type PatchVerb =
     | 'text'
     | 'set'
     | 'set-container'
+    | 'replace'
     | 'before'
     | 'after'
     | 'prepend'
@@ -42,6 +43,15 @@ export interface ParsedInsertOp {
     line: number;
 }
 
+export interface ParsedReplaceOp {
+    index: number;
+    verb: 'replace';
+    startId: string;
+    endId: string;
+    content: string;
+    line: number;
+}
+
 export interface ParsedDeleteOp {
     index: number;
     verb: 'delete';
@@ -52,6 +62,7 @@ export interface ParsedDeleteOp {
 export type ParsedPatchOp =
     | ParsedTextOp
     | ParsedSetOp
+    | ParsedReplaceOp
     | ParsedInsertOp
     | ParsedDeleteOp;
 
@@ -137,14 +148,38 @@ export interface ResolvedDeleteOp {
     };
 }
 
+export interface ResolvedReplaceOp {
+    kind: 'replace';
+    opIndex: number;
+    startId: string;
+    endId: string;
+    parentId: string;
+    parentType: string;
+    /** Contiguous direct physical sibling IDs [startId..endId] in order. */
+    replacedIds: string[];
+    /** Total blocks removed (direct siblings + all physical descendants). */
+    totalRemovedCount: number;
+    /** Direct physical children of `parentId` before write. */
+    preInsertParentChildren: string[];
+    data: string;
+    preview: {
+        locationSummary: string;
+        rangeSummary: string;
+        contentSnippet: string;
+        warning: string;
+    };
+}
+
 export type ResolvedPatchAction =
     | ResolvedUpdateOp
     | ResolvedInsertOp
-    | ResolvedDeleteOp;
+    | ResolvedDeleteOp
+    | ResolvedReplaceOp;
 
 export type PlanRiskFlag =
     | 'has-delete'
     | 'has-set-container'
+    | 'has-replace'
     | 'has-structural-writes';
 
 export type PlanStatus =
@@ -185,6 +220,7 @@ export interface StoredEditPlan {
         updates: number;
         inserts: number;
         deletes: number;
+        replaces?: number;
         operations: OperationKind[];
     };
 }
@@ -196,6 +232,7 @@ export interface ExecutedStepRecord {
     targetIds: string[];
     opIndex?: number;
     createdBlockIds?: string[];
+    receiptParsed?: boolean;
 }
 
 export interface PatchVerificationResult {

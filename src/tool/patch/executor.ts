@@ -10,6 +10,7 @@ import type { BatchApprovalReceiptLike, PlannedEndpointCall, ToolContext } from 
 import { CliError, ExitCode } from '@/shared/errors.js';
 import { KernelError } from '@/shared/client.js';
 import type { ExecutedStepRecord, StoredEditPlan } from './types.js';
+import { extractTopLevelDomBlockIds } from './dom-receipt.js';
 
 function extractTargetIds(call: PlannedEndpointCall): string[] {
     const p = call.payload as Record<string, unknown>;
@@ -27,22 +28,40 @@ function extractTargetIds(call: PlannedEndpointCall): string[] {
     return candidates.filter((v): v is string => typeof v === 'string' && v.length > 0);
 }
 
-function extractCreatedIdsFromTransactions(response: unknown): string[] {
-    if (!Array.isArray(response)) return [];
+function extractCreatedIdsFromTransactions(response: unknown): {
+    ids: string[];
+    receiptParsed: boolean;
+} {
+    if (!Array.isArray(response)) return { ids: [], receiptParsed: false };
     const created: string[] = [];
+    let sawInsertOp = false;
+    let allReceiptsParsed = true;
     for (const tx of response) {
         if (!tx || typeof tx !== 'object') continue;
         const ops = (tx as { doOperations?: unknown }).doOperations;
         if (!Array.isArray(ops)) continue;
         for (const op of ops) {
             if (!op || typeof op !== 'object') continue;
-            const id = (op as { id?: unknown }).id;
-            if (typeof id === 'string' && /^\d{14}-[0-9a-z]{7}$/.test(id) && !created.includes(id)) {
-                created.push(id);
+            const rec = op as { id?: unknown; data?: unknown };
+            const opId = typeof rec.id === 'string' && /^\d{14}-[0-9a-z]{7}$/.test(rec.id) ? rec.id : undefined;
+            const domIds = typeof rec.data === 'string' ? extractTopLevelDomBlockIds(rec.data) : [];
+            if (opId || domIds.length > 0) sawInsertOp = true;
+            if (domIds.length > 0 && (!opId || domIds[0] === opId)) {
+                for (const id of domIds) {
+                    if (!created.includes(id)) created.push(id);
+                }
+            } else {
+                allReceiptsParsed = false;
+                if (opId && !created.includes(opId)) {
+                    created.push(opId);
+                }
             }
         }
     }
-    return created;
+    return {
+        ids: created,
+        receiptParsed: sawInsertOp && allReceiptsParsed && created.length > 0
+    };
 }
 
 function classifyFailureOutcome(error: unknown): 'rejected_by_kernel' | 'permission_denied' | 'state_unknown' {
@@ -113,13 +132,14 @@ export async function executeEditPlan(
                 call.payload,
                 approvalReceipt ? { approvalReceipt } : undefined
             );
-            const created =
+            const isInsertCall =
                 call.endpoint === 'block.insertBlock' ||
                 call.endpoint === 'block.appendBlock' ||
-                call.endpoint === 'block.prependBlock'
-                    ? extractCreatedIdsFromTransactions(response)
-                    : [];
-            for (const id of created) {
+                call.endpoint === 'block.prependBlock';
+            const extracted = isInsertCall
+                ? extractCreatedIdsFromTransactions(response)
+                : { ids: [], receiptParsed: false };
+            for (const id of extracted.ids) {
                 if (!createdBlockIds.includes(id)) createdBlockIds.push(id);
             }
             completed.push({
@@ -128,7 +148,8 @@ export async function executeEditPlan(
                 endpoint: call.endpoint,
                 targetIds,
                 ...(opIndex !== undefined ? { opIndex } : {}),
-                ...(created.length > 0 ? { createdBlockIds: created } : {})
+                ...(extracted.ids.length > 0 ? { createdBlockIds: extracted.ids } : {}),
+                ...(isInsertCall ? { receiptParsed: extracted.receiptParsed } : {})
             });
         } catch (error) {
             const outcome = classifyFailureOutcome(error);

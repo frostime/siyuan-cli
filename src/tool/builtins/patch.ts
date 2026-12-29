@@ -42,6 +42,20 @@ function toActionPreview(action: ResolvedPatchAction) {
             preview: action.preview
         };
     }
+    if (action.kind === 'replace') {
+        return {
+            kind: action.kind,
+            verb: 'replace',
+            opIndex: action.opIndex,
+            startId: action.startId,
+            endId: action.endId,
+            parentId: action.parentId,
+            parentType: action.parentType,
+            replacedIds: action.replacedIds,
+            totalRemovedCount: action.totalRemovedCount,
+            preview: action.preview
+        };
+    }
     return {
         kind: action.kind,
         verb: 'delete',
@@ -123,6 +137,11 @@ function formatPlanPreview(
             lines.push(`${step}. ${action.verb.toUpperCase()} ${action.targetId}`);
             lines.push(`   ${action.preview.locationSummary}`);
             lines.push(`   + ${action.preview.contentSnippet}`);
+        } else if (action.kind === 'replace') {
+            lines.push(`${step}. REPLACE ${action.startId}..${action.endId} (${action.preview.locationSummary})`);
+            lines.push(`   ${action.preview.rangeSummary}`);
+            lines.push(`   + ${action.preview.contentSnippet}`);
+            lines.push(`   Warning: ${action.preview.warning}`);
         } else {
             lines.push(`${step}. DELETE ${action.targetId}`);
             lines.push(`   ${action.preview.summary}`);
@@ -131,9 +150,9 @@ function formatPlanPreview(
         step++;
     }
 
-    lines.push(
-        `Summary: ${plan.summary.updates} update(s), ${plan.summary.inserts} insertion(s), ${plan.summary.deletes} deletion(s).`
-    );
+    const replaceCount = plan.summary.replaces ?? 0;
+    const summaryBase = `Summary: ${plan.summary.updates} update(s), ${plan.summary.inserts} insertion(s), ${plan.summary.deletes} deletion(s)`;
+    lines.push(replaceCount > 0 ? `${summaryBase}, ${replaceCount} range replacement(s).` : `${summaryBase}.`);
     if (plan.riskFlags.length > 0) {
         lines.push(`Risk flags: ${plan.riskFlags.join(', ')}${plan.highRisk ? ' (high-risk)' : ''}`);
     }
@@ -145,7 +164,7 @@ function formatPlanPreview(
     }
     if (opts.highRiskBlockedApply) {
         lines.push(
-            'Note: --apply only executes low-risk plans directly. This plan contains high-risk operations (delete or set-container) and was saved for explicit confirmation.'
+            'Note: --apply only executes low-risk plans directly. This plan contains high-risk operations (delete, set-container, or replace) and was saved for explicit confirmation.'
         );
     }
     lines.push('No changes were applied.');
@@ -182,12 +201,17 @@ async function executeValidatedPlan(
             `Plan ${plan.planId} requires SiYuan >= ${plan.requiredKernelVersion}; connected to ${version}.`);
     }
 
+    const replaceCount = plan.summary.replaces ?? 0;
     const approvalReceipt = await ctx.approveEndpoints!(preflight, {
-        title: `Patch ${plan.docTitle} (${plan.docId}): ${plan.summary.updates} update(s), ${plan.summary.inserts} insert(s), ${plan.summary.deletes} delete(s)`,
+        title: `Patch ${plan.docTitle} (${plan.docId}): ${plan.summary.updates} update(s), ${plan.summary.inserts} insert(s), ${plan.summary.deletes} delete(s)${replaceCount > 0 ? `, ${replaceCount} replace(s)` : ''}`,
         payload: {
             planId: plan.planId,
             docId: plan.docId,
-            actions: plan.actions.map(a => ({ kind: a.kind, id: a.targetId, preview: a.preview })),
+            actions: plan.actions.map((a) =>
+                a.kind === 'replace'
+                    ? { kind: a.kind, id: `${a.startId}..${a.endId}`, replacedIds: a.replacedIds, preview: a.preview }
+                    : { kind: a.kind, id: a.targetId, preview: a.preview }
+            ),
             warnings: plan.warnings,
             endpoints: preflight.calls.map(c => c.endpoint)
         }
@@ -209,7 +233,8 @@ async function executeValidatedPlan(
     checkPlanExpiry(plan);
     beforeWrite?.();
     const hasPriorWritesBeforeDelete =
-        plan.summary.deletes > 0 && (plan.summary.updates > 0 || plan.summary.inserts > 0);
+        replaceCount > 0 ||
+        (plan.summary.deletes > 0 && (plan.summary.updates > 0 || plan.summary.inserts > 0));
     let preDeleteVerification: Awaited<ReturnType<typeof verifyExecutedPlan>> | undefined;
     const { completed, createdBlockIds } = await executeEditPlan(
         ctx,
@@ -246,7 +271,7 @@ async function executeValidatedPlan(
         content: [
             `APPLIED: ${plan.planId}`,
             `Document: ${plan.docTitle} (${plan.docId})`,
-            `Updated: ${plan.summary.updates}, Insertions: ${plan.summary.inserts}, Deleted: ${plan.summary.deletes}`,
+            `Updated: ${plan.summary.updates}, Insertions: ${plan.summary.inserts}, Deleted: ${plan.summary.deletes}${replaceCount > 0 ? `, Range replacements: ${replaceCount}` : ''}`,
             ...(createdBlockIds.length ? [`New block(s): ${createdBlockIds.join(', ')}`] : []),
             `Verified ${verification.checkedBlocks} block(s).`
         ].join('\n'),
