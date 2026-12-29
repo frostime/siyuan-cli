@@ -11,6 +11,8 @@
 
 ## 从这里开始
 
+压缩上下文或新开会话先读 [R1 讨论前交接](handover/R1-pre-design-entry.HANDOVER.md)，再依次查看：
+
 1. [目标与范围](block-patch-range-replace.TARGET-SPEC.md)：动机、典型案例、已认可方向与明确排除项。
 2. [Issue 01 · 语义、冲突与安全边界](issues/01-semantics-and-safety-boundaries.md)：同级区间规则、普通子树检查与操作冲突。
 3. [Issue 02 · 执行顺序、写后验证与失败恢复](issues/02-execution-verification-and-recovery.md)：先插后删策略、回执 DOM 核对限制与部分写入善后。
