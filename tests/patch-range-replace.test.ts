@@ -474,7 +474,7 @@ test('planner subtree safety: rejects refs/protected attrs/opaque types, allows 
             const repAction = res.plan.actions[0];
             assert.equal(repAction?.kind, 'replace');
             if (repAction?.kind === 'replace') {
-                assert.match(repAction.preview.warning, new RegExp(`use @@ set ${P1} to keep its ID`));
+                assert.match(repAction.preview.warning, new RegExp(`use @@ set ${P1} only for single-block in-place edits`));
             }
         }
     }

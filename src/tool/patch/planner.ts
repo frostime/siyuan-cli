@@ -1799,7 +1799,7 @@ export async function prepareEditPlan(
         const totalRemovedCount = rep.allSubtreeIds.length;
         const baseWarning =
             rep.replacedIds.length === 1
-                ? `Replace 1 block (${rep.op.startId}, ${totalRemovedCount} total block(s)) — old block ID(s) will be destroyed; use @@ set ${rep.op.startId} to keep its ID.`
+                ? `Replace 1 block (${rep.op.startId}, ${totalRemovedCount} total block(s)) — old block ID(s) will be destroyed (use @@ set ${rep.op.startId} only for single-block in-place edits that keep the ID).`
                 : `Replace ${rep.replacedIds.length} sibling block(s) (${rangeLabel}, ${totalRemovedCount} total block(s)) — all old block IDs in this range will be destroyed and recreated.`;
         const warning =
             foldedBlockCount > 0

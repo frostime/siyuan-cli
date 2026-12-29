@@ -1,6 +1,6 @@
 # Block Patch Range Replace：工程设计（SHAPE）
 
-状态：**approved · 实施中**
+状态：**implemented · 已验收**
 基线：`quasi-main`（`26b79c8`）· 依据：[TARGET-SPEC](block-patch-range-replace.TARGET-SPEC.md)、[Issue 01](issues/01-semantics-and-safety-boundaries.md)、[Issue 02](issues/02-execution-verification-and-recovery.md)、[R1 实机探针](spike/R1-container-and-mixed-insert.SPIKE.md) 与 [content-editing-model.md](../../docs/content-editing-model.md)。
 
 ## 1. 设计目标与最小改动面
