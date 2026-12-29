@@ -312,7 +312,7 @@ export const tool: ToolSchema = {
             apply: {
                 type: 'boolean',
                 description:
-                    'Directly execute low-risk plans after full validation and guard approval (high-risk delete / set-container plans still stop at PLAN READY). Default: false.',
+                    'Directly execute low-risk plans after full validation and guard approval (high-risk delete / set-container / replace plans still stop at PLAN READY). Default: false.',
                 default: false
             }
         }
@@ -322,11 +322,12 @@ export const tool: ToolSchema = {
         allowSource: { patch: ['literal', 'file', 'stdin'] },
         guideline: `For a unique phrase in a known document, use @@ text without an ID.
 Each match stays in one leaf. Use a block ID when the location matters (inspect with: siyuan-cli tool get-block-content <doc-id> --edit true).
+To rewrite a contiguous same-parent sibling range into new blocks (including splitting one block with <id>..<id>), use @@ replace <start-id>..<end-id>. It recreates block IDs in that range, rejects ranges containing inbound refs, protected block attrs, or opaque/table/tabs blocks, and accepts mixed Markdown and TextMark directly; split around any block whose ID must survive (e.g. @@ replace A..B + @@ set C + @@ replace D..E).
 To preview and confirm later, omit --dry-run. The default saves a local plan for 15 minutes without changing SiYuan.
 Use --dry-run for a preview without a saved plan.
 Use --patch @stdin or --patch @file:path (in PowerShell quote '@stdin' / '@file:path'; an inline flag needs @@@ on its first header because the CLI escapes a leading @).
-Delete and set-container always require plan confirmation; run tool checkpoint-doc <doc-id> explicitly before high-risk edits (tool patch never creates a checkpoint implicitly). Never replay a consumed or partially failed plan—re-read live state first.
-Supported verbs: text [id] [textmark], set <leaf-id> [textmark], set-container <container-id> [textmark], before/after/prepend/append <id>, delete <id>.
+Delete, set-container, and replace always require plan confirmation; run tool checkpoint-doc <doc-id> explicitly before high-risk edits (tool patch never creates a checkpoint implicitly). Never replay a consumed or partially failed plan—re-read live state first.
+Supported verbs: text [id] [textmark], set <leaf-id> [textmark], set-container <container-id> [textmark], replace <start-id>..<end-id>, before/after/prepend/append <id>, delete <id>.
 Full guide: siyuan-cli skill read recipes/edit-content.md`,
         examples: [
             {
