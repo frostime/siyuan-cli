@@ -1,7 +1,9 @@
 # Block patch
 
-- 使用 `change-based-development`；状态：R1 + R2 加固与 `@@ text` 忠实源码收缩完成（357/357 测试通过），待用户体验验收与合并决策。任务：lai #44。
-- 创建：2026-12-27 09:16 +08:00；更新：2026-12-29 +08:00（整理）。
+> 后续读写体验与变更设计转入子 change [block-patch-agent-workflow](../block-patch-agent-workflow/README.md)（lai #46）。本目录保留父任务的基线和历史记录。
+
+- 使用 `change-based-development`；状态：R1 + R2 实现完成（357/357 测试通过），正在评议 [CLI 使用原型](block-patch.PROTOTYPE.md)，尚未通过用户体验验收或决定合并。任务：lai #44。
+- 创建：2026-12-27 09:16 +08:00；更新：2026-12-29 +08:00（目标与使用原型）。
 - 分支 `feat/block-patch`，基线 `main` 的 `10661ad`。
 - **整理基线**：整理前 HEAD 为 `d0a2773`。整理前的原文可用 `git show d0a2773:<path>` 查看；历史讨论检索见下方会话索引。
 
@@ -11,7 +13,7 @@ Agent 应能阅读带真实块 ID 的局部内容，提交文字修改、块替�
 
 用户最初希望减少 Agent 定位块、重述原文、编排多次 API 调用造成的成本和长链错误。Markdown 是表达修改的一种手段，不是要求所有笔记都能完整转成普通 Markdown。选工具先看**谁生成完整的新正文**，而非修改一处还是多处。**建议：** 普通内容优先 MD，明确有损时用 TextMark，不能安全表达则拒绝对应操作。本轮不设计通用脚本语言、跨文档事务、区间重写或特殊结构专用编辑器；现有工具避免不必要的破坏性迁移，收紧安全边界导致的拒绝应给出具体迁移提示。
 
-当前状态：`feat/block-patch` 已包含 R1 + R2 的实现、测试与 Skill 整理；`pnpm run typecheck`、`pnpm run build`、`pnpm run test`（357/357）通过。真实内核验收、58 次 Skill 隔离实验及当前分支对比测试见 [TEST-RECORDS.md](block-patch.TEST-RECORDS.md)；剩余问题见 [PENDING-ISSUES.md](block-patch.PENDING-ISSUES.md)。正常接手读 [TARGET-SPEC.md](block-patch.TARGET-SPEC.md)、[PENDING-ISSUES.md](block-patch.PENDING-ISSUES.md) 与 [`.dev/docs/content-editing-model.md`](../../docs/content-editing-model.md) 即可。
+当前状态：`feat/block-patch` 已包含 R1 + R2 的实现、测试与 Skill 整理；`pnpm run typecheck`、`pnpm run build`、`pnpm run test`（357/357）通过。真实内核验收、58 次 Skill 隔离实验及当前分支对比测试见 [TEST-RECORDS.md](block-patch.TEST-RECORDS.md)；剩余问题见 [PENDING-ISSUES.md](block-patch.PENDING-ISSUES.md)。接手先读 [CLI 使用原型](block-patch.PROTOTYPE.md) 与 [已确认目标](block-patch.TARGET-SPEC.md)。原型末尾的三个问题未定；不要把候选界面、旧问题清单或改动量估计当作实施计划。核对现行实现时再读 [`.dev/docs/content-editing-model.md`](../../docs/content-editing-model.md)。
 
 ## 人机对齐与核心原则
 
@@ -89,7 +91,7 @@ Pi 01a2b17a  预调研：Markdown ↔ 块结构、textmark、IAL、复杂块、b
     │                                        ↓
     │                              Pi 01a2b862 审核 ddcf13a → 最终 Skill 调整（d0a2773）
     │                                        ↓
-    └──────────────────────────────→ Pi 01a2bd21  当前 session
+    └──────────────────────────────→ Pi 01a2bd21  R2 后整理
                                                分支对比、实机 interface 对比、
                                                发现 --edit 格式与 patch 源不一致、
                                                提出整理与遗留 issue
@@ -107,7 +109,8 @@ Pi 01a2b17a  预调研：Markdown ↔ 块结构、textmark、IAL、复杂块、b
 | 4 | Pi `01a2b862-494a-70cc-a785-9d8f32faab47` | 12-28 00:58 → 21:26 | 读取 R1 handover，启动 R1 审查 | 发现并确认 R1 缺陷；用户纠正“块属性 ≠ 行内内容”；确定 md 优先/TextMark 按需、`brute-edit` 保留降级、`get-block-info` 格式提示；用户明确 `@@ text` 忠实源码替换；完成 58 次 Skill 隔离实验并写 R2 handover；审核 `ddcf13a`、最终调整 Skill | 与 `7340d647` 持续协作；58 次实验和 handover 直接触发 `ea0820e6`；最终 Skill 调整成为 `d0a2773` | `ef6ee280`、`264715a2`、`e112d1c6`、`705cb697`、`adb504bf`、`dbd5137d` |
 | 5 | AGY `7340d647-b1e4-498e-8441-391501f335bc` | 12-28 01:13 → 18:22 | 读取 Pi `01a2b862` 的 R1 审查意见，用户要求独立评估 | 对齐 R1 分歧；实现 R2 提交 `cc45fcc`、`a0f3151`、`8182457`、`2d23ade`；与 Pi 确认收缩原则，提交 `ab9459f`、`6331894`；主笔 `content-editing-model.md` 与 Skill 重写 `cf082df`、`fe0f600` | R2 实现与文档回流 `01a2b862` 验证；文档原则成为后续 Skill 与实现约束 | `step:64`、`step:143-158`、`step:311`、`step:322-389`、`step:415-521` |
 | 6 | AGY `ea0820e6-35ff-479f-ae09-d2dba40b82e8` | 12-28 19:07 → 19:12 | 读取 Pi `01a2b862` 写的 `R2-skill-refinement.HANDOVER.md` | 按 58 次实验结论精简 Skill，提交 `ddcf13a`；记录合并测试/自然触发/真实内核写入未测等缺口 | 交给 `01a2b862` 审核，引出最终调整 `d0a2773` | `step:0`、`step:76` |
-| 7 | Pi `01a2bd21-bc9b-70a5-9f2e-e28d49e5dcb8`（当前） | 12-28 22:53 → 进行中 | 分支接近完成，用户要求比较当前分支与全局 `siyuan-cli` 0.18.1 | 实机对比行为/体感；整理 Agent interface 案例；发现 `--edit` 格式与 patch 实际格式不一致；本次 session 梳理与整理方案分析 | 产生新的 pending issue；触发本次长任务整合 | `70316953`、`02330e99`、`9508dcfb`、`401f1232` |
+| 7 | Pi `01a2bd21-bc9b-70a5-9f2e-e28d49e5dcb8` | 12-28 22:53 → 12-29 | 分支接近完成，用户要求比较当前分支与全局 `siyuan-cli` 0.18.1 | 实机对比行为/体感；整理 Agent interface 案例；发现 `--edit` 格式与 patch 实际格式不一致；本次 session 梳理与整理方案分析 | 产生新的 pending issue；触发本次长任务整合 | `70316953`、`02330e99`、`9508dcfb`、`401f1232` |
+| 8 | Pi `01a2c046-2df5-734b-9bee-280ced5ba121` | 12-29 13:29 起 | 用户要求回到日常任务评议目标，指出 Agent 会自然地写出跨块搜索 | [CLI 使用原型与三次隔离试用](block-patch.PROTOTYPE.md)；区分可表达的操作和 Agent 实际走的路径 | 待用户判断使用范围，再定变更 | 基线 `d7fd843` |
 
 ### 会话文件与检索
 
@@ -116,6 +119,7 @@ Pi 01a2b17a  预调研：Markdown ↔ 块结构、textmark、IAL、复杂块、b
   - `2026-12-26T16-05-36-786Z_01a2b319-b791-7426-994e-505e01a87748.jsonl`
   - `2026-12-27T16-42-58-763Z_01a2b862-494a-70cc-a785-9d8f32faab47.jsonl`
   - `2026-12-28T14-50-34-523Z_01a2bd21-bc9b-70a5-9f2e-e28d49e5dcb8.jsonl`
+  - `2026-12-29T05-29-14-486Z_01a2c046-2df5-734b-9bee-280ced5ba121.jsonl`
 - AGY 会话位于 `C:\Users\EEG\.gemini\antigravity-cli\brain\<conversation-id>\.system_generated\logs\transcript_full.jsonl`：
   - `c1238cbf-b188-47e3-b80e-bae27731a048`
   - `7340d647-b1e4-498e-8441-391501f335bc`
@@ -150,6 +154,7 @@ Pi 01a2b17a  预调研：Markdown ↔ 块结构、textmark、IAL、复杂块、b
 - [block-patch.PENDING-ISSUES.md](block-patch.PENDING-ISSUES.md)：剩余问题、限制与验证缺口。
 - [R2 调研与结论修正](audit/R2-editing-boundaries.REPORT.md)：历史调研快照（写于 R2 实施前；其中“尚未实施 R2 修复”“get-block-info 提议未实现”描述当时状态，后续实现见 TEST-RECORDS）。
 - [R2 行内对照实验](spike/R2-inline-roundtrip.SPIKE.md)：25 对 DOM、11 项 Patch 实测。
+- [多块插入探针](spike/R3-multi-block-insert.SPIKE.md)：连续区间替换讨论中的 dev 3.8.10 实测；区分操作 ID、回执 DOM 与实际落位，未实现区间替换。
 - [R1 独立核查](audit/R1-edit-acceptance.AUDIT.md)：R1 实机验收矩阵、边界与结论（历史快照）。
 - [content-editing-model.md](../../docs/content-editing-model.md)：长期有效的读写设计规范。
 - **预调研**：[原始报告](../markdown-block-editing-research/markdown-block-editing-research.REPORT.md) §3.3 行内 IAL、§3.5 Tabs、§3.9–3.11 复杂块、§4 TextMark 写入。§6 记录旧版 CLI，不能据此判断当前分支。
