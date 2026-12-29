@@ -85,8 +85,8 @@ function trimChildren(children: ContentBlock[], limit: number): { blocks: Conten
 
 export const tool: ToolSchema = {
     id: 'get-block-content',
-    summary: 'Read bounded Markdown content around a block, with optional ID annotations',
-    description: 'Reads the anchor itself for leaves and its children for documents, headings and containers. Before/after/context use indexed siblings by default. The edit view follows physical siblings and expands nested blocks in document order. The default header reports truncation, warnings and continuation hints.',
+    summary: 'Read bounded Markdown content around a block, or inspect editable block IDs and source',
+    description: 'Reads the anchor itself for leaves and its children for documents, headings and containers (use --range self to read a heading or container itself). Default output is compact reading Markdown. With --edit true, renders the physical block tree with real IDs, per-block auto editable source (matching tool patch @@ text), container markers, and advisory ref/custom-attr hints.',
     tags: ['read'],    operation: 'read',
 
     classification: { action: 'read', domain: 'content' },
@@ -102,7 +102,7 @@ export const tool: ToolSchema = {
             },
             range: {
                 type: 'string',
-                description: 'self (anchor), children, context (anchor and siblings), before or after (siblings only).'
+                description: 'self (anchor; required for a heading or container itself), children, context (anchor and siblings), before or after (siblings only).'
             },
             limit: {
                 type: 'integer',
@@ -115,36 +115,37 @@ export const tool: ToolSchema = {
             },
             showId: {
                 type: 'boolean',
-                description: 'Inject @@{blockId}@@{type} markers into the body for edit targeting. Default: false. Do not use annotated body as brute-edit search text.'
+                description: 'Inject @@{blockId}@@{type} markers in non-edit reading view for citations. Default: false. Never write annotated output back.'
             },
             edit: {
                 type: 'boolean',
-                description: 'Render a physical block-tree edit view with real block IDs, indentation (distinguishing list items from child paragraphs), and edit-capability markers. Implies --showId true. Default: false.'
+                description: 'Render the physical block-tree edit view with [type ID] indented headers, unindented verbatim leaf source (auto md/textmark per block), container markers, and advisory ref/custom-attr flags. Default: false.'
             },
             format: {
                 type: 'string',
                 enum: ['md', 'textmark'],
-                description: 'Source format for --edit view: md (default readable Markdown) or textmark (for rich inline / tabs inspection).'
+                description: 'Override --edit auto per-block source selection to force md or textmark for the whole view. Omit for default auto mode.'
             },
             bodyOnly: {
                 type: 'boolean',
-                description: 'Print only the body Markdown, without the metadata header or BEGIN marker. Default: false.'
+                description: 'Omit only the metadata header; does not remove --showId or --edit markers or prove output is unfiltered. Default: false.'
             }
         }
     },
     cli: {
-        guideline: `For exact source markup, use siyuan-cli api block.getBlockKramdown --id <id> (add --mode textmark for tabs/inline IAL).
-Use --edit true to inspect physical block IDs and edit capabilities before editing blocks.`,
+        guideline: `Use --edit true for block IDs and editable source. Only block headers are indented; multiline leaf bodies start verbatim on the next line.
+For a list, edit the paragraph (p) and insert a sibling after the item (i). Default --edit true auto-selects md or textmark per block to match tool patch @@ text.
+For exact programmatic fields (blocks[].body, blocks[].format, ancestors, nextCursor), add --print json.
+Full guide: siyuan-cli skill read recipes/read-content.md`,
         primary: 'id',
         examples: [
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz' },
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --edit true' },
-            { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --edit true --format textmark' },
+            { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range self --edit true --print json' },
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range context --limit 7' },
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range before --limit 5' },
             { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range children --limit 30 --showId true' },
-            { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range children --limit=-1' },
-            { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range children --limit=-1 --bodyOnly true > /tmp/doc.md' }
+            { command: 'siyuan-cli tool get-block-content 20241016135347-zlrn2cz --range children --limit=-1' }
         ]
     },
     async run(ctx, input) {

@@ -46,10 +46,10 @@ export const tool: ToolSchema = {
         }
     },
     cli: {
-        guideline: `Use tool update-block when intentionally replacing the complete body of known leaf blocks (p, h, c, m).
+        guideline: `Use tool update-block when intentionally replacing the complete body of known leaf blocks (p, h, c, m); the caller is responsible for any inline formatting or memos in the new body.
 For small local text edits that must preserve untouched links, styles, memos, or span attributes, prefer: siyuan-cli tool patch
-Inspect targets first with tool get-block-info and tool get-block-content <id> --edit true (add --format textmark when preserving rich inline content).
-Unsupported structures (tables, tabs, mindmaps, databases, custom/HTML/embed blocks) should be edited directly in SiYuan.
+Inspect exact leaf source first with tool get-block-content <id> --range self --edit true (automatically returns TextMark when needed).
+Unsupported structures (document roots, containers, tables, tabs, mindmaps, databases, custom/HTML/embed blocks) are rejected; target leaf child IDs or edit directly in SiYuan.
 Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         allowSource: { blocks: ['literal', 'file', 'stdin'] },
         examples: [

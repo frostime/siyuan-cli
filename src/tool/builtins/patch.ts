@@ -262,7 +262,7 @@ export const tool: ToolSchema = {
     id: 'patch',
     summary: 'Plan, validate, confirm, and apply batched edits to a single SiYuan document',
     description:
-        'Prepare a 15-minute local plan without changing the document. Review the preview and confirm by ID. Use --dry-run for a preview without a saved plan. Requires SiYuan 3.8.0 for updates and 3.8.8 for inserts or deletes. Mixed writes are not atomic.',
+        'Default prepares and saves a 15-minute local plan without changing SiYuan; review the preview and apply with --confirm <plan-id>. Omit --dry-run when you plan to confirm later—use --dry-run only for a throwaway preview without saving a plan. Requires SiYuan 3.8.0 for updates and 3.8.8 for inserts or deletes. Mixed writes are not atomic.',
     tags: ['write'],
     operation: 'edit',
     classification: { action: 'write', domain: 'content' },
@@ -282,7 +282,7 @@ export const tool: ToolSchema = {
             },
             confirm: {
                 type: 'string',
-                description: 'Execute the exact saved plan by ID within 15 minutes.'
+                description: 'Execute the exact saved plan by ID within 15 minutes without re-submitting the patch.'
             },
             apply: {
                 type: 'boolean',
@@ -295,24 +295,27 @@ export const tool: ToolSchema = {
     cli: {
         primary: 'id',
         allowSource: { patch: ['literal', 'file', 'stdin'] },
-        guideline: `Inspect the document first with: siyuan-cli tool get-block-content <doc-id> --edit true
-Use --patch @stdin or --patch @file:path. An inline flag needs @@@ on its first header because the CLI escapes a leading @.
-Delete and container replacement always require plan confirmation; run tool checkpoint-doc <doc-id> explicitly before high-risk edits (tool patch never creates a checkpoint implicitly).
+        guideline: `For a unique phrase in a known document, use @@ text without an ID.
+Each match stays in one leaf. Use a block ID when the location matters (inspect with: siyuan-cli tool get-block-content <doc-id> --edit true).
+To preview and confirm later, omit --dry-run. The default saves a local plan for 15 minutes without changing SiYuan.
+Use --dry-run for a preview without a saved plan.
+Use --patch @stdin or --patch @file:path (an inline flag needs @@@ on its first header because the CLI escapes a leading @).
+Delete and set-container always require plan confirmation; run tool checkpoint-doc <doc-id> explicitly before high-risk edits (tool patch never creates a checkpoint implicitly). Never replay a consumed or partially failed plan—re-read live state first.
 Supported verbs: text [id] [textmark], set <leaf-id> [textmark], set-container <container-id> [textmark], before/after/prepend/append <id>, delete <id>.
 Full guide: siyuan-cli skill read recipes/edit-content.md`,
         examples: [
             {
                 command:
                     "siyuan-cli tool patch 20241016135347-zlrn2cz --patch @stdin <<'EOF'\n@@ text\n<<<\nold phrase\n===\nnew phrase\n>>>\nEOF",
-                description: 'Prepare and save a validated edit plan (no writes yet)'
+                description: 'Preview and save a confirmable edit plan (no SiYuan writes yet)'
             },
             {
                 command: 'siyuan-cli tool patch --confirm <plan-id>',
-                description: 'Confirm and apply a saved plan'
+                description: 'Confirm and apply the exact saved plan'
             },
             {
                 command: 'siyuan-cli tool patch 20241016135347-zlrn2cz --patch @file:./changes.patch --dry-run',
-                description: 'Validate and preview without saving a local plan file'
+                description: 'Validate and preview without saving a local plan'
             },
             {
                 command: 'siyuan-cli tool patch 20241016135347-zlrn2cz --patch @file:./changes.patch --apply',
