@@ -4,7 +4,7 @@
  * CLI command implementations live in command.ts.
  */
 import { createHash } from 'node:crypto';
-import { deriveEndpointId, evaluatePointerPath, type RegisteredEndpoint } from '../shared/schema.js';
+import { evaluatePointerPath, type RegisteredEndpoint } from '../shared/schema.js';
 import {
     ApprovalBrokerUnavailableError,
     ApprovalCancelledError,
@@ -223,14 +223,15 @@ function hashPayload(payload: unknown): string {
 export function buildPreparedApprovalRequest(
     input: RequestApprovalInput
 ): PreparedApprovalRequest {
-    const { id } = deriveEndpointId(input.entry.schema.endpoint);
+    // Tool requests use /tool/<name>, not kernel /api/<group>/<name> paths.
+    const { id } = input.entry;
     return {
         workspaceName: input.workspaceName,
         endpointId: id,
         endpointPath: input.entry.schema.endpoint,
         ...(input.callerTool ? { callerTool: input.callerTool } : {}),
         severity: input.entry.meta.severity,
-        summary: `Approve endpoint: ${id}`,
+        summary: input.entry.group === 'tool' ? input.entry.schema.summary : `Approve endpoint: ${id}`,
         payloadPreview: input.payload,
         payloadDigest: hashPayload(input.payload),
         resourceSummary: collectResourceSummary(input.entry, input.payload),

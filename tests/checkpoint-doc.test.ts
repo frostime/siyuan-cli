@@ -33,7 +33,14 @@ function makeContext(options: FakeContextOptions) {
             if (id === 'system.version') return options.version;
             if (id === 'block.getBlockKramdown') {
                 if (options.localReadError) throw options.localReadError;
-                return { id: DOC_ID, kramdown: '# Checkpoint source' };
+                const mode = (payload as { mode?: string }).mode;
+                return {
+                    id: DOC_ID,
+                    kramdown:
+                        mode === 'textmark'
+                            ? '# Checkpoint <span data-type="strong">textmark</span>'
+                            : '# Checkpoint source'
+                };
             }
             if (id === 'history.createDocHistory') {
                 if (options.historyError) throw options.historyError;
@@ -77,7 +84,7 @@ function checkpointDetails(result: Awaited<ReturnType<typeof tool.run>>) {
         };
         localRecovery: { status: string; dir: string };
         dir: string;
-        files: { content: string; recovery: string; readme: string };
+        files: { content: string; textmark: string; recovery: string; readme: string };
         stats: { blockCount: number };
     };
 }
@@ -95,7 +102,7 @@ test('checkpoint-doc schema exposes its write side effects and read/write docume
     ]);
 });
 
-test('checkpoint-doc reports history request acceptance separately from the written local package', async () => {
+test('checkpoint-doc preserves legacy kramdown export and writes supplemental textmark export', async () => {
     const outDir = mkdtempSync(join(tmpdir(), 'siyuan-checkpoint-supported-'));
     const { ctx, calls } = makeContext({ version: '3.7.0' });
 
@@ -108,6 +115,13 @@ test('checkpoint-doc reports history request acceptance separately from the writ
                 .length,
             1
         );
+        const kramdownCalls = calls.filter(
+            (call) => call.id === 'block.getBlockKramdown'
+        );
+        assert.deepEqual(
+            kramdownCalls.map((call) => call.payload),
+            [{ id: DOC_ID }, { id: DOC_ID, mode: 'textmark' }]
+        );
         assert.equal(details.kernelHistory.status, 'accepted');
         assert.equal(details.localRecovery.status, 'created');
         assert.equal(details.stats.blockCount, 0);
@@ -116,14 +130,18 @@ test('checkpoint-doc reports history request acceptance separately from the writ
             '# Checkpoint source'
         );
         assert.equal(
+            readFileSync(details.files.textmark, 'utf8'),
+            '# Checkpoint <span data-type="strong">textmark</span>'
+        );
+        assert.equal(
             JSON.parse(readFileSync(details.files.recovery, 'utf8'))
                 .checkpointVersion,
             1
         );
-        assert.match(
-            readFileSync(details.files.readme, 'utf8'),
-            /recovery package/
-        );
+        const readme = readFileSync(details.files.readme, 'utf8');
+        assert.match(readme, /recovery package/);
+        assert.match(readme, /content\.textmark\.md/);
+        assert.match(readme, /not a lossless AST/i);
     } finally {
         rmSync(outDir, { recursive: true, force: true });
     }

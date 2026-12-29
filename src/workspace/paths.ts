@@ -12,9 +12,11 @@ export function getConfigDir(): string {
     // Explicit override. If it points to a file, return its parent directory.
     const explicit = process.env['SIYUAN_CLI_CONFIG'];
     if (explicit) {
+        const ext = extname(explicit).toLowerCase();
         if (
             basename(explicit) === 'config.yaml' ||
-            extname(explicit) === '.yaml'
+            ext === '.yaml' ||
+            ext === '.yml'
         ) {
             return explicit
                 .slice(0, explicit.length - basename(explicit).length)
@@ -34,10 +36,11 @@ export function getConfigDir(): string {
 
 export function getConfigPath(configDir?: string): string {
     const explicit = process.env['SIYUAN_CLI_CONFIG'];
+    const ext = explicit ? extname(explicit).toLowerCase() : '';
     if (
         !configDir &&
         explicit &&
-        (basename(explicit) === 'config.yaml' || extname(explicit) === '.yaml')
+        (basename(explicit) === 'config.yaml' || ext === '.yaml' || ext === '.yml')
     ) {
         return explicit;
     }
@@ -59,4 +62,12 @@ export function getExtensionDir(configDir?: string): string {
  */
 export function getProcessBindingDir(configDir?: string): string {
     return join(configDir ?? getConfigDir(), 'process-binding');
+}
+
+/**
+ * Ephemeral local storage for prepared `tool patch` edit plans and per-plan claim locks.
+ * Expects a directory path (callers with a config file path must pass `dirname(configPath)`).
+ */
+export function getEditPlanDir(configDir?: string): string {
+    return join(configDir ?? getConfigDir(), 'edit-plans');
 }

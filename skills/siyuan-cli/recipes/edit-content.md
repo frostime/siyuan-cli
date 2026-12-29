@@ -1,65 +1,95 @@
 ---
 title: Edit content
-summary: Safely inspect, choose an edit strategy, update SiYuan content, and verify the result.
+summary: Choose the right edit path by intent, inspect only what is needed, apply changes safely, and verify the result.
 ---
 
 # Goal
 
-Use the smallest change that preserves existing IDs and attributes. Confirm the workspace with `siyuan-cli current which`. Resolve named targets first (`recipes/find-target.md`); ask about ambiguous targets or unconfirmed destructive actions. `--yes` is not a safety check.
+Make the smallest change that preserves existing block IDs and attributes. Confirm the workspace with `siyuan-cli current which`. Resolve titles, keywords, and human paths to stable IDs first (`recipes/find-target.md`), and ask before ambiguous or unconfirmed destructive writes. `--yes` is not a safety check.
 
-For non-append writes, inspect the existing target with `tool get-block-info <id>` and a bounded `tool get-block-content <id> --showId true`. Use `--range context --limit 7` for siblings or `--range children` for document content. For a phrase in a long document, locate the exact block first with `tool locate-block --id <doc-id> --pattern "%phrase%"`.
+Gather only the context your edit is missing. Creating a document or appending to a known parent needs no prior read. To replace a unique phrase inside a confirmed document, omit the block ID on `@@ text` in `tool patch` and verify the preview. Check `tool get-block-info <id>` when you need document structure or special-block IDs; run a bounded `tool get-block-content <id> --edit true` when you need block IDs, physical nesting (`i` list items vs `p` paragraphs), advisory `ref`/`custom-attr` hints, or exact per-block editable source.
 
-# Strategy selector
+# Choose a write path
 
-Flags and INPUT SOURCES: `<command> --help`.
+Choose by **user intent**, not edit count. Use `<command> --help` for full flags and `INPUT SOURCES`.
 
-| Goal | Command | Notes |
+| Intent | Command | Notes |
 |---|---|---|
-| Append to known doc/block | `api block.appendBlock` | markdown by default |
-| Append to today's daily note | `api block.appendDailyNoteBlock` | `--notebook` required; today only |
-| Replace known blocks | `tool update-block` | `custom-*` and built-in attrs (`bookmark`/`name`/`alias`/`memo`/`style`) preserved |
-| Insert before/after; prepend | `api block.insertBlock` / `api block.prependBlock` | `--nextID` inserts before, `--previousID` after |
-| Document rewrite or overwrite | `tool brute-edit` | `--check` SAFE → checkpoint once → `--dry-run` → `--yes`; regenerates child ids |
-| Create document | `api filetree.createDocWithMd` | Notebook ID and new human path |
-| Move block | `api block.moveBlock` | Omit `--previousID` for first child; for last position, pass the current last child (`block.getTailChildBlocks`). Never pass an empty string. |
-| Move document | `api filetree.moveDocsByID` | `--toID` is a parent document or notebook root. IDs survive; paths can change. |
-| Delete document | `api filetree.removeDocByID` | Prefer over deleting the document block |
+| Local edit inside an existing leaf | `tool patch` (`@@ text`) | Exact literal substring edit; preserves untouched content and block attributes |
+| Anchored inserts, deletes, or combined edits | `tool patch` | Evaluates the whole batch against one snapshot before writing |
+| Direct whole-block replacement of known leaves | `tool update-block` | For `p`, `h`, `c`, `m` when supplying the complete new body; use `tool patch @@ set` when staging in a plan |
+| Tail append to a known parent or today's daily note | `api block.appendBlock` / `api block.appendDailyNoteBlock` | No prior read needed; use `patch @@ append` when batching with other edits |
+| Create a document | `api filetree.createDocWithMd` | Needs notebook ID and new human path |
+| Move a block or document | `api block.moveBlock` / `api filetree.moveDocsByID` | Preserves IDs; for `moveBlock`, omit `--previousID` for first child and pass current last child (`block.getTailChildBlocks`) for last position, never `""` |
+| Change attributes only | `api attr.setBlockAttrs` / `api attr.batchSetBlockAttrs` | Updates block attributes without touching body text |
+| Rebuild a clean plain-block draft | `tool brute-edit --overwrite` | Regenerates all child IDs; only after `--check true` passes |
+| Delete a document | `api filetree.removeDocByID` | Prefer over deleting the document block |
 
-For multiline Markdown use `@stdin` or `@file:path` where supported. Preview an append with `--dry-run` if the parent ID was just resolved. For other dates see `siyuan-guide/dailynote-model.md`.
+Use `@stdin` or `@file:./path` for multiline input. Relative anchored inserts default to `tool patch` so folded headings and container rules are checked; never use raw `block.updateBlock` or `block.insertBlock` to bypass a rejected edit. For non-today daily notes, see `siyuan-guide/dailynote-model.md`.
 
-## Replace blocks
+# Batched document edits (`tool patch`)
 
-Use `tool update-block` even if another command suggests `block.updateBlock` or `block.batchUpdateBlock`: those endpoints erase custom attributes. The tool saves and restores them. Preview the target IDs and preserved attribute names with `--dry-run`. Ordinary edits generally retain the block ID but can change its type. Never use a document ID for a local edit: updating it replaces the whole child tree.
+Submit a declarative patch against the original document state. Replace the sample IDs below with real IDs from your document:
 
 ```bash
-siyuan-cli tool update-block --blocks @stdin --yes <<'EOF'
-[{"id":"<block-id>","data":"Replacement content."}]
+siyuan-cli tool patch 20241016135347-zlrn2cz --patch @stdin <<'EOF'
+@@ text
+<<<
+Draft status
+===
+Final status
+>>>
+
+@@ after 20241016135350-a1b2c3d
+Follow-up paragraph added after the anchor block.
 EOF
 ```
 
-## Broad document rewrite (brute-edit)
+Prefer `--patch @stdin` or `--patch @file:./changes.patch` (quote `'@stdin'` / `'@file:./changes.patch'` in PowerShell so `@` is not parsed as splatting); an inline `--patch` string needs `@@@` on its first header because the CLI collapses a leading `@@` to `@`.
 
-Use only when block-level edits are fragile or inefficient. Rewriting regenerates child IDs. First run `siyuan-cli tool brute-edit <doc-id> --check true --print json`. Rewrites are blocked when child blocks have custom attributes, bookmarks, names, aliases, memos, styles or inbound references.
+## Patch verbs
 
-**UNSAFE:** use block-level edits. A checkpoint does not make a rewrite safe.
+- `@@ text [block-id] [textmark]` uses the `<<<` / `===` / `>>>` delimiters shown above; lengthen all three equally when the content contains them.
+- `@@ set <leaf-id> [textmark]` (`p`, `h`, `c`, `m` only) and `@@ set-container <container-id> [textmark]` take the complete new body on the following lines. `set-container` reassigns child IDs by position; never use it to move blocks.
+- `@@ before <id>`, `@@ after <id>`, `@@ prepend <container-id>`, and `@@ append <container-id>` take new Markdown (multiple blocks allowed).
+- `@@ delete <block-id>` takes no body.
 
-**SAFE:** checkpoint once, then preview:
+## Match the editable source
 
-```bash
-siyuan-cli tool checkpoint-doc <doc-id> --print json
-siyuan-cli tool brute-edit <doc-id> --replacements @file:./replacements.json --dry-run
-```
+`@@ text` searches one leaf block's editable source, not just visible text. The old string must occur exactly once in the specified block, or in the document if you omit the block ID. It can span lines inside one block (such as multiline code) but never across blocks. If you need a heading only to disambiguate a paragraph, read `--edit true` (or check `AMBIGUOUS_MATCH` candidates) and target that paragraph's ID—do not include the heading in `@@ text` and never fall back to `brute-edit` because a cross-block match failed.
 
-Before applying the rewrite, confirm the checkpoint JSON reports `data.localRecovery.status: created`; `data.kernelHistory.status: accepted` alone is not enough. Review the preview. Only execute the same edit without `--dry-run` if it matches the intended change. Use `--yes` only when authorized.
+Default `get-block-content --edit true` and default `@@ text` select the same per-block source automatically (`md` for ordinary blocks, `textmark` for blocks tagged `textmark` such as `inline-memo`). You do not need to re-read with `--format textmark` or pass `textmark` on `@@ text` unless you intentionally force TextMark on an ordinary block. For `@@ set`, still specify `textmark` explicitly on `textmark` blocks. In lists, edit text on the paragraph (`p`) and insert a sibling list item after the item (`i`).
 
-`replacements.json`: `[{"search":"old","replace":"new"}]`; each search must match exactly once (missing, multiple, or overlapping matches reject). Call `checkpoint-doc` explicitly once per high-risk group, not every edit; `brute-edit` never creates one.
+URLs, references, inline code, math, and span attributes are editable. The trailing block IAL and outer code or math fences are not. Paragraphs and headings reject standalone `{: ...}` lines.
 
-For an overwrite, use the same safety gate. Export to a fresh path chosen for this task with `siyuan-cli tool get-block-content <doc-id> --range children --limit=-1 --bodyOnly true > ./doc.md`. Never overwrite from filtered, truncated or `--showId true` output. Edit locally and use `--overwrite @file:./doc.md` instead of `--replacements` for preview and execution. Remove the temporary file afterward. Avoid relying on `$TMPDIR`, which can be unset.
+Use `anchor-only` blocks as `before` or `after` anchors; edit their contents in SiYuan. If `@@ after` rejects a folded heading, unfold it or choose a sibling at the intended position.
 
-# Verification and recovery
+## Execution flow, high-risk confirmation, and failures
 
-The search index updates asynchronously; after a write, SQL, refs, and export frontmatter may be stale. Wait 1–2s (`sleep 1`), then `tool get-block-content <id> --range context --limit 7 --showId true`. Confirm target changed, neighbors unchanged, follow-up ids known, workspace/notebook correct.
+1. **Prepare and inspect (omit `--dry-run` when you plan to confirm).** Default `tool patch` validates the batch and saves a 15-minute single-use plan (`PLAN READY: ep_...`) without modifying SiYuan. Review the preview (including `near <heading>` context and insertion slot) to confirm you targeted the intended block, then run `siyuan-cli tool patch --confirm <plan-id>` without re-submitting the patch. Use `--dry-run` only for a throwaway check without saving a plan, or `--apply` to run low-risk plans directly (`delete` and `set-container` always stop at `PLAN READY`).
+2. **Create a checkpoint for high-risk plans.** Before confirming a plan with `delete` or `set-container`, run `siyuan-cli tool checkpoint-doc <doc-id> --print json` once per edit group (`tool patch` never creates a checkpoint implicitly). Confirm `data.localRecovery.status` is `"created"`; kernel history (`data.kernelHistory.status`) is requested when supported and can succeed or fail independently.
+3. **Confirm the plan.** Run `siyuan-cli tool patch --confirm <plan-id>`. Confirming a plan ID authorizes the staged edits only; permission policy and broker approval are evaluated separately (`cli-usage/permission.md`), and live freshness is re-checked afterward. Concurrent edits or document moves fail as `PLAN_STALE` with zero writes—re-read live state and prepare a fresh plan instead of presenting a new plan as the earlier one.
 
-- **Wrong target**: re-run `current which`, `get-block-info`, bounded read; narrow to a stable id before retry.
-- **Denied (`ENDPOINT_DENIED`/`CONTENT_DENIED`)**: inspect permission rules in `config.yaml`/`.siyuan-cli.yaml`; `current which` only confirms workspace and project config path. For approval failures, see `cli-usage/permission.md`.
-- **Approval required**: inspect with `approval list` or `approval show <id>` and direct the user to the Approval Center. See `cli-usage/permission.md`.
+Multi-step patches are not atomic. Plans that combine updates or inserts with deletes verify preceding writes before calling `deleteBlock`. On `PATCH_PARTIAL_FAILURE` or `PATCH_VERIFICATION_FAILED`, writes may already have occurred and the plan is consumed—never replay it. Re-read live state with `tool get-block-content <doc-id> --edit true` before preparing a new patch.
+
+# Whole-block leaf replacement (`tool update-block`)
+
+Pass a JSON array of `{id, data}` items to `tool update-block --blocks @stdin`. One call can span documents. Preview with `--dry-run`.
+
+`data` replaces the entire body, including inline markup and inline memos. The tool restores supported block attributes and locks the block type by default (`lockType: true`).
+
+# Whole-document draft overwrite (`tool brute-edit`)
+
+Reserve `tool brute-edit --overwrite` for clean plain-block drafts where regenerating all child block IDs is acceptable. First run `siyuan-cli tool brute-edit <doc-id> --check true --print json` and check that `data.safeForBruteEdit` is `true`. If `false`, use `tool patch` or edit unsupported structures in SiYuan; a checkpoint does not make a rewrite safe.
+
+Before overwriting, run `checkpoint-doc` once and verify `data.localRecovery.status` is `"created"`. Prefer an existing local Markdown draft when you already have one. If you export the document first, write a complete, unfiltered, unannotated copy to a new temporary file (`--range children --limit=-1 --bodyOnly true`); `--bodyOnly` removes only the header and does not strip `--showId`/`--edit` markers or prove the read was unfiltered. Never overwrite from truncated, `CONTENT_FILTERED`, or annotated output. Preview with `--overwrite @file:<path> --dry-run` before applying, and remove only temporary files you created.
+
+# Verification
+
+`tool patch` verifies updated, inserted, and deleted blocks against the live tree automatically.
+
+`update-block`, `brute-edit`, and direct `api block.*` writes do not verify automatically. For a known leaf block or a newly returned block ID after an append, verify with `tool get-block-content <block-id> --range self --edit true`. When verifying an append or rewrite via the parent or document ID without a new block ID, remember `--range self` on a document returns only its title and `--range children` reads only the first 30 blocks by default—paginate to the tail or pass `--limit=-1` to observe appended content.
+
+After any write, wait 1–2 seconds before SQL, backlink, or export queries.
+
+For `ENDPOINT_DENIED`, `CONTENT_DENIED`, or approval requirements, see `cli-usage/permission.md`.
