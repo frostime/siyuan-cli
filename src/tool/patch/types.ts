@@ -65,7 +65,7 @@ export interface PatchIssue {
     /** Inline textmark source when REQUIRES_TEXTMARK triggers on a small block (<= 2KB). */
     textmarkSource?: string;
     /** Candidate matches when unaddressed `text` is ambiguous. */
-    candidates?: Array<{ id: string; type: string; snippet: string }>;
+    candidates?: Array<{ id: string; type: string; snippet: string; context?: string }>;
 }
 
 export interface BlockFingerprint {
@@ -100,6 +100,7 @@ export interface ResolvedUpdateOp {
     preview: {
         oldSnippet: string;
         newSnippet: string;
+        context?: string;
         replacements?: Array<{ oldText: string; newText: string }>;
         warning?: string;
     };

@@ -4,6 +4,8 @@ import { parsePatchDsl } from '../src/tool/patch/parser.ts';
 import { prepareEditPlan, verifyPlanFreshness } from '../src/tool/patch/planner.ts';
 import { executeEditPlan } from '../src/tool/patch/executor.ts';
 import { verifyExecutedPlan } from '../src/tool/patch/verify.ts';
+import { tool as patchTool } from '../src/tool/builtins/patch.ts';
+import { tool as getBlockContent } from '../src/tool/builtins/get-block-content.ts';
 import { CliError } from '../src/shared/errors.ts';
 import { KernelError } from '../src/shared/client.ts';
 
@@ -902,4 +904,166 @@ test('R2 pre-delete verification halts before deletes on truncation or unverifia
             err.errorType === 'PATCH_VERIFICATION_FAILED' &&
             (err.details as any).verification.issues.some((i: any) => i.code === 'VERIFY_CONTENT_MISMATCH')
     );
+});
+
+test('A1: auto edit-view bodies match @@ text directly, previews carry best-effort heading context, and disambiguation/hints work', async () => {
+    const H_A = '20260101000020-hdga001';
+    const S_A = '20260101000021-staa001';
+    const H_B = '20260101000022-hdgb001';
+    const S_B = '20260101000023-stab001';
+    const MEMO = '20260101000024-memo001';
+    const LINK = '20260101000025-link001';
+    const LONG_P = '20260101000026-long001';
+
+    const longPrefix = 'A'.repeat(160);
+    const makeCtx = (failHeadingFetch = false) => {
+        const order = [H_A, S_A, H_B, S_B, MEMO, LINK, LONG_P];
+        const treeInfos: Record<string, Record<string, unknown>> = {
+            [DOC]: { id: DOC, type: 'NodeDocument' },
+            [H_A]: { id: H_A, type: 'NodeHeading', parentID: DOC, parentType: 'NodeDocument' },
+            [S_A]: { id: S_A, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument' },
+            [H_B]: { id: H_B, type: 'NodeHeading', parentID: DOC, parentType: 'NodeDocument' },
+            [S_B]: { id: S_B, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument' },
+            [MEMO]: { id: MEMO, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument' },
+            [LINK]: { id: LINK, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument' },
+            [LONG_P]: { id: LONG_P, type: 'NodeParagraph', parentID: DOC, parentType: 'NodeDocument' }
+        };
+        const mdMap: Record<string, string> = {
+            [H_A]: `## 方案 A\n{: id="${H_A}"}`,
+            [S_A]: `待确认。\n{: id="${S_A}"}`,
+            [H_B]: `## 方案 B\n{: id="${H_B}"}`,
+            [S_B]: `待确认。\n{: id="${S_B}"}`,
+            [MEMO]: `验收：附录<sup>（待复核）</sup>。\n{: id="${MEMO}"}`,
+            [LINK]: `文档见 [手册](https://example.com/old)\n{: id="${LINK}"}`,
+            [LONG_P]: `${longPrefix} 尾部待确认。\n{: id="${LONG_P}"}`
+        };
+        const tmMap: Record<string, string> = {
+            ...mdMap,
+            [MEMO]: `验收：<span data-type="inline-memo" data-inline-memo-content="待复核">附录</span>。\n{: id="${MEMO}"}`,
+            [LINK]: `文档见 <span data-type="a" data-href="https://example.com/old">手册</span>\n{: id="${LINK}"}`
+        };
+        return {
+            args: {},
+            workspaceIdentity: { name: 'dev', baseUrl: 'http://127.0.0.1:6806' },
+            async preflightEndpoints(calls: unknown[]) {
+                return { calls, approvalRequired: false, reasons: [] };
+            },
+            async approveEndpoints() {
+                return {};
+            },
+            async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+                if (endpoint === 'system.version') return '3.8.10';
+                if (endpoint === 'query.sql') {
+                    const stmt = String(payload.stmt);
+                    if (stmt.includes(DOC)) {
+                        return [{ id: DOC, parent_id: '', root_id: DOC, box: 'box1', type: 'd', subtype: '', markdown: '', content: '评审' }];
+                    }
+                    return [];
+                }
+                if (endpoint === 'block.getBlockInfo') {
+                    return { rootID: DOC, rootTitle: '评审', box: 'box1', path: `/${DOC}.sy` };
+                }
+                if (endpoint === 'block.getDocBlocksOrders') return [...order];
+                if (endpoint === 'block.getBlockTreeInfos') return treeInfos;
+                if (endpoint === 'block.getBlockKramdowns') {
+                    const ids = payload.ids as string[];
+                    if (failHeadingFetch && ids.length === 1 && ids[0] === H_B) {
+                        throw new Error('denied neighbor heading');
+                    }
+                    const src = payload.mode === 'textmark' ? tmMap : mdMap;
+                    const out: Record<string, string> = {};
+                    for (const id of ids) out[id] = src[id] ?? '';
+                    return out;
+                }
+                if (endpoint === 'attr.batchGetBlockAttrs') {
+                    const out: Record<string, Record<string, string>> = {};
+                    for (const id of payload.ids as string[]) out[id] = {};
+                    return out;
+                }
+                throw new Error(`Unexpected endpoint: ${endpoint}`);
+            }
+        } as any;
+    };
+
+    // 1. Default edit-view bodies feed directly into @@ text for both md (link) and textmark (inline-memo) blocks
+    const view = await getBlockContent.run(makeCtx(), { id: DOC, edit: true });
+    const viewBlocks = (view.details as any).blocks as Array<{ id: string; body: string }>;
+    const memoBody = viewBlocks.find((b) => b.id === MEMO)!.body;
+    const linkBody = viewBlocks.find((b) => b.id === LINK)!.body;
+    assert.ok(memoBody.includes('data-inline-memo-content="待复核"'));
+    assert.ok(linkBody.includes('[手册](https://example.com/old)'));
+
+    const dsl = [
+        `@@ text ${S_B}`,
+        '<<<',
+        '待确认。',
+        '===',
+        '已确认。',
+        '>>>',
+        '',
+        `@@ text ${MEMO}`,
+        '<<<',
+        'data-inline-memo-content="待复核"',
+        '===',
+        'data-inline-memo-content="已复核"',
+        '>>>',
+        '',
+        `@@ text ${LINK}`,
+        '<<<',
+        'https://example.com/old',
+        '===',
+        'https://example.com/new',
+        '>>>'
+    ].join('\n');
+
+    const dryRunCtx = makeCtx();
+    dryRunCtx.args.dryRun = true;
+    const dryRunRes = await patchTool.run(dryRunCtx, { id: DOC, patch: dsl });
+    assert.match(dryRunRes.content, /near ## 方案 B/);
+    assert.match(dryRunRes.content, /Omit --dry-run to save a confirmable plan ID\./);
+    assert.equal((dryRunRes.details as any).saved, false);
+
+    // 2. Best-effort heading fetch failure must NOT fail a valid addressed patch
+    const resilientPrep = await prepareEditPlan(makeCtx(true), {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${S_B}\n<<<\n待确认。\n===\n已确认。\n>>>`).ops
+    });
+    assert.equal(resilientPrep.ok, true);
+
+    // 3. Unaddressed AMBIGUOUS_MATCH carries near-heading context and match-centered snippet for long blocks
+    const ambig = await prepareEditPlan(makeCtx(), {
+        docId: DOC,
+        ops: parsePatchDsl('@@ text\n<<<\n待确认。\n===\n已确认。\n>>>').ops
+    });
+    assert.equal(ambig.ok, false);
+    if (!ambig.ok) {
+        const cands = ambig.issues[0]!.candidates!;
+        assert.equal(cands.length, 3);
+        assert.equal(cands[0]!.context, 'near ## 方案 A');
+        assert.equal(cands[1]!.context, 'near ## 方案 B');
+        assert.ok(cands[2]!.snippet.includes('尾部待确认。'), `expected match-centered snippet, got: ${cands[2]!.snippet}`);
+    }
+
+    // 4. Multiline unaddressed TEXT_NOT_FOUND gives single-block boundary hint
+    const crossBlock = await prepareEditPlan(makeCtx(), {
+        docId: DOC,
+        ops: parsePatchDsl('@@ text\n<<<\n## 方案 B\n\n待确认。\n===\n## 方案 B\n\n已确认。\n>>>').ops
+    });
+    assert.equal(crossBlock.ok, false);
+    if (!crossBlock.ok) {
+        assert.equal(crossBlock.issues[0]!.code, 'TEXT_NOT_FOUND');
+        assert.match(crossBlock.issues[0]!.message, /No single editable block/);
+        assert.match(crossBlock.issues[0]!.hint ?? '', /one leaf block/);
+    }
+
+    // 5. Direction B hint: md block searched with textmark snippet without `textmark` flag
+    const dirB = await prepareEditPlan(makeCtx(), {
+        docId: DOC,
+        ops: parsePatchDsl(`@@ text ${LINK}\n<<<\n<span data-type="a" data-href="https://example.com/old">手册</span>\n===\n<span data-type="a" data-href="https://example.com/new">手册</span>\n>>>`).ops
+    });
+    assert.equal(dirB.ok, false);
+    if (!dirB.ok) {
+        assert.equal(dirB.issues[0]!.code, 'TEXT_NOT_FOUND');
+        assert.match(dirB.issues[0]!.hint ?? '', /Match exists in textmark source/);
+    }
 });

@@ -26,6 +26,7 @@ import {
     getNonSystemIalKeys,
     normalizeBlockType,
     parseIalAttrKeys,
+    resolveTextWriteMode,
     splitTrailingBlockIal
 } from '@/shared/block-safety.js';
 import {
@@ -88,15 +89,34 @@ function makeSnippet(text: string, max = 100): string {
     return flat.length <= max ? flat : `${flat.slice(0, max)}…`;
 }
 
-/**
- * Single source-of-truth writeMode selector shared by unaddressed @@ text discovery
- * and addressed @@ text replacement so search and write always inspect the exact same source.
- */
-function resolveTextWriteMode(
-    capMode: 'md' | 'textmark' | 'unsupported',
-    opFormat?: 'md' | 'textmark'
-): 'md' | 'textmark' {
-    return capMode === 'textmark' || opFormat === 'textmark' ? 'textmark' : 'md';
+function makeSnippetAround(text: string, needle: string, max = 90): string {
+    const flatText = text.replace(/\s+/g, ' ').trim();
+    if (flatText.length <= max) return flatText;
+    const flatNeedle = needle.replace(/\s+/g, ' ').trim();
+    const hitIdx = flatNeedle ? flatText.indexOf(flatNeedle) : -1;
+    if (hitIdx < 0) return makeSnippet(flatText, max);
+
+    const half = Math.max(12, Math.floor((max - Math.min(flatNeedle.length, max)) / 2));
+    let start = Math.max(0, hitIdx - half);
+    let end = Math.min(flatText.length, start + max);
+    if (end - start < max) {
+        start = Math.max(0, end - max);
+    }
+    const prefix = start > 0 ? '…' : '';
+    const suffix = end < flatText.length ? '…' : '';
+    return `${prefix}${flatText.slice(start, end)}${suffix}`;
+}
+
+function findNearestPrecedingHeadingId(tree: LiveDocTree, targetId: string): string | undefined {
+    const idx = tree.order.indexOf(targetId);
+    if (idx <= 0) return undefined;
+    for (let i = idx - 1; i >= 0; i--) {
+        const id = tree.order[i]!;
+        if (normalizeBlockType(tree.treeInfos[id]?.type) === 'h') {
+            return id;
+        }
+    }
+    return undefined;
 }
 
 async function loadLiveDocTree(ctx: ToolContext, docId: string) {
@@ -466,7 +486,14 @@ export async function prepareEditPlan(
         }
         if (op.verb !== 'text') continue;
 
-        const candidates: Array<{ id: string; type: string; snippet: string; supported: boolean; reason?: string }> = [];
+        const candidates: Array<{
+            id: string;
+            type: string;
+            snippet: string;
+            context?: string;
+            supported: boolean;
+            reason?: string;
+        }> = [];
         for (const id of tree.order) {
             const type = normalizeBlockType(tree.treeInfos[id]!.type);
             if (PHYSICAL_CONTAINER_BLOCK_TYPES.has(type)) continue;
@@ -477,12 +504,22 @@ export async function prepareEditPlan(
             const supported = cap.mode !== 'unsupported' && EDITABLE_LEAF_TYPES.has(type);
             const mdBody = splitTrailingBlockIal(mdRaw).body;
 
+            const buildContext = (): string | undefined => {
+                if (type === 'h') return undefined;
+                const headingId = findNearestPrecedingHeadingId(tree, id);
+                if (!headingId || typeof mdMap[headingId] !== 'string') return undefined;
+                const hBody = makeSnippet(splitTrailingBlockIal(mdMap[headingId]!).body, 50);
+                return hBody ? `near ${hBody}` : undefined;
+            };
+
             if (!supported) {
                 if (mdBody.includes(op.oldText)) {
+                    const context = buildContext();
                     candidates.push({
                         id,
                         type,
-                        snippet: makeSnippet(mdBody, 90),
+                        snippet: makeSnippetAround(mdBody, op.oldText, 90),
+                        ...(context ? { context } : {}),
                         supported: false,
                         reason: cap.reason
                     });
@@ -495,10 +532,12 @@ export async function prepareEditPlan(
             const searchBody = writeMode === 'textmark' ? splitTrailingBlockIal(tmRaw).body : mdBody;
 
             if (searchBody.includes(op.oldText)) {
+                const context = buildContext();
                 candidates.push({
                     id,
                     type,
-                    snippet: makeSnippet(searchBody, 90),
+                    snippet: makeSnippetAround(searchBody, op.oldText, 90),
+                    ...(context ? { context } : {}),
                     supported: true,
                     reason: cap.reason
                 });
@@ -506,12 +545,17 @@ export async function prepareEditPlan(
         }
 
         if (candidates.length === 0) {
+            const isMultiline = op.oldText.includes('\n');
             issues.push({
                 opIndex: op.index,
                 verb: 'text',
                 code: 'TEXT_NOT_FOUND',
-                message: `Search text not found in document ${docId}.`,
-                hint: 'Re-read the document with `tool get-block-content <doc-id> --edit true` and check exact wording.'
+                message: isMultiline
+                    ? `No single editable block in document ${docId} contains this multiline text.`
+                    : `Search text not found in document ${docId}.`,
+                hint: isMultiline
+                    ? `Each @@ text matches inside one leaf block. Inspect block IDs with \`tool get-block-content ${docId} --edit true\` if the text spans multiple blocks.`
+                    : `Re-read the document with \`tool get-block-content ${docId} --edit true\` and check exact wording.`
             });
             continue;
         }
@@ -522,7 +566,12 @@ export async function prepareEditPlan(
                 code: 'AMBIGUOUS_MATCH',
                 message: `Search text matched ${candidates.length} blocks in document ${docId}.`,
                 hint: 'Specify a target block ID on the @@ text header.',
-                candidates: candidates.map(({ id, type, snippet }) => ({ id, type, snippet }))
+                candidates: candidates.map(({ id, type, snippet, context }) => ({
+                    id,
+                    type,
+                    snippet,
+                    ...(context ? { context } : {})
+                }))
             });
             continue;
         }
@@ -811,8 +860,17 @@ export async function prepareEditPlan(
                     cap.mode === 'textmark' &&
                     op.format !== 'textmark' &&
                     match.code === 'TEXT_NOT_FOUND';
+                const mdBlockMatchesTextmark =
+                    cap.mode === 'md' &&
+                    op.format !== 'textmark' &&
+                    match.code === 'TEXT_NOT_FOUND' &&
+                    splitTrailingBlockIal(tmRaw).body.includes(op.oldText);
                 const includeTm =
                     needsTmHint && Buffer.byteLength(tmRaw, 'utf8') <= INLINE_TEXTMARK_LIMIT_BYTES;
+                const multilineHint =
+                    match.code === 'TEXT_NOT_FOUND' && op.oldText.includes('\n')
+                        ? ` Each @@ text matches inside one leaf block; inspect IDs with \`tool get-block-content ${docId} --edit true\` if the text spans multiple blocks.`
+                        : '';
                 issues.push({
                     opIndex: op.index,
                     verb: 'text',
@@ -822,8 +880,10 @@ export async function prepareEditPlan(
                         ? `Search text not found in textmark source of block ${targetId} (this block uses textmark mode).`
                         : match.message,
                     hint: needsTmHint
-                        ? 'Inspect the exact textmark source (`tool get-block-content <id> --edit true --format textmark`) and re-submit using `@@ text <id> textmark` or `@@ set <id> textmark`.'
-                        : match.hint,
+                        ? `Inspect the editable textmark source (\`tool get-block-content ${targetId} --range self --edit true\`) and re-submit.`
+                        : mdBlockMatchesTextmark
+                          ? `Match exists in textmark source, but block ${targetId} defaults to md. Re-read with default \`tool get-block-content ${targetId} --range self --edit true\` or specify \`@@ text ${targetId} textmark\`.`
+                          : `${match.hint ?? ''}${multilineHint}`.trim() || undefined,
                     ...(includeTm ? { textmarkSource: splitTrailingBlockIal(tmRaw).body } : {})
                 });
                 continue;
@@ -1406,6 +1466,38 @@ export async function prepareEditPlan(
 
     if (issues.length > 0) {
         return { ok: false, issues };
+    }
+
+    // Best-effort neutral proximity context (`near <heading>`) for leaf update previews.
+    // Never added to `fetchBlockContentsStrict` so permission-filtered neighbors cannot fail a valid patch.
+    const headingIdByAction = new Map<ResolvedUpdateOp, string>();
+    const missingHeadingIds = new Set<string>();
+    for (const action of actions) {
+        if (action.kind !== 'update' || action.isContainer || action.targetType === 'h') continue;
+        const hId = findNearestPrecedingHeadingId(tree, action.targetId);
+        if (!hId) continue;
+        headingIdByAction.set(action, hId);
+        if (typeof mdMap[hId] !== 'string') missingHeadingIds.add(hId);
+    }
+    const extraHeadingMd: Record<string, string> = {};
+    if (missingHeadingIds.size > 0) {
+        try {
+            const fetched = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
+                ids: [...missingHeadingIds],
+                mode: 'md'
+            });
+            if (fetched && typeof fetched === 'object') Object.assign(extraHeadingMd, fetched);
+        } catch {
+            // Advisory preview context is strictly best-effort
+        }
+    }
+    for (const [action, hId] of headingIdByAction.entries()) {
+        const rawHeading = mdMap[hId] ?? extraHeadingMd[hId];
+        if (typeof rawHeading !== 'string') continue;
+        const headingText = makeSnippet(splitTrailingBlockIal(rawHeading).body, 60);
+        if (headingText) {
+            action.preview.context = `near ${headingText}`;
+        }
     }
 
     const { endpointCalls, callOpIndices } = buildOrderedEndpointCalls(actions);

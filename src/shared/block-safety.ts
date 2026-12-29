@@ -203,12 +203,49 @@ export function splitTrailingBlockIal(kramdown: string): { body: string; ialLine
 }
 
 export type BlockEditMode = 'md' | 'textmark' | 'unsupported';
+export type EditableSourceFormat = 'md' | 'textmark';
+export type EditViewRequestedFormat = 'auto' | EditableSourceFormat;
 
 export interface BlockEditCapability {
     type: string;
     mode: BlockEditMode;
     isContainer: boolean;
     reason?: string;
+}
+
+/**
+ * Single source-of-truth writeMode selector shared by default edit-view reading,
+ * unaddressed @@ text discovery, and addressed @@ text replacement.
+ */
+export function resolveTextWriteMode(
+    capMode: BlockEditMode,
+    explicitFormat?: EditableSourceFormat
+): EditableSourceFormat {
+    return capMode === 'textmark' || explicitFormat === 'textmark' ? 'textmark' : 'md';
+}
+
+/**
+ * Resolve the actual editable source format and body (trailing block IAL stripped)
+ * for a supported block under `auto` | `md` | `textmark` view selection.
+ */
+export function resolveBlockSource(input: {
+    capMode: BlockEditMode;
+    requestedFormat: EditViewRequestedFormat;
+    mdKramdown?: string;
+    textmarkKramdown?: string;
+}): { format: EditableSourceFormat; body: string } {
+    const format: EditableSourceFormat =
+        input.requestedFormat === 'auto'
+            ? resolveTextWriteMode(input.capMode)
+            : input.requestedFormat;
+    const raw =
+        format === 'textmark'
+            ? (input.textmarkKramdown ?? '')
+            : (input.mdKramdown ?? input.textmarkKramdown ?? '');
+    return {
+        format,
+        body: splitTrailingBlockIal(raw).body
+    };
 }
 
 /**

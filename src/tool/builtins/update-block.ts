@@ -138,7 +138,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
                     ExitCode.GENERAL,
                     'UNSAFE_UPDATE_TARGET',
                     `Refusing to update document root ${id} with update-block: replacing a document block regenerates its entire child tree.`,
-                    'Target individual leaf child block IDs instead, or check whether the document qualifies for `siyuan-cli tool brute-edit <doc-id> --check true`.',
+                    'Target individual leaf child block IDs instead, or use `siyuan-cli tool patch` for batched document edits.',
                     { id, type: blockType }
                 );
             }
@@ -242,7 +242,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
                         : undefined;
                 if (cap?.mode === 'textmark') {
                     dryRunWarnings.push(
-                        `Block ${id}: ${cap.reason ?? 'contains rich inline markup'}. Whole-block replacement with plain Markdown will overwrite existing inline markup/attributes; pass TextMark data (read via \`tool get-block-content ${id} --edit true --format textmark\`) or use \`tool patch @@ text\` to preserve untouched parts.`
+                        `Block ${id}: ${cap.reason ?? 'contains rich inline markup'}. Whole-block replacement with plain Markdown will overwrite existing inline markup/attributes; pass TextMark data (read via \`tool get-block-content ${id} --range self --edit true\`) or use \`tool patch @@ text\` to preserve untouched parts.`
                     );
                 }
                 return {

@@ -4,9 +4,19 @@ import { getOrderedSiblingIds } from '@/shared/block-order.js';
 import {
     classifyBlockEditCapability,
     normalizeBlockType,
-    splitTrailingBlockIal
+    resolveBlockSource,
+    type EditViewRequestedFormat
 } from '@/shared/block-safety.js';
 import { readEditTree, fetchBlockContentsStrict } from '../edit-tree.js';
+import {
+    collectMissingAncestors,
+    extractContainerMarker,
+    fetchVisibleInboundRefTargets,
+    formatAncestorsLine,
+    hasOwnCustomAttr,
+    renderEditBlockCompact,
+    type EditViewBlockRecord
+} from '../edit-view.js';
 
 // ————— read model —————
 
@@ -33,17 +43,6 @@ interface RootRow {
 const CHILD_CONTAINER_TYPES = new Set(['d', 'h', 'b', 'l', 'i', 's', 'callout', 'tabs', 'tab']);
 const DEFAULT_LIMIT = 30;
 const DEFAULT_CONTEXT_LIMIT = 7;
-
-function indentLines(text: string, prefix: string): string {
-    if (!prefix) return text;
-    return text.split('\n').map((line) => (line.length > 0 ? prefix + line : '')).join('\n');
-}
-
-function containerHeaderSummary(type: string, mdSource: string): string {
-    if (type !== 'callout' && type !== 'tab') return '';
-    const firstLine = splitTrailingBlockIal(mdSource).body.split('\n')[0]?.trim() ?? '';
-    return firstLine ? ' — ' + firstLine.slice(0, 80) : '';
-}
 
 function blockType(type: string, subtype?: string): string {
     return type + (subtype ? `/${subtype}` : '');
@@ -160,7 +159,7 @@ Use --edit true to inspect physical block IDs and edit capabilities before editi
             bodyOnly?: boolean;
         };
         const editMode = raw.edit ?? false;
-        const editFormat = raw.format ?? 'md';
+        const requestedFormat: EditViewRequestedFormat = raw.format ?? 'auto';
         if (raw.cursor !== undefined && !editMode) throw new Error('--cursor requires --edit true.');
         if (raw.format && !editMode) throw new Error('--format requires --edit true.');
         if (raw.format !== undefined && raw.format !== 'md' && raw.format !== 'textmark') {
@@ -192,7 +191,16 @@ Use --edit true to inspect physical block IDs and edit capabilities before editi
             if (raw.cursor !== undefined && (range === 'self' || range === 'context')) {
                 throw new Error('--cursor requires --range children, after or before.');
             }
-            return await runEditView(ctx, { root, range, limit, cursor: raw.cursor, editFormat, bodyOnly, canHaveChildren });
+            return await runEditView(ctx, {
+                root,
+                range,
+                limit,
+                cursor: raw.cursor,
+                requestedFormat,
+                explicitFormat: raw.format,
+                bodyOnly,
+                canHaveChildren
+            });
         }
 
         const header: string[] = [];
@@ -338,17 +346,19 @@ async function runEditView(
         range: RangeMode;
         limit: number;
         cursor?: string;
-        editFormat: 'md' | 'textmark';
+        requestedFormat: EditViewRequestedFormat;
+        explicitFormat?: 'md' | 'textmark';
         bodyOnly: boolean;
         canHaveChildren: boolean;
     }
 ) {
-    const { root, range, limit, editFormat, bodyOnly, canHaveChildren } = opts;
+    const { root, range, limit, requestedFormat, explicitFormat, bodyOnly, canHaveChildren } = opts;
     if (range === 'children' && !canHaveChildren) {
         throw new Error(`Range "children" is not applicable to leaf block ${root.id} (${blockType(root.type, root.subtype)}).`);
     }
 
-    const { treeInfos, childrenByParent } = await readEditTree(ctx, root.root_id);
+    const tree = await readEditTree(ctx, root.root_id);
+    const { treeInfos, childrenByParent } = tree;
     const anchor = treeInfos[root.id];
     if (!anchor) throw new Error(`Block ${root.id} no longer belongs to document ${root.root_id}.`);
 
@@ -418,102 +428,152 @@ async function runEditView(
     const nextCursor = truncated && range !== 'context'
         ? selected[range === 'before' ? 0 : selected.length - 1]!.id
         : undefined;
+
+    const needMd = requestedFormat !== 'textmark';
+    const selectedIds = selected.map((e) => e.id);
     const { textmark: textmarkMap, md: mdMap, attrs: attrsMap } = await fetchBlockContentsStrict(
-        ctx, root.root_id, selected.map(e => e.id), editFormat === 'md'
+        ctx,
+        root.root_id,
+        selectedIds,
+        needMd
     );
 
-    const renderedParts: string[] = [];
-    const blockDetails: Array<{
-        id: string;
-        type: string;
-        parentId: string;
-        depth: number;
-        body: string;
-        editMode: 'md' | 'textmark' | 'unsupported';
-        isContainer: boolean;
-        isAnchor: boolean;
-        reason?: string;
-    }> = [];
+    // I6: bounded, permission-filtered, graceful-degrading visible inbound-ref hints
+    const { refTargetIds, degradedReason: refDegradedReason } = await fetchVisibleInboundRefTargets(
+        ctx,
+        selectedIds.filter((id) => id !== root.root_id)
+    );
 
+    // Missing physical ancestors when pagination starts mid-container
+    const firstSelected = selected[0];
+    const stopAtId = range === 'children' ? root.id : (anchor.parentID ?? root.root_id);
+    const missingAncestors = firstSelected
+        ? collectMissingAncestors(tree, stopAtId, firstSelected.id, firstSelected.depth)
+        : [];
+    if (missingAncestors.length > 0) {
+        const nearest = missingAncestors[missingAncestors.length - 1]!;
+        try {
+            const needTm = nearest.type === 'tabs' || nearest.type === 'tab';
+            const kram = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
+                ids: [nearest.id],
+                mode: needTm ? 'textmark' : 'md'
+            });
+            const rawKram = kram?.[nearest.id];
+            if (typeof rawKram === 'string') {
+                const marker = extractContainerMarker({
+                    type: nearest.type,
+                    ...(needTm ? { textmarkKramdown: rawKram } : { mdKramdown: rawKram })
+                });
+                if (marker) nearest.marker = marker;
+            }
+        } catch {
+            // Best-effort ancestor marker: never block the page on ancestor read restrictions
+        }
+    }
+
+    const records: EditViewBlockRecord[] = [];
     for (const entry of selected) {
         const info = treeInfos[entry.id];
         const normType = normalizeBlockType(info?.type);
         const attrs = attrsMap[entry.id]!;
         const tmKramdown = entry.id === root.root_id ? '' : textmarkMap[entry.id]!;
+        const mdKramdown = entry.id === root.root_id ? '' : mdMap[entry.id];
         const cap = classifyBlockEditCapability({
             type: normType,
             attrs,
             textmarkKramdown: tmKramdown
         });
-        const indent = '  '.repeat(entry.depth);
-        const tag =
-            cap.mode === 'textmark'
-                ? ' [textmark-required]'
-                : cap.mode === 'unsupported'
-                  ? ` [anchor-only: ${cap.reason}]`
-                  : '';
 
-        const sourceKramdown = editFormat === 'textmark' ? tmKramdown : mdMap[entry.id]!;
-        const summarize = cap.isContainer && (range !== 'self' || normType === 'd');
-        const body = normType === 'd' ? root.content
-            : summarize ? containerHeaderSummary(cap.type, sourceKramdown)
-            : splitTrailingBlockIal(sourceKramdown).body;
-        if (summarize) {
-            renderedParts.push(`${indent}@@${entry.id}@@${cap.type}${tag}${normType === 'd' ? ' — ' : ''}${body}`);
+        const isDoc = normType === 'd';
+        const isContainerSummary = cap.isContainer && (range !== 'self' || isDoc);
+        const isUnsupported = cap.mode === 'unsupported' && !isDoc;
+        const isSummary = isDoc || isContainerSummary || isUnsupported;
+
+        let body = '';
+        let format: 'md' | 'textmark' | null = null;
+
+        if (isDoc) {
+            body = root.content;
+        } else if (isUnsupported) {
+            body = '';
+        } else if (isContainerSummary) {
+            const firstChildId = childrenByParent.get(entry.id)?.[0];
+            const firstChildMd = firstChildId ? mdMap[firstChildId] : undefined;
+            const firstChildTm = firstChildId ? textmarkMap[firstChildId] : undefined;
+            const firstChildBody =
+                typeof firstChildMd === 'string'
+                    ? resolveBlockSource({ capMode: 'md', requestedFormat: 'md', mdKramdown: firstChildMd }).body
+                    : typeof firstChildTm === 'string'
+                      ? resolveBlockSource({ capMode: 'textmark', requestedFormat: 'textmark', textmarkKramdown: firstChildTm }).body
+                      : undefined;
+            body = extractContainerMarker({
+                type: cap.type,
+                mdKramdown,
+                textmarkKramdown: tmKramdown,
+                firstChildBody
+            });
         } else {
-            const headerLine = `${indent}@@${entry.id}@@${cap.type}${tag}`;
-            renderedParts.push(body ? `${headerLine}\n${indentLines(body, indent)}` : headerLine);
+            const resolved = resolveBlockSource({
+                capMode: cap.mode,
+                requestedFormat,
+                mdKramdown,
+                textmarkKramdown: tmKramdown
+            });
+            body = resolved.body;
+            format = resolved.format;
         }
 
-        blockDetails.push({
+        const hasRef = refTargetIds.has(entry.id);
+        const hasCustom = hasOwnCustomAttr(attrs);
+
+        records.push({
             id: entry.id,
             type: cap.type,
             parentId: info?.parentID ?? '',
             depth: entry.depth,
             body,
+            format,
             editMode: cap.mode,
             isContainer: cap.isContainer,
             isAnchor: entry.isAnchor ?? false,
+            isSummary,
+            ...(hasRef ? { ref: true } : {}),
+            ...(hasCustom ? { customAttr: true } : {}),
             ...(cap.reason ? { reason: cap.reason } : {})
         });
     }
 
+    const rendered = records.map(renderEditBlockCompact).join('\n');
+
     const warnings = [
-        'SHOW_ID_ANNOTATED_BODY: @@id@@ markers are injected by siyuan-cli and are not source text; do not use annotated body as brute-edit search text.',
         'EDIT_VIEW_NOT_LOSSLESS: reading Markdown/edit view is for inspection and targeting, not a lossless backup.'
     ];
     if (root.type === 'd' && range === 'self') {
         warnings.push('DOC_SELF_TITLE_ONLY: document self content is only the title; use --range children --limit N to read body blocks.');
     }
+    if (refDegradedReason) {
+        warnings.push(`REF_HINTS_DEGRADED: ${refDegradedReason}`);
+    }
 
+    const formatArg = explicitFormat ? ` --format ${explicitFormat}` : '';
+    const rootLabel = root.type === 'd' ? 'doc' : blockType(root.type, root.subtype);
     const header: string[] = [
-        '[siyuan-cli:get-block-content]',
-        `anchor: ${root.id}`,
-        `type: ${blockType(root.type, root.subtype)}`,
-        `parent: ${anchor.parentID ?? ''}`,
-        `root: ${root.root_id}`,
-        `range: ${range}`,
-        `limit: ${displayLimit(limit)}`,
-        `returned: ${selected.length}`,
-        `available: ${totalAvailable}`,
-        `truncated: ${truncated}`,
-        `showId: true`,
-        `edit: true`,
-        `format: ${editFormat}`,
-        `body: physical block-tree edit view with real IDs and capability markers`,
-        ...warnings.map((w) => `warning: ${w}`),
+        `${rootLabel} ${root.id} | ${range} ${selected.length}/${totalAvailable}${truncated ? ' (truncated)' : ''}${explicitFormat ? ` | format=${explicitFormat}` : ''}`,
+        ...(missingAncestors.length > 0 ? [formatAncestorsLine(missingAncestors)] : []),
         ...(nextCursor
-            ? [`next: siyuan-cli tool get-block-content ${root.id} --range ${range} --limit ${limit} --edit true --cursor ${nextCursor}${editFormat === 'textmark' ? ' --format textmark' : ''}`]
+            ? [`next: siyuan-cli tool get-block-content ${root.id} --range ${range} --limit ${limit} --edit true --cursor ${nextCursor}${formatArg}`]
             : []),
-        ...(editFormat === 'md' && blockDetails.some((b) => b.editMode === 'textmark')
-            ? ['hint: blocks tagged [textmark-required] are matched and edited against textmark source; inspect a target with --edit true --format textmark.']
+        ...(explicitFormat === 'md' && records.some((b) => b.editMode === 'textmark')
+            ? ['hint: blocks tagged textmark are matched against textmark source by default; omit --format md to view editable source directly.']
             : []),
         ...(truncated && range === 'context' ? ['hint: context truncated; increase --limit if more neighboring blocks are needed.'] : []),
-        '--- BEGIN ANNOTATED BLOCK CONTENT ---'
+        ...(root.type === 'd' && range === 'self' ? ['warning: DOC_SELF_TITLE_ONLY — use --range children to read body blocks.'] : []),
+        ...(refDegradedReason ? [`note: ${refDegradedReason}`] : [])
     ];
 
-    const rendered = renderedParts.join('\n\n');
     const content = bodyOnly ? rendered : `${header.join('\n')}\n${rendered}`;
+
+    const blockDetails = records.map(({ isSummary: _ignored, ...rest }) => rest);
 
     return {
         content,
@@ -524,11 +584,13 @@ async function runEditView(
             limit,
             unlimited: isUnlimited(limit),
             returned: selected.length,
+            available: totalAvailable,
             truncated,
             ...(nextCursor ? { nextCursor } : {}),
+            ...(missingAncestors.length > 0 ? { ancestors: missingAncestors } : {}),
             showId: true,
             edit: true,
-            format: editFormat,
+            format: requestedFormat,
             bodyOnly,
             warnings,
             blocks: blockDetails

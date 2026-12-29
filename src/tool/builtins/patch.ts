@@ -72,7 +72,8 @@ function formatRejectedIssues(issues: PatchIssue[]): string {
         if (issue.candidates && issue.candidates.length > 0) {
             lines.push('Candidates:');
             for (const c of issue.candidates) {
-                lines.push(`  ${c.id} (${c.type})  ${c.snippet}`);
+                const ctxTag = c.context ? ` [${c.context}]` : '';
+                lines.push(`  ${c.id} (${c.type})${ctxTag}  ${c.snippet}`);
             }
         }
         if (issue.textmarkSource !== undefined) {
@@ -101,7 +102,8 @@ function formatPlanPreview(
     for (const action of plan.actions) {
         if (action.kind === 'update') {
             const verbLabel = action.isContainer ? 'SET-CONTAINER' : action.preview.replacements ? 'TEXT' : 'SET';
-            lines.push(`${step}. ${verbLabel} ${action.targetId} (${action.targetType}, mode=${action.writeMode})`);
+            const ctxSuffix = action.preview.context ? `  ${action.preview.context}` : '';
+            lines.push(`${step}. ${verbLabel} ${action.targetId} (${action.targetType}, mode=${action.writeMode})${ctxSuffix}`);
             if (action.preview.replacements) {
                 for (const r of action.preview.replacements) {
                     lines.push(`   - ${r.oldText.replace(/\n/g, '↵')}`);
@@ -151,6 +153,8 @@ function formatPlanPreview(
         lines.push('');
         lines.push('Apply:');
         lines.push(`  siyuan-cli tool patch --confirm ${plan.planId}`);
+    } else {
+        lines.push('Omit --dry-run to save a confirmable plan ID.');
     }
     return lines.join('\n');
 }
