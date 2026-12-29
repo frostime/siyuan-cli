@@ -299,7 +299,7 @@ export const tool: ToolSchema = {
 Each match stays in one leaf. Use a block ID when the location matters (inspect with: siyuan-cli tool get-block-content <doc-id> --edit true).
 To preview and confirm later, omit --dry-run. The default saves a local plan for 15 minutes without changing SiYuan.
 Use --dry-run for a preview without a saved plan.
-Use --patch @stdin or --patch @file:path (an inline flag needs @@@ on its first header because the CLI escapes a leading @).
+Use --patch @stdin or --patch @file:path (in PowerShell quote '@stdin' / '@file:path'; an inline flag needs @@@ on its first header because the CLI escapes a leading @).
 Delete and set-container always require plan confirmation; run tool checkpoint-doc <doc-id> explicitly before high-risk edits (tool patch never creates a checkpoint implicitly). Never replay a consumed or partially failed plan—re-read live state first.
 Supported verbs: text [id] [textmark], set <leaf-id> [textmark], set-container <container-id> [textmark], before/after/prepend/append <id>, delete <id>.
 Full guide: siyuan-cli skill read recipes/edit-content.md`,

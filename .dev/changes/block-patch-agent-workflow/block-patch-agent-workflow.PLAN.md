@@ -3,13 +3,14 @@
 ## Mainline
 
 0. **评议设计（已完成）**：已确认并锁定 [SHAPE.md](block-patch-agent-workflow.SHAPE.md)（含默认 `auto` 选源、I6 读时风险提示及 `--dry-run` 尾注）；连续区间替换已拆至独立 change [block-patch-range-replace](../block-patch-range-replace/README.md)。
-1. **A1 · 运行代码与回归测试 [I1–I3, I6] `<< CURRENT`**：先校准容器标记，再实现默认选源、编辑展示、分页、I6 读时提示、歧义提示与预览。只提交行为和测试，不捎带 Help、Skill、README 或开发文档。退出条件：读出的片段能命中预期块，正文缩进不变，选错位置能被发现，I6 权限与降级通过。执行 `pnpm run typecheck`、`pnpm run test`、`pnpm run build`。
-2. **A2 · CLI Help；A3 · Skill / 文档 [I4]**：按[独立设计](block-patch-agent-workflow.AUTHORING.md)先核对实际输出，再分别提交 schema 中的 Help 文案、随包 Skill 与项目文档。即便与 A1 在同一源码文件，也分开审阅；A3 不碰运行源码。两次都检查构建产物，不用文档掩盖行为缺口。
-3. **联验**：从自然任务做 Agent 试用，另在项目指定的 dev 新建可丢弃夹具回读核对；禁止全局 CLI 和用户笔记。记录未覆盖项，不用测试数代替用户验收。拆提交不拆发布，不能发布仍指向旧界面的 Skill。合并与发布由父任务决定。
+1. **A1 · 运行代码与回归测试（已完成，`b8c56c7` + 多行预览补丁）**：已完成 `dev` 容器 marker 校准、默认 `auto` 选源、`src/tool/edit-view.ts`、I6 读时提示、预览上下文与 363 项回归测试。
+2. **A2 · CLI Help；最小 A3 · Skill / 规范对齐（已完成，`4b06e56`、`cb90389` + PowerShell 引号补丁）**：已更新 3 个工具 `--help`、随包 Skill 与 `content-editing-model.md`；`README.md` / `README.zh-CN.md` 留待决定本分支合并/发布节奏时统一收尾。
+3. **联验（已完成，见 [UAT-RECORDS.md](block-patch-agent-workflow.UAT-RECORDS.md)）**：3 组独立 `flash` 黑盒 Subagent 在 `dev` 可丢弃夹具上全部通过并已清理夹具；联验发现的 PowerShell `'@stdin'` 提示与多行插入预览 `↵` 均已补修。
+4. **收尾决策 `<< CURRENT`**：确认是先补 README 合并发布当前 `feat/block-patch`（再另开分支做 `block-patch-range-replace`），还是继续在同一分支推进 `block-patch-range-replace` 后再统一发版。
 
 ## Current Phase
 
-**Now：** A 线设计已锁定（`SHAPE.md` status=`locked`）；尚未改运行代码、CLI Help 或随包 Skill。待用户指令启动 A1 实施（先校准 dev 容器实际 marker，再改代码与回归测试）。
+**Now：** A1 / A2 / 最小 A3 与 3 组独立黑盒实机联验均已完成；等待用户决定下一步是直接推进 [block-patch-range-replace](../block-patch-range-replace/README.md)，还是先将当前 `feat/block-patch` 补完 README 合并发布。
 
 范围外：连续同级区间替换（原 B / I5）已拆至 [block-patch-range-replace](../block-patch-range-replace/README.md)，不阻塞本单元。暂不增加精确计数、标题选择器或另一套切片协议。
 

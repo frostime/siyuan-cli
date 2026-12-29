@@ -68,7 +68,7 @@ Per-field value syntax is available only where `<command> --help` lists the sour
 | `@env:VAR_NAME` | Read environment variable |
 | `@@file:...` | Escape: pass `@file:...` literally |
 
-Constraints: stdin is single-use across `@stdin` fields and `-f -` (`STDIN_CONFLICT`); `@stdin` with a terminal fails `STDIN_IS_TTY`; an unset `@env` target fails `ENV_NOT_SET`; unreadable files fail `FILE_READ_ERROR`.
+Constraints: stdin is single-use across `@stdin` fields and `-f -` (`STDIN_CONFLICT`); `@stdin` with a terminal fails `STDIN_IS_TTY`; an unset `@env` target fails `ENV_NOT_SET`; unreadable files fail `FILE_READ_ERROR`. In PowerShell (`pwsh`), quote `'@stdin'`, `'@file:./path'`, and `'@env:VAR'` (unquoted `@name` is parsed as PowerShell splatting and fails with `OPTION_VALUE_REQUIRED`).
 
 ```bash
 # Heredoc (bash) / here-string (PowerShell @'...'@): preferred multiline input

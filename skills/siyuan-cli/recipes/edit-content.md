@@ -45,7 +45,7 @@ Follow-up paragraph added after the anchor block.
 EOF
 ```
 
-Prefer `--patch @stdin` or `--patch @file:./changes.patch`; an inline `--patch` string needs `@@@` on its first header because the CLI collapses a leading `@@` to `@`.
+Prefer `--patch @stdin` or `--patch @file:./changes.patch` (quote `'@stdin'` / `'@file:./changes.patch'` in PowerShell so `@` is not parsed as splatting); an inline `--patch` string needs `@@@` on its first header because the CLI collapses a leading `@@` to `@`.
 
 ## Patch verbs
 

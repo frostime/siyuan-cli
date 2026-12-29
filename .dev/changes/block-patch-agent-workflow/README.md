@@ -1,6 +1,6 @@
 # Block Patch：Agent 日常读写体验
 
-- 使用 `change-based-development`；状态：**ongoing · A 线设计已锁定，待开始 A1 实现**。lai #46，父任务 #44。
+- 使用 `change-based-development`；状态：**ongoing · A1/A2/最小 A3 已完成并通过 3 组独立 Subagent 实机联验，待定发版前 README 润色与合并节奏**。lai #46，父任务 #44。
 - 关联 change：
   - 父 change：[block-patch](../block-patch/README.md)。本单元在同一分支 `feat/block-patch` 上，以 `d7fd843` 的运行代码为基线，不另开 Git 分支。
   - 独立拆出的兄弟 change：[block-patch-range-replace](../block-patch-range-replace/README.md)（连续同级区间替换 `@@ replace`，待排期，不阻塞本单元）。
@@ -17,5 +17,6 @@
 2. [代码与测试设计](block-patch-agent-workflow.SHAPE.md)：已锁定的 A1 运行行为、compact / JSON 契约与读时风险提示（I6）。
 3. [Help 与文档设计](block-patch-agent-workflow.AUTHORING.md)：A2 CLI Help 与 A3 随包 Skill / 文档各自的范围、示例及验证方式。
 4. [计划与验收](block-patch-agent-workflow.PLAN.md)：分阶段实施顺序、退出条件与联验标准。
+5. [独立黑盒 Subagent 联验记录](block-patch-agent-workflow.UAT-RECORDS.md)：3 组 `flash` 黑盒实机结果与修复项。
 
 父目录保留 R1/R2 实现记录、[上一版原型的三次试用](../block-patch/block-patch.TEST-RECORDS.md#旧原型的三次-agent-试用)及[多块插入探针](../block-patch/spike/R3-multi-block-insert.SPIKE.md)。旧版 `type ID | body` 是历史对照，不是本轮展示格式。设计评议和后续验证记在本单元，不回填父目录。现行跨工具约定见[读写设计规范](../../docs/content-editing-model.md)。

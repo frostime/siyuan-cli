@@ -13,7 +13,7 @@ Use the installed `siyuan-cli`, not `siyuan` (SiYuan's own CLI). If missing: `np
 
 Before content work, run `siyuan-cli current which`. Never silently switch workspaces for a write. Ask if the workspace is wrong, credentials or URL are missing, or a write would rely on an unnamed global default (`source: global-current`).
 
-Browse `siyuan-cli tool --help` for workflows or `siyuan-cli api --help` for kernel endpoints. Use `list` for structured metadata (e.g. `api list --group block`). For a known command, go straight to `siyuan-cli tool <id> --help` or `siyuan-cli api <id> --help` for parameters and examples. Check **INPUT SOURCES** before using `@stdin` or `@file:./path` for multiline or shell-sensitive values. On Git Bash/MSYS, set `MSYS_NO_PATHCONV=1` for leading `/` paths.
+Browse `siyuan-cli tool --help` for workflows or `siyuan-cli api --help` for kernel endpoints. Use `list` for structured metadata (e.g. `api list --group block`). For a known command, go straight to `siyuan-cli tool <id> --help` or `siyuan-cli api <id> --help` for parameters and examples. Check **INPUT SOURCES** before using `@stdin` or `@file:./path` for multiline or shell-sensitive values; in PowerShell, quote `'@stdin'` / `'@file:./path'` so `@` is not parsed as splatting. On Git Bash/MSYS, set `MSYS_NO_PATHCONV=1` for leading `/` paths.
 
 ## Operating rules
 
