@@ -1066,4 +1066,13 @@ test('A1: auto edit-view bodies match @@ text directly, previews carry best-effo
         assert.equal(dirB.issues[0]!.code, 'TEXT_NOT_FOUND');
         assert.match(dirB.issues[0]!.hint ?? '', /Match exists in textmark source/);
     }
+
+    // 6. Multiline insert preview preserves line breaks via `↵` instead of flattening lines into one space-joined line
+    const multiInsertCtx = makeCtx();
+    multiInsertCtx.args.dryRun = true;
+    const multiInsertRes = await patchTool.run(multiInsertCtx, {
+        id: DOC,
+        patch: `@@ after ${S_B}\n- [ ] 补回归测试\n- [ ] 核对清单`
+    });
+    assert.match(multiInsertRes.content, /\+ - \[ \] 补回归测试↵- \[ \] 核对清单/);
 });

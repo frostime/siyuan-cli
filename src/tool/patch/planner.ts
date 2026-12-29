@@ -89,6 +89,11 @@ function makeSnippet(text: string, max = 100): string {
     return flat.length <= max ? flat : `${flat.slice(0, max)}…`;
 }
 
+function makePreviewSnippet(text: string, max = 120): string {
+    const normalized = text.replace(/\r\n/g, '\n').trim().replace(/\n/g, '↵');
+    return normalized.length <= max ? normalized : `${normalized.slice(0, max)}…`;
+}
+
 function makeSnippetAround(text: string, needle: string, max = 90): string {
     const flatText = text.replace(/\s+/g, ' ').trim();
     if (flatText.length <= max) return flatText;
@@ -1086,8 +1091,8 @@ export async function prepareEditPlan(
                 newData: op.content,
                 preservedAttrs: extractPreservedAttrs(attrs),
                 preview: {
-                    oldSnippet: makeSnippet(currentBody),
-                    newSnippet: makeSnippet(op.content)
+                    oldSnippet: makePreviewSnippet(currentBody),
+                    newSnippet: makePreviewSnippet(op.content)
                 },
                 wasEmptyParagraph: type === 'p' && isEmptyParagraphBody(currentBody)
             });
@@ -1245,8 +1250,8 @@ export async function prepareEditPlan(
             newData: op.content,
             preservedAttrs: extractPreservedAttrs(attrs),
             preview: {
-                oldSnippet: makeSnippet(oldContainerBody),
-                newSnippet: makeSnippet(op.content),
+                oldSnippet: makePreviewSnippet(oldContainerBody),
+                newSnippet: makePreviewSnippet(op.content),
                 warning: rebindWarning
             },
             wasEmptyParagraph: false
@@ -1337,7 +1342,7 @@ export async function prepareEditPlan(
                             : parentType === 'i'
                               ? `Insert sibling block ${op.verb} ${targetId} inside list item ${parentId}`
                               : `Insert sibling block ${op.verb} ${targetId} (parent: ${parentType} ${parentId})`,
-                    contentSnippet: makeSnippet(op.content)
+                    contentSnippet: makePreviewSnippet(op.content)
                 }
             });
             continue;
@@ -1385,7 +1390,7 @@ export async function prepareEditPlan(
             data: op.content,
             preview: {
                 locationSummary: `${op.verb === 'prepend' ? 'Prepend at start of' : 'Append at end of'} ${targetType} ${targetId}`,
-                contentSnippet: makeSnippet(op.content)
+                contentSnippet: makePreviewSnippet(op.content)
             }
         });
     }
