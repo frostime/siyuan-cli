@@ -17,7 +17,7 @@ siyuan-cli api query.sql "SELECT id, hpath FROM blocks WHERE type='d' LIMIT 5"
 siyuan-cli api block.getBlockKramdown --id <block-id>
 siyuan-cli api list [--group block]          # then: api describe <id> · api <id> --help
 siyuan-cli tool list                          # then: tool describe <id> · tool <id> --help
-siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true
+siyuan-cli tool get-block-content <id> --edit true --limit 30
 ```
 
 `-j <json>` seeds a payload; `-f <file>` replaces it (`-f -` reads stdin). Positional and `--field` values then override fields before schema defaults and validation (`PAYLOAD_INVALID`). Discovery commands list classification/severity (endpoint metadata, not approval policy).
@@ -80,7 +80,7 @@ LIMIT 10
 EOF
 
 # Multiple large inputs: one file per parameter
-siyuan-cli tool update-block --blocks @file:./updates.json --yes
+siyuan-cli tool update-block --blocks @file:./updates.json --dry-run
 ```
 
 ## Git Bash / MSYS paths
