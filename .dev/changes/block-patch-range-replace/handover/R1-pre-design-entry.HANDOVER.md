@@ -1,7 +1,7 @@
 ---
 title: Block Patch Range Replace 讨论前交接（上下文压缩前存档）
 created: 2026-12-29T18:40:07+08:00
-consumed: false # Reader: set to true once you have read this. Questions about missing context go under "Clarifications".
+consumed: true # Reader: set to true once you have read this. Questions about missing context go under "Clarifications".
 ---
 
 ## Assume Reader

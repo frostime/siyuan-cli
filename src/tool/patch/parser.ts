@@ -15,6 +15,9 @@
  *   @@ set-container <block-id> [textmark]
  *   replacement container content
  *
+ *   @@ replace <start-id>..<end-id>
+ *   replacement markdown (or mixed markdown+textmark) content
+ *
  *   @@ before|after|prepend|append <block-id>
  *   new markdown content
  *
@@ -28,6 +31,7 @@ const VALID_VERBS = new Set<PatchVerb>([
     'text',
     'set',
     'set-container',
+    'replace',
     'before',
     'after',
     'prepend',
@@ -247,7 +251,7 @@ export function parsePatchDsl(rawInput: string): {
             verb: 'parse',
             code: 'EMPTY_PATCH',
             message: 'Patch contains no operations.',
-            hint: 'Provide at least one @@ operation (text, set, set-container, before, after, prepend, append, delete).'
+            hint: 'Provide at least one @@ operation (text, set, set-container, replace, before, after, prepend, append, delete).'
         });
         return { ops: [], issues };
     }
@@ -264,7 +268,7 @@ export function parsePatchDsl(rawInput: string): {
                 verb: 'parse',
                 code: 'UNKNOWN_VERB',
                 message: `Line ${block.line}: unknown patch verb "${block.verbRaw}".`,
-                hint: 'Supported verbs: text, set, set-container, before, after, prepend, append, delete.'
+                hint: 'Supported verbs: text, set, set-container, replace, before, after, prepend, append, delete.'
             });
             continue;
         }
@@ -389,6 +393,69 @@ export function parsePatchDsl(rawInput: string): {
                 verb,
                 targetId,
                 ...(format ? { format } : {}),
+                content: body,
+                line: block.line
+            });
+            continue;
+        }
+
+        if (verb === 'replace') {
+            if (tokens.length !== 1) {
+                issues.push({
+                    opIndex,
+                    verb,
+                    code: 'INVALID_HEADER',
+                    message: `Line ${block.line}: @@ replace expects exactly one range argument "<start-id>..<end-id>".`,
+                    hint: 'Usage: @@ replace <start-id>..<end-id> (no format modifier; Markdown and TextMark can be mixed directly).'
+                });
+                continue;
+            }
+            const rawRange = tokens[0]!;
+            if (!rawRange.includes('..')) {
+                issues.push({
+                    opIndex,
+                    verb,
+                    ...(BLOCK_ID_PATTERN.test(rawRange) ? { targetId: rawRange } : {}),
+                    code: 'INVALID_RANGE',
+                    message: `Line ${block.line}: invalid range "${rawRange}" in @@ replace.`,
+                    hint: BLOCK_ID_PATTERN.test(rawRange)
+                        ? `Use @@ set ${rawRange} to keep its ID, or @@ replace ${rawRange}..${rawRange} to replace/split it.`
+                        : 'Usage: @@ replace <start-id>..<end-id>.'
+                });
+                continue;
+            }
+            const parts = rawRange.split('..');
+            const startId = parts[0] ?? '';
+            const endId = parts[1] ?? '';
+            if (parts.length !== 2 || !BLOCK_ID_PATTERN.test(startId) || !BLOCK_ID_PATTERN.test(endId)) {
+                issues.push({
+                    opIndex,
+                    verb,
+                    code: 'INVALID_RANGE',
+                    message: `Line ${block.line}: invalid block ID range "${rawRange}" in @@ replace.`,
+                    hint: 'Both endpoints must be 22-character SiYuan block IDs separated by ".." (e.g. @@ replace <start-id>..<end-id>).'
+                });
+                continue;
+            }
+
+            const body = trimSurroundingBlankLines(block.bodyLines).join('\n');
+            if (body.trim().length === 0) {
+                issues.push({
+                    opIndex,
+                    verb,
+                    targetId: `${startId}..${endId}`,
+                    code: 'EMPTY_CONTENT',
+                    message: `Line ${block.line}: @@ replace requires non-empty replacement content.`,
+                    hint: 'To remove blocks without replacement, use @@ delete <block-id>.'
+                });
+                continue;
+            }
+
+            ops.push({
+                index: opIndex,
+                verb: 'replace',
+                startId,
+                endId,
                 content: body,
                 line: block.line
             });

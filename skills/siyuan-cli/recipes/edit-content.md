@@ -16,6 +16,7 @@ Choose by **user intent**, not edit count. Use `<command> --help` for full flags
 | Intent | Command | Notes |
 |---|---|---|
 | Local edit inside an existing leaf | `tool patch` (`@@ text`) | Exact literal substring edit; preserves untouched content and block attributes |
+| Rewrite a contiguous sibling section (or split one block) | `tool patch` (`@@ replace`) | Recreates IDs in the replaced range; split around blocks whose IDs must survive |
 | Anchored inserts, deletes, or combined edits | `tool patch` | Evaluates the whole batch against one snapshot before writing |
 | Direct whole-block replacement of known leaves | `tool update-block` | For `p`, `h`, `c`, `m` when supplying the complete new body; use `tool patch @@ set` when staging in a plan |
 | Tail append to a known parent or today's daily note | `api block.appendBlock` / `api block.appendDailyNoteBlock` | No prior read needed; use `patch @@ append` when batching with other edits |
@@ -51,6 +52,7 @@ Prefer `--patch @stdin` or `--patch @file:./changes.patch` (quote `'@stdin'` / `
 
 - `@@ text [block-id] [textmark]` uses the `<<<` / `===` / `>>>` delimiters shown above; lengthen all three equally when the content contains them.
 - `@@ set <leaf-id> [textmark]` (`p`, `h`, `c`, `m` only) and `@@ set-container <container-id> [textmark]` take the complete new body on the following lines. `set-container` reassigns child IDs by position; never use it to move blocks.
+- `@@ replace <start-id>..<end-id>` rewrites a contiguous range of direct physical siblings under one parent (including `<id>..<id>` to split or change type of one block) into new Markdown or mixed Markdown+TextMark blocks. It recreates all block IDs in that range, rejects ranges containing inbound refs, protected block-level attributes (`custom-*`, `bookmark`, `name`, `alias`, `memo`, `style`, database/flashcard bindings), or opaque/table/tabs blocks, and warns when fold state is reset. To preserve a specific middle block's ID (e.g. one tagged `ref` or `custom-attr`), split around it: `@@ replace P1..P4` + `@@ set P5` + `@@ replace P6..P7`.
 - `@@ before <id>`, `@@ after <id>`, `@@ prepend <container-id>`, and `@@ append <container-id>` take new Markdown (multiple blocks allowed).
 - `@@ delete <block-id>` takes no body.
 
@@ -66,11 +68,11 @@ Use `anchor-only` blocks as `before` or `after` anchors; edit their contents in 
 
 ## Execution flow, high-risk confirmation, and failures
 
-1. **Prepare and inspect (omit `--dry-run` when you plan to confirm).** Default `tool patch` validates the batch and saves a 15-minute single-use plan (`PLAN READY: ep_...`) without modifying SiYuan. Review the preview (including `near <heading>` context and insertion slot) to confirm you targeted the intended block, then run `siyuan-cli tool patch --confirm <plan-id>` without re-submitting the patch. Use `--dry-run` only for a throwaway check without saving a plan, or `--apply` to run low-risk plans directly (`delete` and `set-container` always stop at `PLAN READY`).
-2. **Create a checkpoint for high-risk plans.** Before confirming a plan with `delete` or `set-container`, run `siyuan-cli tool checkpoint-doc <doc-id> --print json` once per edit group (`tool patch` never creates a checkpoint implicitly). Confirm `data.localRecovery.status` is `"created"`; kernel history (`data.kernelHistory.status`) is requested when supported and can succeed or fail independently.
+1. **Prepare and inspect (omit `--dry-run` when you plan to confirm).** Default `tool patch` validates the batch and saves a 15-minute single-use plan (`PLAN READY: ep_...`) without modifying SiYuan. Review the preview (including `near <heading>` context, insertion slot, or range block count) to confirm you targeted the intended block, then run `siyuan-cli tool patch --confirm <plan-id>` without re-submitting the patch. Use `--dry-run` only for a throwaway check without saving a plan, or `--apply` to run low-risk plans directly (`delete`, `set-container`, and `replace` always stop at `PLAN READY`).
+2. **Create a checkpoint for high-risk plans.** Before confirming a plan with `delete`, `set-container`, or `replace`, run `siyuan-cli tool checkpoint-doc <doc-id> --print json` once per edit group (`tool patch` never creates a checkpoint implicitly). Confirm `data.localRecovery.status` is `"created"`; kernel history (`data.kernelHistory.status`) is requested when supported and can succeed or fail independently.
 3. **Confirm the plan.** Run `siyuan-cli tool patch --confirm <plan-id>`. Confirming a plan ID authorizes the staged edits only; permission policy and broker approval are evaluated separately (`cli-usage/permission.md`), and live freshness is re-checked afterward. Concurrent edits or document moves fail as `PLAN_STALE` with zero writes—re-read live state and prepare a fresh plan instead of presenting a new plan as the earlier one.
 
-Multi-step patches are not atomic. Plans that combine updates or inserts with deletes verify preceding writes before calling `deleteBlock`. On `PATCH_PARTIAL_FAILURE` or `PATCH_VERIFICATION_FAILED`, writes may already have occurred and the plan is consumed—never replay it. Re-read live state with `tool get-block-content <doc-id> --edit true` before preparing a new patch.
+Multi-step patches are not atomic. Plans that combine updates or inserts with deletes (including `@@ replace`) verify preceding writes—and for `@@ replace`, exact BlockDOM receipt IDs and live gap placement—before calling `deleteBlock`. On `PATCH_PARTIAL_FAILURE` or `PATCH_VERIFICATION_FAILED` (including `state: "inserted_not_deleted"` when old and new blocks coexist after a halted replace), writes have already occurred and the plan is consumed—never replay it. Re-read live state with `tool get-block-content <doc-id> --edit true` before preparing a new patch.
 
 # Whole-block leaf replacement (`tool update-block`)
 

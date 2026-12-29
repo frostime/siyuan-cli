@@ -16,6 +16,7 @@ import type {
     PatchVerificationResult,
     ResolvedDeleteOp,
     ResolvedInsertOp,
+    ResolvedReplaceOp,
     ResolvedUpdateOp,
     StoredEditPlan
 } from './types.js';
@@ -48,6 +49,32 @@ function nonFenceLines(body: string): string[] {
         .split('\n')
         .map((l) => l.trim())
         .filter((l) => l.length > 0 && !/^(?:`{3,}|~{3,}|\$\$|:{3,}|\}\}\}|;;;)$/.test(l));
+}
+
+function extractReplaceCheckToken(line: string): string {
+    const trimmed = line.trim();
+    if (/^(?:`{3,}|~{3,}|\$\$|:{3,}|\{\{\{(?:col|row)?|\}\}\}|;;;|(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,}|={3,}|>\s*)$/.test(trimmed)) {
+        return '';
+    }
+    let text = trimmed
+        .replace(/^(?:>\s*)+/, '')
+        .replace(/^\[![^\]]+\]\s*/, '')
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, '')
+        .replace(/^\[[ xX]\]\s+/, '')
+        .trim();
+    // Strip inline HTML spans / IALs and common Markdown emphasis wrappers to get a resilient literal anchor
+    text = stripInlineMarkup(text)
+        .replace(/!\[([^\]]*)\]\([^)\n]*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)\n]*\)/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/__([^_]+)__/g, '$1')
+        .replace(/~~([^~]+)~~/g, '$1')
+        .replace(/\u200b/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return text;
 }
 
 function tokenObservedInLive(opts: {
@@ -109,11 +136,26 @@ export async function verifyExecutedPlan(
     const phase: VerifyPhase = opts.phase ?? 'full';
     const updates = plan.actions.filter((a): a is ResolvedUpdateOp => a.kind === 'update');
     const inserts = plan.actions.filter((a): a is ResolvedInsertOp => a.kind === 'insert');
+    const replaces = plan.actions.filter((a): a is ResolvedReplaceOp => a.kind === 'replace');
     const deletes = plan.actions.filter((a): a is ResolvedDeleteOp => a.kind === 'delete');
     const issues: Array<{ id: string; code: string; message: string }> = [];
     const warnings: string[] = [];
 
-    // Fast post-delete verification: deletes disappeared AND previously verified update/insert IDs survive.
+    const buildInsertedByReplace = () =>
+        replaces.map((rep) => {
+            const step = opts.completed?.find(
+                (s) => s.opIndex === rep.opIndex && s.endpoint === 'block.insertBlock'
+            );
+            return {
+                opIndex: rep.opIndex,
+                range: `${rep.startId}..${rep.endId}`,
+                parentId: rep.parentId,
+                createdBlockIds: step?.createdBlockIds ?? [],
+                skippedDeleteIds: rep.replacedIds
+            };
+        });
+
+    // Fast post-delete verification: deletes & replaced old blocks disappeared AND verified updates/new blocks survive.
     if (phase === 'post-delete') {
         let docOrder: string[];
         try {
@@ -136,12 +178,16 @@ export async function verifyExecutedPlan(
             );
         }
         const docOrderSet = new Set(docOrder);
-        for (const d of deletes) {
-            if (docOrderSet.has(d.targetId)) {
+        const expectedDeletedIds = [
+            ...deletes.map((d) => d.targetId),
+            ...replaces.flatMap((r) => r.replacedIds)
+        ];
+        for (const oldId of expectedDeletedIds) {
+            if (docOrderSet.has(oldId)) {
                 issues.push({
-                    id: d.targetId,
+                    id: oldId,
                     code: 'VERIFY_DELETE_STILL_EXISTS',
-                    message: `Deleted block ${d.targetId} still appears in the live document tree.`
+                    message: `Deleted block ${oldId} still appears in the live document tree.`
                 });
             }
         }
@@ -165,7 +211,7 @@ export async function verifyExecutedPlan(
         }
         const verification: PatchVerificationResult = {
             passed: issues.length === 0,
-            checkedBlocks: deletes.length + updates.length + createdBlockIds.length,
+            checkedBlocks: expectedDeletedIds.length + updates.length + createdBlockIds.length,
             issues
         };
         if (!verification.passed) {
@@ -187,7 +233,7 @@ export async function verifyExecutedPlan(
         return verification;
     }
 
-    const checkDeletes = phase === 'full' && deletes.length > 0;
+    const checkDeletes = phase === 'full' && (deletes.length > 0 || replaces.length > 0);
     const treeInfos: Record<string, BlockTreeInfo> = {};
     const liveMd: Record<string, string> = {};
     const liveTm: Record<string, string> = {};
@@ -198,6 +244,7 @@ export async function verifyExecutedPlan(
         ...new Set([
             ...updates.map((u) => u.targetId),
             ...inserts.map((ins) => ins.parentId),
+            ...replaces.map((rep) => rep.parentId),
             ...createdBlockIds
         ])
     ];
@@ -205,11 +252,11 @@ export async function verifyExecutedPlan(
     try {
         // SiYuan rejects the entire getBlockTreeInfos request if it names a deleted ID.
         // Check absence against the live document traversal, not a failed lookup.
-        if (inserts.length || checkDeletes) {
+        if (inserts.length || replaces.length || checkDeletes) {
             docOrder = await ctx.callEndpoint<string[]>('block.getDocBlocksOrders', { id: plan.docId });
             if (!Array.isArray(docOrder)) throw new Error('Document traversal is unavailable.');
         }
-        const ids = inserts.length ? [...new Set([...docOrder, ...checkIds])] : checkIds;
+        const ids = inserts.length || replaces.length ? [...new Set([...docOrder, ...checkIds])] : checkIds;
         for (let i = 0; i < ids.length; i += 200) {
             const part = await ctx.callEndpoint<Record<string, BlockTreeInfo>>('block.getBlockTreeInfos', {
                 ids: ids.slice(i, i + 200)
@@ -257,7 +304,16 @@ export async function verifyExecutedPlan(
                 planId: plan.planId,
                 docId: plan.docId,
                 writesOccurred: true,
-                ...(phase === 'pre-delete' ? { partial: true, completed: opts.completed ?? [], skipped: opts.skippedDeletes ?? [] } : {}),
+                ...(phase === 'pre-delete'
+                    ? {
+                          partial: true,
+                          ...(replaces.length > 0
+                              ? { state: 'inserted_not_deleted', insertedByReplace: buildInsertedByReplace() }
+                              : {}),
+                          completed: opts.completed ?? [],
+                          skipped: opts.skippedDeletes ?? []
+                      }
+                    : {}),
                 createdBlockIds,
                 readError: message
             }
@@ -635,28 +691,201 @@ export async function verifyExecutedPlan(
         }
     }
 
+    // 4. Verify `@@ replace` inserts strictly before deleting old range blocks
+    if (replaces.length > 0) {
+        const liveChildrenByParent = new Map<string, string[]>();
+        for (const id of docOrder) {
+            const pId = treeInfos[id]?.parentID;
+            if (!pId) continue;
+            const children = liveChildrenByParent.get(pId) ?? [];
+            children.push(id);
+            liveChildrenByParent.set(pId, children);
+        }
+
+        const replaceStepByOpIndex = new Map<number, ExecutedStepRecord>();
+        for (const step of opts.completed ?? []) {
+            if (step.opIndex !== undefined && step.endpoint === 'block.insertBlock') {
+                replaceStepByOpIndex.set(step.opIndex, step);
+            }
+        }
+
+        const idsForContentCheck = new Set<string>();
+        const verifiedReplaceCreated = new Map<number, string[]>();
+
+        for (const rep of replaces) {
+            const rangeLabel = `${rep.startId}..${rep.endId}`;
+            const step = replaceStepByOpIndex.get(rep.opIndex);
+            const created = step?.createdBlockIds ?? [];
+            if (!step || !step.receiptParsed || created.length === 0) {
+                issues.push({
+                    id: rangeLabel,
+                    code: 'VERIFY_REPLACE_UNVERIFIABLE_BEFORE_DELETE',
+                    message: `@@ replace #${rep.opIndex} (${rangeLabel}) did not return a verifiable BlockDOM receipt; refusing to delete old blocks.`
+                });
+                continue;
+            }
+
+            let allValidParent = true;
+            for (const cid of created) {
+                const info = treeInfos[cid];
+                if (!normalizeBlockType(info?.type)) {
+                    allValidParent = false;
+                    issues.push({
+                        id: cid,
+                        code: 'VERIFY_CREATED_MISSING',
+                        message: `Inserted block ${cid} from @@ replace #${rep.opIndex} (${rangeLabel}) was not found in the live document tree.`
+                    });
+                } else if (info?.parentID !== rep.parentId) {
+                    allValidParent = false;
+                    issues.push({
+                        id: cid,
+                        code: 'VERIFY_REPLACE_WRONG_PARENT',
+                        message: `Inserted block ${cid} from @@ replace #${rep.opIndex} (${rangeLabel}) landed under parent ${info?.parentID ?? 'unknown'} instead of ${rep.parentId}.`
+                    });
+                }
+            }
+            if (!allValidParent) continue;
+
+            const preKids = rep.preInsertParentChildren;
+            const startIdx = preKids.indexOf(rep.startId);
+            const leftBound = startIdx > 0 ? preKids[startIdx - 1]! : null;
+            const rightBound = rep.startId;
+            const liveKids = liveChildrenByParent.get(rep.parentId) ?? [];
+            const leftPos = leftBound ? liveKids.indexOf(leftBound) : -1;
+            const rightPos = liveKids.indexOf(rightBound);
+
+            if ((leftBound !== null && leftPos === -1) || rightPos === -1 || leftPos >= rightPos) {
+                issues.push({
+                    id: rangeLabel,
+                    code: 'VERIFY_REPLACE_GAP_MISMATCH',
+                    message: `Expected insertion gap before ${rep.startId} under parent ${rep.parentId} could not be located in the live tree.`
+                });
+                continue;
+            }
+
+            const gapKids = liveKids.slice(leftPos + 1, rightPos);
+            const exactMatch =
+                gapKids.length === created.length && gapKids.every((kid, idx) => kid === created[idx]);
+            if (!exactMatch) {
+                issues.push({
+                    id: rangeLabel,
+                    code: 'VERIFY_REPLACE_GAP_MISMATCH',
+                    message: `Live blocks in gap before ${rep.startId} (${gapKids.join(', ') || 'none'}) did not match receipt top-level IDs (${created.join(', ')}).`
+                });
+                continue;
+            }
+
+            verifiedReplaceCreated.set(rep.opIndex, created);
+            for (const cid of created) idsForContentCheck.add(cid);
+        }
+
+        if (idsForContentCheck.size > 0) {
+            const fetchIds = [...idsForContentCheck];
+            try {
+                const fetchedMd = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
+                    ids: fetchIds,
+                    mode: 'md'
+                });
+                if (fetchedMd && typeof fetchedMd === 'object') Object.assign(liveMd, fetchedMd);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                issues.push({
+                    id: plan.docId,
+                    code: 'VERIFY_CONTENT_UNREADABLE',
+                    message: `Failed to read back newly inserted blocks for @@ replace verification: ${message}`
+                });
+            }
+
+            for (const rep of replaces) {
+                const created = verifiedReplaceCreated.get(rep.opIndex);
+                if (!created) continue;
+                const rangeLabel = `${rep.startId}..${rep.endId}`;
+                const combinedMd = created
+                    .map((cid) => normalizeBodyForCompare(liveMd[cid] ?? ''))
+                    .join('\n');
+                const combinedPlain = stripInlineMarkup(combinedMd).replace(/\s+/g, ' ');
+                const candidateTokens = rep.data
+                    .replace(/\r\n/g, '\n')
+                    .split('\n')
+                    .map(extractReplaceCheckToken)
+                    .filter((tok) => tok.length > 0);
+                if (candidateTokens.length === 0) continue;
+
+                const firstTok = candidateTokens[0]!;
+                const lastTok = candidateTokens[candidateTokens.length - 1]!;
+                const checkTokens = firstTok === lastTok ? [firstTok] : [firstTok, lastTok];
+                const missingTokens = checkTokens.filter(
+                    (tok) => !combinedMd.includes(tok) && !combinedPlain.includes(tok)
+                );
+
+                if (missingTokens.length > 0) {
+                    // Fallback to textmark read-back before failing (e.g. inline-memo or styled spans)
+                    const needTm = created.filter((cid) => typeof liveTm[cid] !== 'string');
+                    if (needTm.length > 0) {
+                        try {
+                            const fetchedTm = await ctx.callEndpoint<Record<string, string>>('block.getBlockKramdowns', {
+                                ids: needTm,
+                                mode: 'textmark'
+                            });
+                            if (fetchedTm && typeof fetchedTm === 'object') Object.assign(liveTm, fetchedTm);
+                        } catch {
+                            // Fall through to conservative failure below
+                        }
+                    }
+                    const combinedTm = created
+                        .map((cid) => normalizeBodyForCompare(liveTm[cid] ?? ''))
+                        .join('\n');
+                    const combinedTmPlain = stripInlineMarkup(combinedTm).replace(/\s+/g, ' ');
+                    for (const tok of missingTokens) {
+                        if (!combinedTm.includes(tok) && !combinedTmPlain.includes(tok)) {
+                            issues.push({
+                                id: rangeLabel,
+                                code: 'VERIFY_REPLACE_CONTENT_MISMATCH',
+                                message: `Expected content fragment ("${tok.slice(0, 32)}") was not observed in newly inserted blocks for @@ replace #${rep.opIndex} (${rangeLabel}); refusing to delete old blocks.`
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     const verification: PatchVerificationResult = {
         passed: issues.length === 0,
-        checkedBlocks: checkIds.length + (checkDeletes ? deletes.length : 0),
+        checkedBlocks: checkIds.length + (checkDeletes ? deletes.length + replaces.reduce((s, r) => s + r.replacedIds.length, 0) : 0),
         issues,
         ...(warnings.length > 0 ? { warnings } : {})
     };
 
     if (!verification.passed) {
         const summary = issues.map((i) => `${i.code} (${i.id}): ${i.message}`).join('; ');
-        const label = phase === 'pre-delete'
-            ? 'Pre-delete verification failed (subsequent deletions skipped)'
-            : 'Post-write verification failed';
+        const isReplacePreDeleteHalt = phase === 'pre-delete' && replaces.length > 0;
+        const label = isReplacePreDeleteHalt
+            ? 'Pre-delete verification failed (new block(s) inserted; old blocks NOT deleted — both coexist)'
+            : phase === 'pre-delete'
+              ? 'Pre-delete verification failed (subsequent deletions skipped)'
+              : 'Post-write verification failed';
         throw new CliError(
             ExitCode.GENERAL,
             'PATCH_VERIFICATION_FAILED',
             `${label} (${issues.length} issue(s)): ${summary}. Writes HAVE ALREADY OCCURRED — do NOT replay this plan.`,
-            'Inspect the live document (`tool get-block-content <doc-id> --edit true`) before issuing any new patch.',
+            isReplacePreDeleteHalt
+                ? 'Old and new blocks currently coexist in the document. Re-read live state (`tool get-block-content <doc-id> --edit true`) and decide whether to remove the inserted block(s) or the old block(s). Never replay this consumed plan.'
+                : 'Inspect the live document (`tool get-block-content <doc-id> --edit true`) before issuing any new patch.',
             {
                 planId: plan.planId,
                 docId: plan.docId,
                 writesOccurred: true,
-                ...(phase === 'pre-delete' ? { partial: true, completed: opts.completed ?? [], skipped: opts.skippedDeletes ?? [] } : {}),
+                ...(phase === 'pre-delete'
+                    ? {
+                          partial: true,
+                          ...(replaces.length > 0
+                              ? { state: 'inserted_not_deleted', insertedByReplace: buildInsertedByReplace() }
+                              : {}),
+                          completed: opts.completed ?? [],
+                          skipped: opts.skippedDeletes ?? []
+                      }
+                    : {}),
                 createdBlockIds,
                 verification
             }

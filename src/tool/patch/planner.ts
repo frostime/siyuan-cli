@@ -17,6 +17,7 @@ import { compareKernelVersions, extractKernelVersion } from '@/shared/kernel-ver
 import { escapeSqliteLiteral } from '@/shared/sql.js';
 import {
     EDITABLE_LEAF_TYPES,
+    OPAQUE_ANCHOR_ONLY_TYPES,
     PHYSICAL_CONTAINER_BLOCK_TYPES,
     PREPEND_APPEND_CONTAINER_TYPES,
     PRESERVED_BLOCK_NAMED_ATTRS,
@@ -46,6 +47,7 @@ import type {
     BlockFingerprint,
     ParsedInsertOp,
     ParsedPatchOp,
+    ParsedReplaceOp,
     ParsedSetOp,
     ParsedTextOp,
     PatchIssue,
@@ -53,6 +55,7 @@ import type {
     ResolvedDeleteOp,
     ResolvedInsertOp,
     ResolvedPatchAction,
+    ResolvedReplaceOp,
     ResolvedUpdateOp,
     StoredEditPlan
 } from './types.js';
@@ -295,6 +298,7 @@ function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): {
 
     const updates = actions.filter((a): a is ResolvedUpdateOp => a.kind === 'update');
     const inserts = actions.filter((a): a is ResolvedInsertOp => a.kind === 'insert');
+    const replaces = actions.filter((a): a is ResolvedReplaceOp => a.kind === 'replace');
     const deletes = actions.filter((a): a is ResolvedDeleteOp => a.kind === 'delete');
 
     if (updates.length > 0) {
@@ -360,11 +364,27 @@ function buildOrderedEndpointCalls(actions: ResolvedPatchAction[]): {
         }
     }
 
+    for (const rep of replaces) {
+        pushCall({
+            endpoint: 'block.insertBlock',
+            payload: { nextID: rep.startId, data: rep.data, dataType: 'markdown' }
+        }, rep.opIndex);
+    }
+
     for (const del of deletes) {
         pushCall({
             endpoint: 'block.deleteBlock',
             payload: { id: del.targetId }
         }, del.opIndex);
+    }
+
+    for (const rep of replaces) {
+        for (const oldId of rep.replacedIds) {
+            pushCall({
+                endpoint: 'block.deleteBlock',
+                payload: { id: oldId }
+            }, rep.opIndex);
+        }
     }
 
     return { endpointCalls, callOpIndices };
@@ -399,7 +419,8 @@ export async function prepareEditPlan(
             o.verb === 'after' ||
             o.verb === 'prepend' ||
             o.verb === 'append' ||
-            o.verb === 'delete'
+            o.verb === 'delete' ||
+            o.verb === 'replace'
     );
     const requiredKernelVersion = hasStructural
         ? MIN_STRUCTURAL_KERNEL_VERSION
@@ -434,8 +455,112 @@ export async function prepareEditPlan(
     const hasUnaddressedText = ops.some((o) => o.verb === 'text' && !o.targetId);
     const setContainerDescendants = new Map<string, string[]>();
     const deleteDescendants = new Map<string, string[]>();
+    interface ResolvedReplaceRange {
+        op: ParsedReplaceOp;
+        parentId: string;
+        parentType: string;
+        startIdx: number;
+        endIdx: number;
+        replacedIds: string[];
+        allSubtreeIds: string[];
+        subtreeSet: Set<string>;
+    }
+    const replaceRanges = new Map<number, ResolvedReplaceRange>();
 
     for (const op of ops) {
+        if (op.verb === 'replace') {
+            if (op.startId === docId || op.endId === docId) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: 'replace',
+                    targetId: `${op.startId}..${op.endId}`,
+                    code: 'DOCUMENT_ROOT_FORBIDDEN',
+                    message: `Refusing @@ replace involving document root ${docId}.`,
+                    hint: 'Target direct child block IDs inside the document instead.'
+                });
+                continue;
+            }
+            const missingEndpoints: string[] = [];
+            if (!tree.orderSet.has(op.startId)) missingEndpoints.push(op.startId);
+            if (op.endId !== op.startId && !tree.orderSet.has(op.endId)) missingEndpoints.push(op.endId);
+            if (missingEndpoints.length > 0) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: 'replace',
+                    targetId: `${op.startId}..${op.endId}`,
+                    code: 'BLOCK_NOT_IN_DOCUMENT',
+                    message: `Range endpoint(s) not found in document ${docId}: ${missingEndpoints.join(', ')}.`,
+                    hint: 'Re-read the document with `tool get-block-content <doc-id> --edit true` to get live block IDs.'
+                });
+                continue;
+            }
+
+            const startInfo = tree.treeInfos[op.startId]!;
+            const endInfo = tree.treeInfos[op.endId]!;
+            const startParentId = startInfo.parentID ?? '';
+            const endParentId = endInfo.parentID ?? '';
+            if (!startParentId || startParentId !== endParentId) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: 'replace',
+                    targetId: `${op.startId}..${op.endId}`,
+                    code: 'REPLACE_DIFFERENT_PARENTS',
+                    message: `Range endpoints ${op.startId} (parent ${startParentId || 'unknown'}) and ${op.endId} (parent ${endParentId || 'unknown'}) do not share the same physical parent container.`,
+                    hint: '@@ replace only covers contiguous direct siblings under one physical parent container.'
+                });
+                continue;
+            }
+
+            const siblings = tree.childrenByParent.get(startParentId) ?? [];
+            const startIdx = siblings.indexOf(op.startId);
+            const endIdx = siblings.indexOf(op.endId);
+            if (startIdx === -1 || endIdx === -1 || startIdx > endIdx) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: 'replace',
+                    targetId: `${op.startId}..${op.endId}`,
+                    code: 'REPLACE_INVALID_ORDER',
+                    message: `Range endpoint ${op.startId} does not precede (or equal) ${op.endId} under parent ${startParentId}.`,
+                    hint: `Specify endpoints in document order (e.g. @@ replace ${op.endId}..${op.startId}).`
+                });
+                continue;
+            }
+
+            const replacedIds = siblings.slice(startIdx, endIdx + 1);
+            const allSubtreeIds: string[] = [];
+            const subtreeSet = new Set<string>();
+            for (const rid of replacedIds) {
+                if (!subtreeSet.has(rid)) {
+                    subtreeSet.add(rid);
+                    allSubtreeIds.push(rid);
+                }
+                for (const desc of collectPhysicalDescendants(tree, rid)) {
+                    if (!subtreeSet.has(desc)) {
+                        subtreeSet.add(desc);
+                        allSubtreeIds.push(desc);
+                    }
+                }
+            }
+
+            const parentType = normalizeBlockType(
+                startInfo.parentType ?? tree.treeInfos[startParentId]?.type ?? (startParentId === docId ? 'd' : '')
+            );
+            replaceRanges.set(op.index, {
+                op,
+                parentId: startParentId,
+                parentType,
+                startIdx,
+                endIdx,
+                replacedIds,
+                allSubtreeIds,
+                subtreeSet
+            });
+
+            contentIds.add(startParentId);
+            for (const id of allSubtreeIds) contentIds.add(id);
+            continue;
+        }
+
         if (!('targetId' in op) || !op.targetId) continue;
         const existsInDoc = op.targetId === docId || tree.orderSet.has(op.targetId);
         if (!existsInDoc) {
@@ -744,6 +869,111 @@ export async function prepareEditPlan(
                     message: `Operation #${m.index} (${m.verb} ${m.targetId}) targets the same physical insertion slot as operation #${slotOps[0]!.index} (${slotOps[0]!.verb} ${slotOps[0]!.targetId}).`,
                     hint: `Use the same anchor (${slotOps[0]!.verb} ${slotOps[0]!.targetId}) for all inserts into this gap so their order is unambiguous.`
                 });
+            }
+        }
+    }
+
+    // Order-independent conflict checks involving `@@ replace`
+    const replaceList = [...replaceRanges.values()];
+    const conflictedReplaceOps = new Set<number>();
+    for (let i = 0; i < replaceList.length; i++) {
+        for (let j = i + 1; j < replaceList.length; j++) {
+            const a = replaceList[i]!;
+            const b = replaceList[j]!;
+            if (a.parentId === b.parentId) {
+                const overlaps = a.startIdx <= b.endIdx && b.startIdx <= a.endIdx;
+                if (overlaps) {
+                    conflictedReplaceOps.add(b.op.index);
+                    issues.push({
+                        opIndex: b.op.index,
+                        verb: 'replace',
+                        targetId: `${b.op.startId}..${b.op.endId}`,
+                        code: 'OVERLAPPING_REPLACE_OPS',
+                        message: `@@ replace #${b.op.index} (${b.op.startId}..${b.op.endId}) overlaps with @@ replace #${a.op.index} (${a.op.startId}..${a.op.endId}).`,
+                        hint: 'Combine overlapping ranges into a single @@ replace operation.'
+                    });
+                    continue;
+                }
+                const adjacent = a.endIdx + 1 === b.startIdx || b.endIdx + 1 === a.startIdx;
+                if (adjacent) {
+                    const first = a.startIdx < b.startIdx ? a : b;
+                    const second = a.startIdx < b.startIdx ? b : a;
+                    conflictedReplaceOps.add(b.op.index);
+                    issues.push({
+                        opIndex: b.op.index,
+                        verb: 'replace',
+                        targetId: `${b.op.startId}..${b.op.endId}`,
+                        code: 'ADJACENT_REPLACE_OPS',
+                        message: `@@ replace #${b.op.index} (${b.op.startId}..${b.op.endId}) is immediately adjacent to @@ replace #${a.op.index} (${a.op.startId}..${a.op.endId}) under parent ${a.parentId}.`,
+                        hint: `Merge adjacent ranges into a single @@ replace ${first.op.startId}..${second.op.endId}.`
+                    });
+                    continue;
+                }
+            }
+            if (a.subtreeSet.has(b.parentId) || b.subtreeSet.has(a.parentId)) {
+                conflictedReplaceOps.add(b.op.index);
+                issues.push({
+                    opIndex: b.op.index,
+                    verb: 'replace',
+                    targetId: `${b.op.startId}..${b.op.endId}`,
+                    code: 'DEPENDENCY_CONFLICT',
+                    message: `@@ replace #${b.op.index} (${b.op.startId}..${b.op.endId}) has an ancestor/descendant conflict with @@ replace #${a.op.index} (${a.op.startId}..${a.op.endId}).`,
+                    hint: 'Replace either the outer sibling range or the inner range, not both.'
+                });
+            }
+        }
+    }
+
+    for (const rep of replaceList) {
+        for (const op of ops) {
+            if (op.verb === 'replace') continue;
+            const targetId = resolvedTargetByOp.get(op.index);
+            if (!targetId) continue;
+
+            if (rep.subtreeSet.has(targetId)) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: op.verb,
+                    targetId,
+                    code: 'DEPENDENCY_CONFLICT',
+                    message: `Operation #${op.index} (${op.verb}) targets block ${targetId}, which falls inside @@ replace #${rep.op.index} (${rep.op.startId}..${rep.op.endId}).`,
+                    hint: 'Include the edit in the @@ replace body, or split @@ replace to keep that block outside the replaced range.'
+                });
+                continue;
+            }
+
+            if (
+                (op.verb === 'delete' || op.verb === 'set-container') &&
+                (targetId === rep.parentId || isPhysicalDescendantOf(tree, rep.parentId, targetId))
+            ) {
+                issues.push({
+                    opIndex: op.index,
+                    verb: op.verb,
+                    targetId,
+                    code: 'DEPENDENCY_CONFLICT',
+                    message: `Operation #${op.index} (${op.verb} ${targetId}) conflicts with @@ replace #${rep.op.index} inside descendant/parent ${rep.parentId}.`,
+                    hint: 'Do not delete or rewrite the container enclosing an active @@ replace range.'
+                });
+                continue;
+            }
+
+            if (op.verb === 'before' || op.verb === 'after' || op.verb === 'prepend' || op.verb === 'append') {
+                if (targetId !== docId && !tree.orderSet.has(targetId)) continue;
+                const slot = resolveInsertSlot(tree, op);
+                if (
+                    slot &&
+                    slot.parentId === rep.parentId &&
+                    (slot.slotIndex === rep.startIdx || slot.slotIndex === rep.endIdx + 1)
+                ) {
+                    issues.push({
+                        opIndex: op.index,
+                        verb: op.verb,
+                        targetId,
+                        code: 'AMBIGUOUS_REPLACE_BOUNDARY',
+                        message: `Operation #${op.index} (${op.verb} ${targetId}) inserts directly on the boundary of @@ replace #${rep.op.index} (${rep.op.startId}..${rep.op.endId}).`,
+                        hint: `Include the new content directly inside @@ replace ${rep.op.startId}..${rep.op.endId}.`
+                    });
+                }
             }
         }
     }
@@ -1469,6 +1699,142 @@ export async function prepareEditPlan(
         });
     }
 
+    // 6e. `replace` (contiguous same-parent physical sibling range)
+    const FOLD_ONLY_ATTRS = new Set(['fold', 'heading-fold']);
+    for (const rep of replaceList) {
+        if (conflictedReplaceOps.has(rep.op.index)) continue;
+        const rangeLabel = `${rep.op.startId}..${rep.op.endId}`;
+
+        const parentCheck = validateInsertForParent({
+            parentType: rep.parentType,
+            content: rep.op.content
+        });
+        if (!parentCheck.ok) {
+            issues.push({
+                opIndex: rep.op.index,
+                verb: 'replace',
+                targetId: rangeLabel,
+                code: parentCheck.code,
+                message: parentCheck.message,
+                hint: parentCheck.hint
+            });
+            continue;
+        }
+
+        const { refTargetIds, truncated: refsTruncated } = await checkInboundRefs(ctx, rep.allSubtreeIds);
+        if (refsTruncated) {
+            issues.push({
+                opIndex: rep.op.index,
+                verb: 'replace',
+                targetId: rangeLabel,
+                code: 'REFS_CHECK_TRUNCATED',
+                message: `Inbound reference check for @@ replace ${rangeLabel} hit the SQL limit; refusing to assume no references exist.`,
+                hint: 'Inspect backlinks with `tool search-backlinks` or edit smaller sub-ranges.'
+            });
+            continue;
+        }
+        if (refTargetIds.length > 0) {
+            issues.push({
+                opIndex: rep.op.index,
+                verb: 'replace',
+                targetId: rangeLabel,
+                code: 'REPLACE_HAS_INBOUND_REFS',
+                message: `Refusing @@ replace ${rangeLabel}: ${refTargetIds.length} block(s) in this range have inbound references (${refTargetIds.slice(0, 5).join(', ')}).`,
+                hint: 'Split @@ replace around referenced block(s) and keep their IDs with @@ set / @@ text, or delete explicitly with @@ delete.'
+            });
+            continue;
+        }
+
+        const unsupportedBlocks: string[] = [];
+        const protectedAttrBlocks: string[] = [];
+        let foldedBlockCount = 0;
+
+        for (const bid of rep.allSubtreeIds) {
+            const bType = normalizeBlockType(tree.treeInfos[bid]!.type);
+            const bAttrs = attrsMap[bid]!;
+            const bTm = tmMap[bid]!;
+            if (
+                OPAQUE_ANCHOR_ONLY_TYPES.has(bType) ||
+                bType === 't' ||
+                bType === 'tabs' ||
+                bType === 'tab'
+            ) {
+                unsupportedBlocks.push(`${bid} (${bType})`);
+            }
+            const nonSysKeys = new Set<string>([
+                ...Object.keys(bAttrs).filter((k) => k !== 'id' && k !== 'updated'),
+                ...getNonSystemIalKeys(splitTrailingBlockIal(bTm).ialLine)
+            ]);
+            const hasFold = nonSysKeys.has('fold') || nonSysKeys.has('heading-fold');
+            if (hasFold) foldedBlockCount++;
+            const protectedKeys = [...nonSysKeys].filter((k) => !FOLD_ONLY_ATTRS.has(k)).sort();
+            if (protectedKeys.length > 0) {
+                protectedAttrBlocks.push(`${bid} (${protectedKeys.join(', ')})`);
+            }
+        }
+
+        if (unsupportedBlocks.length > 0) {
+            issues.push({
+                opIndex: rep.op.index,
+                verb: 'replace',
+                targetId: rangeLabel,
+                code: 'REPLACE_HAS_UNSUPPORTED_BLOCKS',
+                message: `Refusing @@ replace ${rangeLabel}: range contains block type(s) that cannot be safely replaced as Markdown (${unsupportedBlocks.slice(0, 5).join(', ')}).`,
+                hint: 'Split @@ replace around opaque/table/tabs blocks, or edit them directly in SiYuan.'
+            });
+            continue;
+        }
+        if (protectedAttrBlocks.length > 0) {
+            issues.push({
+                opIndex: rep.op.index,
+                verb: 'replace',
+                targetId: rangeLabel,
+                code: 'REPLACE_HAS_PROTECTED_ATTRS',
+                message: `Refusing @@ replace ${rangeLabel}: range contains block(s) with protected block-level attributes (${protectedAttrBlocks.slice(0, 5).join('; ')}).`,
+                hint: 'Split @@ replace around block(s) carrying custom-*, bookmark, name, alias, memo, style, or database/flashcard attributes so their IDs and attributes are preserved.'
+            });
+            continue;
+        }
+
+        const totalRemovedCount = rep.allSubtreeIds.length;
+        const baseWarning =
+            rep.replacedIds.length === 1
+                ? `Replace 1 block (${rep.op.startId}, ${totalRemovedCount} total block(s)) — old block ID(s) will be destroyed (use @@ set ${rep.op.startId} only for single-block in-place edits that keep the ID).`
+                : `Replace ${rep.replacedIds.length} sibling block(s) (${rangeLabel}, ${totalRemovedCount} total block(s)) — all old block IDs in this range will be destroyed and recreated.`;
+        const warning =
+            foldedBlockCount > 0
+                ? `${baseWarning} Fold state on ${foldedBlockCount} block(s) will be reset.`
+                : baseWarning;
+
+        riskFlags.add('has-replace');
+        riskFlags.add('has-structural-writes');
+        planWarnings.push(warning);
+
+        recordFingerprint(rep.parentId, { includeDescendants: true });
+        for (const bid of rep.allSubtreeIds) {
+            recordFingerprint(bid, { includeDescendants: true });
+        }
+
+        actions.push({
+            kind: 'replace',
+            opIndex: rep.op.index,
+            startId: rep.op.startId,
+            endId: rep.op.endId,
+            parentId: rep.parentId,
+            parentType: rep.parentType,
+            replacedIds: [...rep.replacedIds],
+            totalRemovedCount,
+            preInsertParentChildren: [...(tree.childrenByParent.get(rep.parentId) ?? [])],
+            data: rep.op.content,
+            preview: {
+                locationSummary: `parent: ${rep.parentType} ${rep.parentId}`,
+                rangeSummary: `Replace ${rep.replacedIds.length} sibling block(s) (${totalRemovedCount} total block(s))`,
+                contentSnippet: makePreviewSnippet(rep.op.content),
+                warning
+            }
+        });
+    }
+
     if (issues.length > 0) {
         return { ok: false, issues };
     }
@@ -1521,13 +1887,16 @@ export async function prepareEditPlan(
     }
     const operations: OperationKind[] = [];
     if (actions.some((a) => a.kind === 'update')) operations.push('edit');
-    if (actions.some((a) => a.kind === 'insert')) operations.push('add');
-    if (actions.some((a) => a.kind === 'delete')) operations.push('delete');
+    if (actions.some((a) => a.kind === 'insert' || a.kind === 'replace')) operations.push('add');
+    if (actions.some((a) => a.kind === 'delete' || a.kind === 'replace')) operations.push('delete');
 
     const nowMs = opts.nowMs ?? Date.now();
     const wsName = ctx.workspaceIdentity?.name ?? 'ad-hoc';
     const wsBaseUrl = ctx.workspaceIdentity?.baseUrl ?? '';
-    const highRisk = riskFlags.has('has-delete') || riskFlags.has('has-set-container');
+    const highRisk =
+        riskFlags.has('has-delete') ||
+        riskFlags.has('has-set-container') ||
+        riskFlags.has('has-replace');
 
     const plan: StoredEditPlan = {
         schemaVersion: 1,
@@ -1553,6 +1922,7 @@ export async function prepareEditPlan(
             updates: actions.filter((a) => a.kind === 'update').length,
             inserts: actions.filter((a) => a.kind === 'insert').length,
             deletes: actions.filter((a) => a.kind === 'delete').length,
+            replaces: actions.filter((a) => a.kind === 'replace').length,
             operations
         }
     };
@@ -1666,6 +2036,39 @@ export async function verifyPlanFreshness(
             if (diffs.length > 0) {
                 staleBlocks.push({ id, reason: diffs.join(', ') });
             }
+        }
+    }
+
+    // Re-check inbound references across every `@@ replace` range before execution
+    for (const action of plan.actions) {
+        if (action.kind !== 'replace') continue;
+        const liveRangeIds: string[] = [];
+        const seen = new Set<string>();
+        for (const rid of action.replacedIds) {
+            if (!tree.orderSet.has(rid)) continue;
+            if (!seen.has(rid)) {
+                seen.add(rid);
+                liveRangeIds.push(rid);
+            }
+            for (const desc of collectPhysicalDescendants(tree, rid)) {
+                if (!seen.has(desc)) {
+                    seen.add(desc);
+                    liveRangeIds.push(desc);
+                }
+            }
+        }
+        if (liveRangeIds.length === 0) continue;
+        const { refTargetIds, truncated } = await checkInboundRefs(ctx, liveRangeIds);
+        if (truncated) {
+            staleBlocks.push({
+                id: `${action.startId}..${action.endId}`,
+                reason: 'inbound refs re-check hit SQL truncation cap'
+            });
+        } else if (refTargetIds.length > 0) {
+            staleBlocks.push({
+                id: `${action.startId}..${action.endId}`,
+                reason: `inbound references added (${refTargetIds.slice(0, 4).join(', ')})`
+            });
         }
     }
 
