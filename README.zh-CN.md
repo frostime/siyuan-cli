@@ -180,13 +180,30 @@ Tool 将多步调用、安全检查和有界输出封装成单条命令。运行
 # 查看文档树（按读取权限逐篇过滤）
 siyuan-cli tool list-doc-tree --entry <notebook-id> --depth 2
 
-# 有界读取（带块 ID）与文本定位
-siyuan-cli tool get-block-content <doc-id> --range children --limit 30 --showId true
+# 有界读取；--edit true 查看带真实块 ID 与可编辑源码的物理块树
+siyuan-cli tool get-block-content <doc-id> --edit true --limit 30
 siyuan-cli tool locate-block "%keyword%" --id <doc-id>
 
-# 更新块内容（保留 custom-* 与内置块属性）
+# 准备批量修改（只生成计划），再按计划 ID 确认执行
+siyuan-cli tool patch <doc-id> --patch @stdin <<'EOF'
+@@ text
+<<<
+旧状态
+===
+新状态
+>>>
+EOF
+siyuan-cli tool patch --confirm <plan-id>
+
+# 重写一段连续同级块（区间内旧块 ID 会重建）
+siyuan-cli tool patch <doc-id> --patch @stdin <<'EOF'
+@@ replace <start-id>..<end-id>
+修改后的整节内容。
+EOF
+
+# 直接替换整个叶子块（保留 custom-* 与内置块属性）
 siyuan-cli tool update-block --blocks @stdin --yes <<'EOF'
-[{"id":"<child-id>","data":"..."}]
+[{"id":"<leaf-id>","data":"..."}]
 EOF
 
 # 受保护的整篇重写：先检查 → 建检查点 → 预览

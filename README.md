@@ -180,13 +180,30 @@ Tools wrap multi-step workflows, safety checks, and bounded output shaping. Run 
 # Browse document tree (filtered per document by read permissions)
 siyuan-cli tool list-doc-tree --entry <notebook-id> --depth 2
 
-# Read bounded content with block IDs, or locate text
-siyuan-cli tool get-block-content <doc-id> --range children --limit 30 --showId true
+# Read bounded content, or inspect the physical block tree with real IDs and editable source
+siyuan-cli tool get-block-content <doc-id> --edit true --limit 30
 siyuan-cli tool locate-block "%keyword%" --id <doc-id>
 
-# Update blocks while preserving custom-* and built-in attributes
+# Prepare a batched patch (plan only), then confirm by plan id
+siyuan-cli tool patch <doc-id> --patch @stdin <<'EOF'
+@@ text
+<<<
+Old status
+===
+New status
+>>>
+EOF
+siyuan-cli tool patch --confirm <plan-id>
+
+# Rewrite a contiguous same-parent sibling range (IDs in the range are recreated)
+siyuan-cli tool patch <doc-id> --patch @stdin <<'EOF'
+@@ replace <start-id>..<end-id>
+Updated section content.
+EOF
+
+# Direct whole-leaf replacement while preserving custom-* and built-in attributes
 siyuan-cli tool update-block --blocks @stdin --yes <<'EOF'
-[{"id":"<child-id>","data":"..."}]
+[{"id":"<leaf-id>","data":"..."}]
 EOF
 
 # Guarded full-document rewrite: check → checkpoint → dry-run
