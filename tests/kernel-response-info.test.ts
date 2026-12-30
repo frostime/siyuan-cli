@@ -9,6 +9,7 @@ import { createJsonPrintExtra } from '../src/shared/output.ts';
 import { schema as sql } from '../src/api/endpoints/query/sql.ts';
 import { schema as daily } from '../src/api/endpoints/filetree/createDailyNote.ts';
 import { schema as legacyPath } from '../src/api/endpoints/filetree/getIDsByHPath.ts';
+import { schema as createDoc } from '../src/api/endpoints/filetree/createDocWithMd.ts';
 import { parsePayload } from '../src/shared/argv.ts';
 
 async function fixture(run: (client: SiyuanClient, respond: (body: unknown) => void) => Promise<void>) {
@@ -24,7 +25,7 @@ async function fixture(run: (client: SiyuanClient, respond: (body: unknown) => v
     finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 }
 
-function options(schema: typeof sql | typeof daily | typeof legacyPath, client: SiyuanClient) {
+function options(schema: typeof sql | typeof daily | typeof legacyPath | typeof createDoc, client: SiyuanClient) {
     const registry = new EndpointRegistry(); registry.register(schema);
     const entry = registry.get(schema.endpoint.slice(5).replace('/', '.'))!;
     return { entry, client, engine: new PermissionEngine([], 'allow', client), config: { schemaVersion: 1, workspaces: {} } as any };
@@ -42,6 +43,32 @@ test('SQL limit metadata survives the HTTP envelope without changing data rows o
     await executeEndpoint({ ...options(sql, client), payload: { stmt: 'SELECT 1' }, jsonExtra: oldExtra });
     assert.deepEqual(oldExtra.notices, []);
 }));
+
+test('successful SQL reads do not emit limit notices unless the kernel truncated rows', async () => fixture(async (client, respond) => {
+    for (const limit of [0, 64]) {
+        respond({ code: 0, msg: '', data: [{ answer: 1 }], limit, truncated: false });
+        const extra = createJsonPrintExtra();
+        const rows = await executeEndpoint({ ...options(sql, client), payload: { stmt: 'SELECT 1 LIMIT 1' }, jsonExtra: extra });
+        assert.deepEqual(rows, [{ answer: 1 }]);
+        assert.deepEqual(extra.notices, []);
+        assert.deepEqual(extra.warnings, []);
+    }
+}));
+
+test('createDocWithMd rejects local filesystem paths before writing and preserves ordinary human paths', async () => {
+    let writes = 0;
+    const client = { call: async () => { writes++; return 'new-doc'; } } as any;
+    const opts = options(createDoc, client);
+    const payload = { notebook: '20241220120000-abcdefg', markdown: 'content' };
+    for (const path of ['G:/Enviroment/msys2/Doc', 'C:\\Users\\Doc', '/C:/Users/Doc', '\\\\server\\share\\Doc', '//server/share/Doc', 'file:///C:/Doc']) {
+        await assert.rejects(() => executeEndpoint({ ...opts, payload: { ...payload, path } }), { errorType: 'PAYLOAD_INVALID' });
+    }
+    assert.equal(writes, 0);
+    for (const path of ['/Project: notes/Q:summary', 'Project/Notes']) {
+        assert.equal(await executeEndpoint({ ...opts, payload: { ...payload, path } }), 'new-doc');
+    }
+    assert.equal(writes, 2);
+});
 
 test('known document error data keeps only allowed candidates and excludes unrelated fields', async () => fixture(async (client, respond) => {
     respond({ code: -1, msg: 'ambiguous', data: { notebook: 'nb', secret: 'do not expose', ambiguity: {

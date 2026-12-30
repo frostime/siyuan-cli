@@ -717,8 +717,9 @@ export async function executeEndpoint(opts: ExecuteOptions): Promise<unknown> {
         } else {
             response = await client.call(schema.endpoint, payload, {
                 onQueryLimit: (info) => {
+                    if (!info.truncated) return;
                     if (jsonExtra) emitNotice(jsonExtra, { notice: 'SQL_LIMIT', endpoint: id, ...(callerTool ? { tool: callerTool } : {}), ...info });
-                    if (info.truncated) emitWarning(jsonExtra, { warning: 'SQL_TRUNCATED', endpoint: id, limit: info.limit, hint: 'Use an explicit LIMIT or narrow the query before treating these rows as complete.' });
+                    emitWarning(jsonExtra, { warning: 'SQL_TRUNCATED', endpoint: id, limit: info.limit, hint: 'Use an explicit LIMIT or narrow the query before treating these rows as complete.' });
                 }
             });
         }

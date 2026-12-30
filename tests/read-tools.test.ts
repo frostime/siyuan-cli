@@ -127,6 +127,40 @@ test('list-doc-tree keeps slashes in document titles without changing ID-based h
     });
 });
 
+test('list-doc-tree rejects missing entries rather than returning a successful empty tree', async () => {
+    await assert.rejects(() => listDocTree.run({
+        permission: {
+            checkContentRef: async () => 'allow',
+            filterItems: async (items: unknown[]) => ({ kept: items, removed: 0, reasons: {} })
+        },
+        callEndpoint: async (endpoint: string) => {
+            if (endpoint === 'query.sql') return [];
+            assert.equal(endpoint, 'notebook.lsNotebooks');
+            return { notebooks: [{ id: root.box, name: 'Devs' }] };
+        }
+    } as any, { entry: '20990101000000-abcdefg' }), { errorType: 'ENTRY_NOT_FOUND' });
+});
+
+test('list-doc-tree returns a real notebook name and allows an empty notebook', async () => {
+    const result = await listDocTree.run({
+        permission: {
+            checkContentRef: async () => 'allow',
+            filterItems: async (items: unknown[]) => ({ kept: items, removed: 0, reasons: {} })
+        },
+        callEndpoint: async (endpoint: string) => {
+            if (endpoint === 'query.sql') return [];
+            assert.equal(endpoint, 'notebook.lsNotebooks');
+            return { notebooks: [{ id: root.box, name: 'Devs' }] };
+        }
+    } as any, { entry: root.box });
+    assert.deepEqual(result.details, {
+        root: { id: root.box, path: '/', title: 'Devs' },
+        tree: [],
+        stats: { nodeCount: 0 }
+    });
+    assert.match(result.content, /Devs/);
+});
+
 test('get-block-info reports single-block advisory content format and scopes custom attrs to type=b', async () => {
     const pMemo = '20241220120010-par0001';
     const pPlain = '20241220120011-par0002';

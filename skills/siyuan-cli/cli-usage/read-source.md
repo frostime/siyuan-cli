@@ -6,7 +6,7 @@ summary: Last-resort code paths for questions no command output, error, or resou
 
 # Read installed source
 
-Use this only when blocked: a command's observable behaviour contradicts the documented contract, an error gives no actionable field, or an extension must match an exact runtime shape. Reading code costs far more context than running `--help`, `--print json`, or `--debug`. Try those first, and stop reading as soon as the blocking question is answered.
+Use this only when blocked: a command's observable behaviour contradicts the documented contract, an error gives no actionable field, or an extension must match an exact runtime shape. Reading code costs far more context than checking `--help` or `--debug`. Try those first, and stop reading as soon as the blocking question is answered.
 
 Never edit these files. They are the installed package, and an upgrade replaces them.
 

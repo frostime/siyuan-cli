@@ -1,5 +1,7 @@
 import type { ToolSchema } from '@/shared/schema.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
+import { CliError, ExitCode } from '@/shared/errors.js';
+import type { NotebookInfo } from '@/api/endpoints/notebook/lsNotebooks.js';
 
 type Row = {
     id: string;
@@ -138,8 +140,8 @@ export const tool: ToolSchema = {
         const columns = includeMeta
             ? 'id, box, path, hpath, content, created, updated'
             : 'id, box, path, hpath, content';
-        let rootRows = await ctx.callEndpoint<Row[]>('query.sql', {
-            stmt: `SELECT ${columns} FROM blocks WHERE id = '${escapeSqliteLiteral(entry)}' LIMIT 1`
+        const rootRows = await ctx.callEndpoint<Row[]>('query.sql', {
+            stmt: `SELECT ${columns} FROM blocks WHERE id = '${escapeSqliteLiteral(entry)}' AND type='d' LIMIT 1`
         }, { bypassPermission: true });
         let rows: Row[];
         let rootPath: string; // for display / details only
@@ -154,11 +156,16 @@ export const tool: ToolSchema = {
                 stmt: `SELECT ${columns} FROM blocks WHERE type='d' AND box = '${root.box}' AND (path = '${escapeSqliteLiteral(root.path)}' OR path LIKE '${escapeSqliteLiteral(root.path).replace(/\.sy$/, '')}/%') ORDER BY path ASC LIMIT -1`
             }, { bypassPermission: true });
         } else {
+            const { notebooks } = await ctx.callEndpoint<{ notebooks: NotebookInfo[] }>('notebook.lsNotebooks', {});
+            const notebook = notebooks.find((notebook) => notebook.id === entry);
+            if (!notebook) {
+                throw new CliError(ExitCode.GENERAL, 'ENTRY_NOT_FOUND', `Notebook or document not found: ${entry}`);
+            }
             // Notebook mode: SiYuan's blocks.path is notebook-relative, so top-level
             // docs live under childMap[""], not childMap[`/${entry}`].
             rootPath = '/';
             rootKey = '';
-            rootTitle = entry;
+            rootTitle = notebook.name;
             rows = await ctx.callEndpoint<Row[]>('query.sql', {
                 stmt: `SELECT ${columns} FROM blocks WHERE type='d' AND box = '${escapeSqliteLiteral(entry)}' ORDER BY path ASC LIMIT -1`
             }, { bypassPermission: true });
