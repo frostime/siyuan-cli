@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-31
+
+### Added
+
+- Common container blocks such as lists, blockquotes, callouts, and superblocks can now be rewritten with `tool update-block`.
+- `tool patch --apply` can now run safe container rewrites directly; higher-risk edits still require confirmation.
+
+### Changed
+
+- `tool update-block` now allows block type changes by default and reports the resulting type.
+- `tool update-block` now warns when only part of the submitted content is written, helping avoid unnoticed text loss.
+- Container rewrites now accept folded blocks and rich inline content with a warning while still blocking changes that could lose references, metadata, or unsupported content.
+
+### Fixed
+
+- `tool patch` now checks a list item's own attributes instead of its last child's, preventing missed risks and false rejections.
+
 ## [0.19.1] - 2026-12-30
 
 ### Changed
@@ -251,7 +268,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial feature set: workspace management, Kernel API proxying, workflow tools, and Agent SKILL installation.
 
-[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.19.2...HEAD
+[0.19.2]: https://github.com/frostime/siyuan-cli/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/frostime/siyuan-cli/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/frostime/siyuan-cli/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/frostime/siyuan-cli/compare/v0.18.0...v0.18.1
