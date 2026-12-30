@@ -19,12 +19,12 @@ Choose by **user intent and whether old block IDs must survive**, not edit count
 | Intent | Keep old IDs? | Command / Verb | Notes |
 |---|---|---|---|
 | Local edit inside one leaf | Yes | `tool patch` (`@@ text`) | Exact literal substring edit; preserves untouched content and block attrs |
-| Replace one leaf completely (`p`/`h`/`c`/`m`) | Yes | `tool patch` (`@@ set <id>`) or `tool update-block` | Use `@@ set` inside a staged patch; `update-block` for direct/cross-doc leaf writes |
+| Replace one leaf completely (`p`/`h`/`c`/`m`) | Yes | `tool patch` (`@@ set <id>`) or `tool update-block` | Use `@@ set` inside a staged patch; `update-block` for direct/cross-doc writes (allows single-block type change by default) |
 | Move a block or document | Yes | `api block.moveBlock` / `api filetree.moveDocsByID` | For `moveBlock`, omit `--previousID` for first child and pass current last child (`block.getTailChildBlocks`) for last position, never `""` |
 | Change attributes only | Yes | `api attr.setBlockAttrs` / `batchSetBlockAttrs` | Updates block metadata without touching body text |
 | Insert new blocks at an anchor or tail | N/A | `tool patch` (`@@ before`/`after`/`prepend`/`append`) or `api block.appendBlock` / `appendDailyNoteBlock` | Relative anchored inserts default to `tool patch`; use `appendBlock` for simple tail appends (for non-today daily notes see `siyuan-guide/dailynote-model.md`) |
 | Rewrite a contiguous same-parent sibling range (or split/change type of 1 block with `<id>..<id>`) | No (range recreated) | `tool patch` (`@@ replace <start>..<end>`) | Recreates IDs in the range; split around any block whose ID must survive |
-| Rewrite an entire container in place | Parent only | `tool patch` (`@@ set-container <id>`) | Re-pins child IDs by position; never use it to move blocks |
+| Rewrite an entire container in place | Parent only | `tool update-block` (clean `l`/`b`/`s`/`callout`, single-child `i`) or `tool patch` (`@@ set-container <id>`) | Re-pins child IDs by position and resets child attrs; never use it to move blocks. Rejects containers with inbound refs, non-fold child block attrs, or unsupported descendants |
 | Remove block(s) or a document | No | `tool patch` (`@@ delete <id>`) / `api filetree.removeDocByID` | Prefer `removeDocByID` over deleting the document root block |
 | Rebuild a clean plain-block draft end-to-end | No (all child IDs recreated) | `tool brute-edit --overwrite` | Last resort; only after `--check true` passes |
 
@@ -90,7 +90,7 @@ Multi-step patches are not atomic. Plans combining updates or inserts with delet
 
 # Specialized write tools
 
-- **Whole-block leaf replacement (`tool update-block`)**: pass a JSON array of `{id, data}` items via `--blocks @stdin` (one call can span documents; preview with `--dry-run`). Replaces the entire body including inline markup/memos, restores supported block attributes, and locks block type by default (`lockType: true`).
+- **Direct whole-block replacement (`tool update-block`)**: pass a JSON array of `{id, data, lockType?}` items via `--blocks @stdin` (one call can span documents; preview with `--dry-run`). Accepts ordinary leaves (`p`/`h`/`c`/`m`) and clean ordinary containers (`l`/`b`/`s`/`callout`, non-nested single-child `i`), replaces the entire body including inline markup/memos, restores the target block's supported attributes, and allows single-block type changes by default (reporting actual `from -> to` type changes; pass `"lockType": true` to lock the existing type). Rejects document roots, tables, thematic breaks, native/opaque blocks (`tabs`, `mindmap`, `av`, `custom`, `html`, embeds), nested list items, containers with protected descendants (inbound refs or non-fold child block attrs), and multi-block inputs (use `tool patch @@ replace <id>..<id>` to split one block into multiple blocks).
 - **Whole-document draft overwrite (`tool brute-edit`)**: reserve `--overwrite` for clean plain-block drafts where regenerating all child IDs is acceptable. First run `siyuan-cli tool brute-edit <doc-id> --check true --print json` and require `data.safeForBruteEdit === true` (a checkpoint never makes an unsafe overwrite safe). Run `checkpoint-doc`, preview with `--overwrite @file:<path> --dry-run`, and never overwrite from truncated, `CONTENT_FILTERED`, or `--showId`/`--edit` annotated output (`--bodyOnly` removes only the metadata header). Remove only temporary files you created.
 
 # Verification

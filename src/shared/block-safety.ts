@@ -57,8 +57,14 @@ export const SAFE_BRUTE_EDIT_BLOCK_TYPES = new Set([
     'tb'
 ]);
 
-/** Both update-block and patch replace bodies only on these leaf types. */
+/** Both update-block and patch replace bodies on these leaf types. */
 export const EDITABLE_LEAF_TYPES = new Set(['p', 'h', 'c', 'm']);
+
+/** Ordinary Markdown containers directly editable by `tool update-block` when descendants are clean. */
+export const UPDATE_BLOCK_CONTAINER_TYPES = new Set(['l', 'i', 'b', 's', 'callout']);
+
+/** Fold-only block attributes that warn rather than hard-block container/range rewrites. */
+export const FOLD_ONLY_ATTRS = new Set(['fold', 'heading-fold']);
 
 /** Physical container block types in SiYuan's AST (headings are NOT physical containers). */
 export const PHYSICAL_CONTAINER_BLOCK_TYPES = new Set([
@@ -200,6 +206,23 @@ export function splitTrailingBlockIal(kramdown: string): { body: string; ialLine
         };
     }
     return { body: lines.join('\n'), ialLine: null };
+}
+
+/**
+ * Extract the block-level Kramdown IAL belonging specifically to `blockId`.
+ * Handles both trailing IAL lines (`p`/`h`/`l`/`b`/`s`/`callout`) and inline
+ * list-item IALs (`- {: id="<itemId>" ...}Item`), avoiding bleeding a child's
+ * trailing IAL onto its enclosing list item.
+ */
+export function extractOwnBlockIal(kramdown: string, blockId: string): string | null {
+    if (!kramdown) return null;
+    const escapedId = blockId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const ownRe = new RegExp(`\\{:[^}\\n]*\\bid="${escapedId}"[^}\\n]*\\}`);
+    const ownMatch = ownRe.exec(kramdown);
+    if (ownMatch) return ownMatch[0];
+    const trailing = splitTrailingBlockIal(kramdown).ialLine;
+    if (trailing && !/\bid="/.test(trailing)) return trailing;
+    return null;
 }
 
 export type BlockEditMode = 'md' | 'textmark' | 'unsupported';

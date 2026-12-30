@@ -4,6 +4,7 @@ description: "Cross-module design model for reading, inspecting, and editing SiY
 updated: 2026-12-30
 scope:
   - /src/shared/block-safety.ts
+  - /src/tool/container-safety.ts
   - /src/tool/edit-tree.ts
   - /src/tool/edit-view.ts
   - /src/tool/patch/**
@@ -73,8 +74,8 @@ Write paths follow **user intent**, not edit count:
 | Tail append | Real parent block or today's daily note | `api block.appendBlock`, `api block.appendDailyNoteBlock` (`patch @@ append` when batching in one plan) |
 | Anchored insert | Physical sibling or container slot | `tool patch` (`@@ before`/`after`/`prepend`/`append`) |
 | Local leaf edit | Diff only; CLI preserves untouched content and block attrs | `tool patch` (`@@ text`) |
-| Whole-block leaf replacement | Complete new body; CLI preserves ID, type lock by default, and block attrs | `tool update-block` (direct) or `tool patch` (`@@ set`, planned) |
-| Move, delete, range rewrite, or container rewrite | Affects identity, order, descendants, or inbound refs | `api block.moveBlock`, `api filetree.moveDocsByID`, `tool patch` (`@@ delete`, `@@ replace`, `@@ set-container`) |
+| Whole-block leaf replacement | Complete new body; CLI preserves ID and target block attrs (`@@ set` locks type; `update-block` allows single-block type changes by default and reports them) | `tool update-block` (direct) or `tool patch` (`@@ set`, planned) |
+| Move, delete, range rewrite, or container rewrite | Affects identity, order, descendants, or inbound refs | `api block.moveBlock`, `api filetree.moveDocsByID`, `tool update-block` (clean `l`/`b`/`s`/`callout`, single-child `i`), `tool patch` (`@@ delete`, `@@ replace`, `@@ set-container`) |
 | Attribute-only update | Metadata without rewriting body | `api attr.setBlockAttrs`, `api attr.batchSetBlockAttrs` |
 | Whole-document rebuild | Must explicitly accept regenerating all child block IDs on a clean plain draft | `tool brute-edit --overwrite` (kept separate from `patch`) |
 
@@ -102,7 +103,7 @@ Guarantees belong to each write path individually:
 | Path | Structure check | Block attrs | Saved patch plan | Freshness | Auto verify |
 |---|---|---|---|---|---|
 | `tool patch` | Live tree, capability, snapshot conflicts | Restored; rejects unrestorable | Yes (default prepare; skipped on `--dry-run` / low-risk `--apply`) | Post-approval fingerprints, `docBox`/`docPath`, refs | Yes (live tree; pre-delete gate) |
-| `tool update-block` | SQL type, leaf whitelist, single-block check | Restored; rejects unrestorable | None | None | None |
+| `tool update-block` | SQL type + live tree for containers, protected descendant & single-block closure checks | Restored on target; rejects unrestorable | None | None | None (reports receipt type changes) |
 | `tool brute-edit` | SQL whitelist, block/span IAL, lossy spans, refs, live top-level check | N/A (regenerates child IDs) | None | None | None |
 | Direct `api block.*` | Schema and permission guard | Erased on raw updates | None | None | None |
 

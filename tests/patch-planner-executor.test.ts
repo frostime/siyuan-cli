@@ -1076,3 +1076,54 @@ test('A1: auto edit-view bodies match @@ text directly, previews carry best-effo
     });
     assert.match(multiInsertRes.content, /\+ - \[ \] 补回归测试↵- \[ \] 核对清单/);
 });
+
+test('set-container shares container-safety rules: allows fold (warn) and textmark span IAL while blocking non-fold attrs', async () => {
+    // 1. Fold-only descendant -> allowed with fold warning (not CONTAINER_HAS_PROTECTED_DESCENDANTS)
+    {
+        const { ctx } = makeDocCtx({
+            extraAttrs: { [ITEM]: { fold: '1' } }
+        });
+        const prep = await prepareEditPlan(ctx, {
+            docId: DOC,
+            ops: parsePatchDsl(`@@ set-container ${LIST}\n- Rewritten item`).ops
+        });
+        assert.equal(prep.ok, true);
+        if (prep.ok) {
+            assert.equal(prep.plan.highRisk, true);
+            assert.ok(prep.plan.warnings.some((w) => /fold attributes/i.test(w)));
+        }
+    }
+
+    // 2. Rich-inline span IAL descendant -> REQUIRES_TEXTMARK without flag, ALLOWED with explicit textmark
+    {
+        const base = makeDocCtx({
+            spans: [{ block_id: ITEM_P, ial: '{: custom-span="1"}' }]
+        });
+        base.tmData[ITEM_P] = `<span data-type="a" data-href="https://example.org">Item</span>{: custom-span="1"}\n{: id="${ITEM_P}"}`;
+        const noTm = await prepareEditPlan(base.ctx, {
+            docId: DOC,
+            ops: parsePatchDsl(`@@ set-container ${LIST}\n- Plain`).ops
+        });
+        assert.equal(noTm.ok, false);
+        if (!noTm.ok) assert.equal(noTm.issues[0]!.code, 'REQUIRES_TEXTMARK');
+
+        const withTm = await prepareEditPlan(base.ctx, {
+            docId: DOC,
+            ops: parsePatchDsl(`@@ set-container ${LIST} textmark\n- <span data-type="a" data-href="https://example.org">Updated</span>{: custom-span="1"}`).ops
+        });
+        assert.equal(withTm.ok, true);
+    }
+
+    // 3. Non-fold custom attr on descendant -> still rejected as CONTAINER_HAS_PROTECTED_DESCENDANTS
+    {
+        const { ctx } = makeDocCtx({
+            extraAttrs: { [ITEM_P]: { 'custom-meta': 'keep' } }
+        });
+        const prep = await prepareEditPlan(ctx, {
+            docId: DOC,
+            ops: parsePatchDsl(`@@ set-container ${LIST}\n- Rewritten`).ops
+        });
+        assert.equal(prep.ok, false);
+        if (!prep.ok) assert.equal(prep.issues[0]!.code, 'CONTAINER_HAS_PROTECTED_DESCENDANTS');
+    }
+});

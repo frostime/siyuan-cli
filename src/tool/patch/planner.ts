@@ -12,11 +12,17 @@
 import { createHash } from 'node:crypto';
 import type { OperationKind, PlannedEndpointCall, ToolContext } from '@/shared/schema.js';
 import { fetchBlockContentsStrict, readEditTree, type LiveDocTree } from '../edit-tree.js';
+import {
+    checkInboundRefs,
+    collectPhysicalDescendants,
+    inspectContainerDescendants,
+    isPhysicalDescendantOf
+} from '../container-safety.js';
 import { CliError, ExitCode } from '@/shared/errors.js';
 import { compareKernelVersions, extractKernelVersion } from '@/shared/kernel-version.js';
-import { escapeSqliteLiteral } from '@/shared/sql.js';
 import {
     EDITABLE_LEAF_TYPES,
+    FOLD_ONLY_ATTRS,
     OPAQUE_ANCHOR_ONLY_TYPES,
     PHYSICAL_CONTAINER_BLOCK_TYPES,
     PREPEND_APPEND_CONTAINER_TYPES,
@@ -26,7 +32,6 @@ import {
     findUnrestorableBlockAttrs,
     getNonSystemIalKeys,
     normalizeBlockType,
-    parseIalAttrKeys,
     resolveTextWriteMode,
     splitTrailingBlockIal
 } from '@/shared/block-safety.js';
@@ -63,7 +68,6 @@ import type {
 export const MIN_UPDATE_KERNEL_VERSION = '3.8.0';
 export const MIN_STRUCTURAL_KERNEL_VERSION = '3.8.8';
 
-const SQL_CHECK_CAP = 1000;
 const INLINE_TEXTMARK_LIMIT_BYTES = 2048;
 
 function sha256(input: string): string {
@@ -152,68 +156,6 @@ async function loadLiveDocTree(ctx: ToolContext, docId: string) {
         ...(typeof info.box === 'string' ? { docBox: info.box } : {}),
         ...(typeof info.path === 'string' ? { docPath: info.path } : {})
     };
-}
-
-function collectPhysicalDescendants(tree: LiveDocTree, rootId: string): string[] {
-    const out: string[] = [];
-    const stack = [...(tree.childrenByParent.get(rootId) ?? [])];
-    const visited = new Set<string>();
-    while (stack.length > 0) {
-        const current = stack.shift()!;
-        if (visited.has(current)) continue;
-        visited.add(current);
-        out.push(current);
-        const kids = tree.childrenByParent.get(current);
-        if (kids && kids.length > 0) stack.unshift(...kids);
-    }
-    return out;
-}
-
-function isPhysicalDescendantOf(tree: LiveDocTree, candidateId: string, ancestorId: string): boolean {
-    let cur = tree.treeInfos[candidateId]?.parentID;
-    const seen = new Set<string>();
-    while (cur && !seen.has(cur)) {
-        if (cur === ancestorId) return true;
-        seen.add(cur);
-        cur = tree.treeInfos[cur]?.parentID;
-    }
-    return false;
-}
-
-async function checkInboundRefs(
-    ctx: ToolContext,
-    blockIds: string[]
-): Promise<{ refTargetIds: string[]; truncated: boolean }> {
-    const unique = [...new Set(blockIds)];
-    if (unique.length === 0) return { refTargetIds: [], truncated: false };
-    const idList = unique.map((id) => `'${escapeSqliteLiteral(id)}'`).join(',');
-    const rows = await ctx.callEndpoint<Array<{ def_block_id: string }>>('query.sql', {
-        stmt: `SELECT DISTINCT def_block_id FROM refs WHERE def_block_id IN (${idList}) LIMIT ${SQL_CHECK_CAP + 1}`
-    });
-    const truncated = rows.length > SQL_CHECK_CAP;
-    const sorted = rows
-        .slice(0, SQL_CHECK_CAP)
-        .map((r) => r.def_block_id)
-        .sort();
-    return { refTargetIds: sorted, truncated };
-}
-
-async function checkSpanIals(
-    ctx: ToolContext,
-    blockIds: string[]
-): Promise<{ blockIdsWithSpanIal: string[]; truncated: boolean }> {
-    const unique = [...new Set(blockIds)];
-    if (unique.length === 0) return { blockIdsWithSpanIal: [], truncated: false };
-    const idList = unique.map((id) => `'${escapeSqliteLiteral(id)}'`).join(',');
-    const rows = await ctx.callEndpoint<Array<{ block_id: string; ial?: string }>>('query.sql', {
-        stmt: `SELECT block_id, ial FROM spans WHERE block_id IN (${idList}) AND ial != '' LIMIT ${SQL_CHECK_CAP + 1}`
-    });
-    const truncated = rows.length > SQL_CHECK_CAP;
-    const hitIds = new Set<string>();
-    for (const row of rows.slice(0, SQL_CHECK_CAP)) {
-        if (parseIalAttrKeys(row.ial).length > 0) hitIds.add(row.block_id);
-    }
-    return { blockIdsWithSpanIal: [...hitIds].sort(), truncated };
 }
 
 // The kernel can reorder id/updated on generated child IALs between reads.
@@ -1395,32 +1337,20 @@ export async function prepareEditPlan(
         }
 
         const descendants = setContainerDescendants.get(targetId) ?? [];
-        const protectedReasons: string[] = [];
-        let descendantRequiresTextmark = false;
+        const {
+            protectedReasons,
+            foldDescendantIds,
+            textmarkDescendantIds,
+            refTargetIds
+        } = await inspectContainerDescendants(ctx, {
+            tree,
+            containerType: type,
+            descendants,
+            attrsMap,
+            tmMap
+        });
 
-        for (const descId of descendants) {
-            const descType = normalizeBlockType(tree.treeInfos[descId]!.type);
-            const descAttrs = attrsMap[descId]!;
-            const descTm = tmMap[descId]!;
-            const descCap = classifyBlockEditCapability({
-                type: descType,
-                attrs: descAttrs,
-                textmarkKramdown: descTm
-            });
-            if (descCap.mode === 'textmark') descendantRequiresTextmark = true;
-            if (descCap.mode === 'unsupported' && descType !== 'tb') {
-                protectedReasons.push(`unsupported descendant ${descId} (type="${descType}")`);
-            }
-            const descNonSysAttrs = Object.keys(descAttrs).filter((k) => k !== 'id' && k !== 'updated');
-            const descIalKeys = getNonSystemIalKeys(splitTrailingBlockIal(descTm).ialLine);
-            if (descNonSysAttrs.length > 0 || descIalKeys.length > 0) {
-                protectedReasons.push(
-                    `descendant ${descId} has protected attrs (${[...new Set([...descNonSysAttrs, ...descIalKeys])].join(', ')})`
-                );
-            }
-        }
-
-        if (descendantRequiresTextmark && op.format !== 'textmark' && protectedReasons.length === 0) {
+        if (textmarkDescendantIds.length > 0 && op.format !== 'textmark' && protectedReasons.length === 0) {
             const includeTm = Buffer.byteLength(tmRaw, 'utf8') <= INLINE_TEXTMARK_LIMIT_BYTES;
             issues.push({
                 opIndex: op.index,
@@ -1432,20 +1362,6 @@ export async function prepareEditPlan(
                 ...(includeTm ? { textmarkSource: splitTrailingBlockIal(tmRaw).body } : {})
             });
             continue;
-        }
-
-        const { refTargetIds, truncated: refsTruncated } = await checkInboundRefs(ctx, descendants);
-        if (refsTruncated) {
-            protectedReasons.push('inbound refs query hit truncation cap (failing closed)');
-        } else if (refTargetIds.length > 0) {
-            protectedReasons.push(`descendants have inbound refs (${refTargetIds.slice(0, 5).join(', ')})`);
-        }
-
-        const { blockIdsWithSpanIal, truncated: spansTruncated } = await checkSpanIals(ctx, descendants);
-        if (spansTruncated) {
-            protectedReasons.push('span IAL query hit truncation cap (failing closed)');
-        } else if (blockIdsWithSpanIal.length > 0) {
-            protectedReasons.push(`descendants have inline span IALs (${blockIdsWithSpanIal.slice(0, 5).join(', ')})`);
         }
 
         if (protectedReasons.length > 0) {
@@ -1466,6 +1382,11 @@ export async function prepareEditPlan(
         riskFlags.add('has-set-container');
         const rebindWarning = `set-container on ${targetId} (${descendants.length} descendant(s)): SiYuan re-pins child block IDs by position; reordering or prepending changes child identities.`;
         planWarnings.push(rebindWarning);
+        if (foldDescendantIds.length > 0) {
+            planWarnings.push(
+                `set-container on ${targetId}: ${foldDescendantIds.length} descendant block(s) have fold attributes (${foldDescendantIds.slice(0, 4).join(', ')}) that will be reset.`
+            );
+        }
         recordFingerprint(targetId, { includeDescendants: true, inboundRefIds: refTargetIds });
         for (const d of descendants) recordFingerprint(d);
 
@@ -1700,7 +1621,6 @@ export async function prepareEditPlan(
     }
 
     // 6e. `replace` (contiguous same-parent physical sibling range)
-    const FOLD_ONLY_ATTRS = new Set(['fold', 'heading-fold']);
     for (const rep of replaceList) {
         if (conflictedReplaceOps.has(rep.op.index)) continue;
         const rangeLabel = `${rep.op.startId}..${rep.op.endId}`;
@@ -1990,20 +1910,6 @@ export async function verifyPlanFreshness(
                     continue;
                 }
                 inboundRefIds = refTargetIds;
-
-                // For set-container, also re-check newly added span IALs on descendants
-                if (isSetContainer && descendants.length > 0) {
-                    const { blockIdsWithSpanIal, truncated: spanTrunc } = await checkSpanIals(ctx, descendants);
-                    if (spanTrunc || blockIdsWithSpanIal.length > 0) {
-                        staleBlocks.push({
-                            id,
-                            reason: spanTrunc
-                                ? 'descendant span IAL re-check hit SQL truncation cap'
-                                : `descendant span IAL added (${blockIdsWithSpanIal.slice(0, 4).join(', ')})`
-                        });
-                        continue;
-                    }
-                }
             }
 
             const current = buildFingerprint(tree, id, tmMap[id], attrsMap[id]!, {

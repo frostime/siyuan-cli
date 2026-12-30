@@ -8,7 +8,7 @@
  * - `@@ text` performs faithful, exact literal substring replacement on the target
  *   block's editable source (MD or TextMark) without implicit inline syntax fences.
  */
-import { splitTrailingBlockIal } from '@/shared/block-safety.js';
+import { EDITABLE_LEAF_TYPES, UPDATE_BLOCK_CONTAINER_TYPES, splitTrailingBlockIal } from '@/shared/block-safety.js';
 
 /**
  * Lines starting with any of these patterns can interrupt a paragraph or heading
@@ -400,6 +400,144 @@ export function validateContainerSetContent(opts: {
         message: `@@ set-container cannot reliably guarantee single-container replacement for type "${targetType}".`,
         hint: 'Edit individual leaf child blocks or edit this structure directly in SiYuan.'
     };
+}
+
+const UPDATE_BLOCK_MULTI_BLOCK_HINT =
+    'Keep each update-block entry to one top-level block; to split one block into multiple blocks use `siyuan-cli tool patch` with `@@ replace <id>..<id>` or `@@ after <id>`.';
+
+/**
+ * Validate replacement content for `tool update-block`, preventing SiYuan's silent
+ * `firstContentBlock` multi-block truncation while allowing cross-type single-block
+ * conversions among ordinary Markdown blocks unless `lockType === true`.
+ */
+export function validateUpdateBlockContent(opts: {
+    targetType: string;
+    currentBody: string;
+    newContent: string;
+    lockType?: boolean;
+}): { ok: true } | { ok: false; code: string; message: string; hint: string } {
+    const { targetType, currentBody, newContent, lockType } = opts;
+
+    // Explicit type lock: enforce strict targetType closure and give clear unlock hint
+    if (lockType === true) {
+        if (EDITABLE_LEAF_TYPES.has(targetType)) {
+            const res = validateLeafSetContent({
+                targetType,
+                currentBody,
+                newContent,
+                allowTypeChange: false
+            });
+            if (res.ok) return res;
+            if (res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET') {
+                return { ...res, hint: UPDATE_BLOCK_MULTI_BLOCK_HINT };
+            }
+            if (res.code === 'INVALID_HEADING_CONTENT' || res.code === 'TYPE_CHANGE_NOT_ALLOWED_IN_SET') {
+                return {
+                    ...res,
+                    hint: `${res.hint} Or omit "lockType" (or set "lockType": false) to intentionally change block type.`
+                };
+            }
+            return res;
+        }
+        if (UPDATE_BLOCK_CONTAINER_TYPES.has(targetType)) {
+            const res = validateContainerSetContent({ targetType, newContent });
+            if (res.ok) return res;
+            return res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET'
+                ? { ...res, hint: UPDATE_BLOCK_MULTI_BLOCK_HINT }
+                : res;
+        }
+    }
+
+    // List item (`i`) lives inside a NodeList parent: SiYuan rejects non-list-item content
+    // and silently truncates multiple sibling list items even without lockType.
+    if (targetType === 'i') {
+        const res = validateContainerSetContent({ targetType: 'i', newContent });
+        if (res.ok) return res;
+        return {
+            ...res,
+            hint:
+                res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET'
+                    ? UPDATE_BLOCK_MULTI_BLOCK_HINT
+                    : 'A list item ("i") inside a list must be updated as a single list item starting with `- ` / `* ` / `+ ` / `1. `. To convert or restructure, update the parent list or use `siyuan-cli tool patch`.'
+        };
+    }
+
+    // Default unlocked mode: validate single-block closure from the NEW content's own syntax.
+    const { body } = splitTrailingBlockIal(newContent);
+    const lines = body.split('\n');
+    const firstLine = lines[0] ?? '';
+    const firstTrim = firstLine.trim();
+
+    if (CODE_FENCE_OPEN_RE.test(firstLine)) {
+        const res = validateLeafSetContent({ targetType: 'c', currentBody, newContent, allowTypeChange: false });
+        return res.ok ? res : res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET' ? { ...res, hint: UPDATE_BLOCK_MULTI_BLOCK_HINT } : res;
+    }
+    if (firstTrim === '$$') {
+        const res = validateLeafSetContent({ targetType: 'm', currentBody, newContent, allowTypeChange: false });
+        return res.ok ? res : res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET' ? { ...res, hint: UPDATE_BLOCK_MULTI_BLOCK_HINT } : res;
+    }
+    if (/^\{\{\{(?:col|row)?\s*$/.test(firstTrim)) {
+        const res = validateContainerSetContent({ targetType: 's', newContent });
+        return res.ok ? res : res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET' ? { ...res, hint: UPDATE_BLOCK_MULTI_BLOCK_HINT } : res;
+    }
+    if (/^:{3,}\s+tabs\s*$/.test(firstTrim)) {
+        const res = validateContainerSetContent({ targetType: 'tabs', newContent });
+        return res.ok ? res : res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET' ? { ...res, hint: UPDATE_BLOCK_MULTI_BLOCK_HINT } : res;
+    }
+    if (/^\s*>\s*\[![^\]]+\]/.test(firstLine)) {
+        const res = validateContainerSetContent({ targetType: 'callout', newContent });
+        return res.ok ? res : res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET' ? { ...res, hint: UPDATE_BLOCK_MULTI_BLOCK_HINT } : res;
+    }
+    if (/^\s*>/.test(firstLine)) {
+        const res = validateContainerSetContent({ targetType: 'b', newContent });
+        return res.ok ? res : res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET' ? { ...res, hint: UPDATE_BLOCK_MULTI_BLOCK_HINT } : res;
+    }
+    if (LIST_ITEM_START_RE.test(firstLine)) {
+        const res = validateContainerSetContent({ targetType: 'l', newContent });
+        return res.ok ? res : res.code === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET' ? { ...res, hint: UPDATE_BLOCK_MULTI_BLOCK_HINT } : res;
+    }
+    if (/^\s*#{1,6}(?:\s|$)/.test(firstLine)) {
+        if (lines.length > 1) {
+            return {
+                ok: false,
+                code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
+                message: 'Heading content followed by additional lines parses as multiple blocks, which SiYuan silently truncates in update-block.',
+                hint: UPDATE_BLOCK_MULTI_BLOCK_HINT
+            };
+        }
+        return { ok: true };
+    }
+    if (/^\s*(?:(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,}|={3,})\s*$/.test(firstLine)) {
+        if (lines.length > 1) {
+            return {
+                ok: false,
+                code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
+                message: 'Thematic break followed by additional lines parses as multiple blocks, which SiYuan silently truncates in update-block.',
+                hint: UPDATE_BLOCK_MULTI_BLOCK_HINT
+            };
+        }
+        return { ok: true };
+    }
+
+    if (/\n\s*\n/.test(body)) {
+        return {
+            ok: false,
+            code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
+            message: 'Block update cannot contain blank lines (multiple blocks would be silently truncated by SiYuan).',
+            hint: UPDATE_BLOCK_MULTI_BLOCK_HINT
+        };
+    }
+    for (let i = 1; i < lines.length; i++) {
+        if (BLOCK_INTERRUPTOR_LINE_RE.test(lines[i]!)) {
+            return {
+                ok: false,
+                code: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET',
+                message: `Line ${i + 1} starts a new block ("${lines[i]!.trim().slice(0, 32)}"), which SiYuan silently truncates after a single newline.`,
+                hint: UPDATE_BLOCK_MULTI_BLOCK_HINT
+            };
+        }
+    }
+    return { ok: true };
 }
 
 /** Compute column indentation width at the start of a line (tabs expand to 4 spaces). */
