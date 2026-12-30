@@ -26,7 +26,7 @@ siyuan-cli tool get-block-content <id> --edit true --limit 30
 
 ## Output modes
 
-Use `--print json` to automate calls to registered API endpoints and workflow tools, or `--print compact` for readable text. The discovery commands `api list`, `api describe`, `tool list`, and `tool describe`, along with `api raw`, already return JSON. They keep their own response shapes and do not wrap the result in `{ ok, data, extra }`, even with `--print json`.
+The discovery commands `api list`, `api describe`, `tool list`, and `tool describe`, along with `api raw`, already return JSON. They keep their own response shapes and do not wrap the result in `{ ok, data, extra }`, even with `--print json`.
 
 | Commands | stdout | `--print` |
 |----------|--------|-----------|

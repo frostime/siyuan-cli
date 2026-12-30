@@ -1,7 +1,7 @@
 ---
 name: EndpointSchema
 description: Authored contract for siyuan-cli endpoint definitions, including identity derivation, classification metadata, permission guard coupling, CLI behavior, output semantics, and extension cache boundaries
-updated: 2026-12-22
+updated: 2026-12-30
 scope:
   - /src/shared/schema.ts
   - /src/shared/kernel-version.ts
@@ -415,7 +415,7 @@ Code refs: `/src/api/command.ts#callEndpoint`, `/src/shared/output.ts#preparePri
 
 ### 9a. Kernel response metadata and errors
 
-`SiyuanClient.call` continues to return only `data`. Its optional `onQueryLimit` observer reports the SQL envelope fields `limit` and `truncated` when the kernel provides both. The guarded boundary records these in JSON `extra.notices` as `SQL_LIMIT` and emits `SQL_TRUNCATED` for incomplete results; older kernels without them get no invented completeness flag. Tools still need explicit query limits or a native API for complete datasets.
+`SiyuanClient.call` continues to return only `data`. Its optional `onQueryLimit` observer reports the SQL envelope fields `limit` and `truncated` when the kernel provides both. Only when the kernel reports truncation does the guarded boundary record these in JSON `extra.notices` as `SQL_LIMIT` and emit `SQL_TRUNCATED`. Successful untruncated queries emit neither; older kernels without these fields get no invented completeness flag. Tools still need explicit query limits or a native API for complete datasets.
 
 Kernel failures retain numeric `kernelCode` and `kernelMessage` in `details`. Raw failure data does not enter printed errors by default. An endpoint may declare source-only `filterError(data, engine, context)` to whitelist known fields and permission-filter candidates, returning the safe `details.data`; it must not expose all arbitrary response data. Document addressing failures share `src/api/document-errors.ts`.
 

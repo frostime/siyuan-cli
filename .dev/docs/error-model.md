@@ -1,7 +1,7 @@
 ---
 name: error-model
 description: "Process-level error contract for structured stderr output, exit categories, agent handling, and framework warnings."
-updated: 2026-12-23
+updated: 2026-12-30
 scope:
   - /src/shared/errors.ts
   - /src/shared/permission.ts
@@ -76,7 +76,7 @@ The complete set of codes is owned by their source call sites; this document rec
 | Endpoint/compatibility | `ENDPOINT_NOT_FOUND`, `UNSUPPORTED_KERNEL_VERSION`, `KERNEL_VERSION_UNRECOGNIZED`, `RAW_API_*` | Use a registered/allowed endpoint or a compatible Kernel. |
 | Permission | `ENDPOINT_DENIED`, `CONTENT_DENIED`, `CONFIRMATION_REQUIRED`, `BLOCK_NOT_FOUND` | Follow the configured policy, re-run with `--yes` when `approval.mode: exit` allows it, or choose an allowed target. |
 | Approval | `APPROVAL_UNAVAILABLE`, `APPROVAL_BROKER_UNAVAILABLE`, `APPROVAL_REJECTED`, `APPROVAL_TIMEOUT`, `APPROVAL_CANCELLED` | Inspect the broker, retry, or surface the human decision. |
-| Workflow | `TOOL_NOT_FOUND`, `TOOL_MISSING_CLASSIFICATION`, `DOC_NOT_FOUND`, `DOC_AMBIGUOUS`, `SKILL_TARGET_INVALID`, `SKILL_TARGET_MISSING`, `CHECKPOINT_*` | Correct the selected workflow target or preserve the reported partial result. |
+| Workflow | `TOOL_NOT_FOUND`, `TOOL_MISSING_CLASSIFICATION`, `DOC_NOT_FOUND`, `DOC_AMBIGUOUS`, `ENTRY_NOT_FOUND`, `SKILL_TARGET_INVALID`, `SKILL_TARGET_MISSING`, `CHECKPOINT_*` | Correct the selected workflow target or preserve the reported partial result. |
 
 When adding a new user-visible code, assign it to the appropriate exit category, preserve the JSON shape, and update tests at the owning module. Do not make this document a second source of truth for a code's exact message.
 

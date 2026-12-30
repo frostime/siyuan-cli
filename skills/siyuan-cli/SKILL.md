@@ -15,6 +15,8 @@ Before content work, run `siyuan-cli current which`. Never silently switch works
 
 Browse `siyuan-cli tool --help` for workflows or `siyuan-cli api --help` for kernel endpoints. Use `list` for structured metadata (e.g. `api list --group block`). For a known command, go straight to `siyuan-cli tool <id> --help` or `siyuan-cli api <id> --help` for parameters and examples. Check **INPUT SOURCES** before using `@stdin` or `@file:./path` for multiline or shell-sensitive values; in PowerShell, quote `'@stdin'` / `'@file:./path'` so `@` is not parsed as splatting. On Git Bash/MSYS, set `MSYS_NO_PATHCONV=1` for leading `/` paths.
 
+For `siyuan-cli api` and `siyuan-cli tool`, use the default compact output for routine calls. Use `--print json` only for scripts or other programs that need to parse values from JSON.
+
 ## Operating rules
 
 - Resolve titles, keywords and human paths to stable IDs before writing. Ask if multiple targets fit, the daily-note notebook is unknown, or a destructive action lacks confirmation.
@@ -37,7 +39,7 @@ Commands below follow `siyuan-cli`.
 | Edit an existing document | `tool patch` (workflow → `recipes/edit-content.md`) |
 | Outgoing refs / backlinks | `tool get-block-info <doc-id>` / `tool search-backlinks <id>` |
 | Append to today's daily note | `api block.appendDailyNoteBlock --notebook <id> --data ...` |
-| Insert / fetch assets | `tool insert-asset` / `tool get-asset` (`assets/...`); `api file.getFile` for workspace paths (`data/...`) |
+| Insert / fetch assets | `tool insert-asset` / `tool get-asset --assetPath assets/...`; `api file.getFile` for workspace paths (`data/...`) |
 
 For binary assets, `tool get-asset` writes to a temporary file and prints its path unless you pass `--outFile`. Do not redirect stdout to save the asset. Use `--outFile ./scan.pdf` to save to a specific path; omit `--yes` to prevent overwriting an existing file.
 
@@ -71,4 +73,4 @@ Run `siyuan-cli skill read <path>` for the matching resource. Without a path it 
 
 ## Troubleshooting
 
-Read stderr on failure. Recheck `current which` for config or permission issues; ask the user to start SiYuan if offline. If help, the relevant resource, `--print json` and `--debug` leave a specific runtime question unresolved, follow `cli-usage/read-source.md`. Do not inspect repository code for normal note work or edit installed files.
+Read stderr on failure. Recheck `current which` for config or permission issues; ask the user to start SiYuan if offline. If help, the relevant resource and `--debug` leave a specific runtime question unresolved, follow `cli-usage/read-source.md`. Do not inspect repository code for normal note work or edit installed files.
