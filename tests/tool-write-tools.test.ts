@@ -583,14 +583,14 @@ test('update-block supports clean ordinary containers, guards protected descenda
                 }
                 if (endpoint === 'block.batchUpdateBlock') {
                     writes.push({ endpoint, payload });
-                    const reqBlocks = payload.blocks as Array<{ id: string }>;
+                    const reqBlocks = payload.blocks as Array<{ id: string; data?: string }>;
                     return [
                         {
                             timestamp: 1,
                             doOperations: reqBlocks.map((b) => ({
                                 action: 'update',
                                 id: b.id,
-                                data: `<div data-node-id="${b.id}" data-type="${opts.receiptDomType ?? 'NodeList'}">ok</div>`
+                                data: `<div data-node-id="${b.id}" data-type="${opts.receiptDomType ?? 'NodeList'}">${b.data ?? 'ok'}</div>`
                             })),
                             undoOperations: []
                         }
@@ -606,13 +606,14 @@ test('update-block supports clean ordinary containers, guards protected descenda
         return { ctx, writes };
     };
 
-    // 1. Clean list update succeeds and preserves list's own custom-* attr
+    // 1. Clean list update succeeds, preserves list's own custom-* attr, and emits no truncation warning when receipt echoes content
     {
         const { ctx, writes } = makeContainerCtx();
         const res = await updateBlock.run(ctx, {
             blocks: JSON.stringify([{ id: LIST, data: '- Alpha\n- Beta\n- Gamma' }])
         });
         assert.deepEqual((res.details as any).updated, [{ id: LIST, attrsPreserved: 1 }]);
+        assert.equal(res.warnings, undefined);
         assert.equal(writes.length, 2);
         assert.equal(writes[0]!.endpoint, 'block.batchUpdateBlock');
         assert.equal(writes[1]!.endpoint, 'attr.batchSetBlockAttrs');
@@ -721,4 +722,46 @@ test('update-block supports clean ordinary containers, guards protected descenda
         );
         assert.deepEqual(writes, []);
     }
+});
+
+test('update-block warns when kernel doOperations receipt drops tail of multi-line input (e.g. single-line math + trailing line)', async () => {
+    const id = '20241220120000-math001';
+    const makeCtx = (receiptDom: string) => ({
+        args: { dryRun: false },
+        permission: { checkContentRef: async () => 'allow' },
+        callEndpoint: async (endpoint: string) => {
+            if (endpoint === 'query.sql') return [{ id, root_id: '20241220120000-docroot', type: 'p', ial: `{: id="${id}"}`, markdown: 'Old' }];
+            if (endpoint === 'attr.batchGetBlockAttrs') return { [id]: { id } };
+            if (endpoint === 'block.batchUpdateBlock') {
+                return [
+                    {
+                        timestamp: 1,
+                        doOperations: [{ action: 'update', id, data: receiptDom }],
+                        undoOperations: []
+                    }
+                ];
+            }
+            throw new Error(`Unexpected endpoint: ${endpoint}`);
+        }
+    } as any);
+
+    // Kernel truncated "Following paragraph" and kept only the math block
+    const truncated = await updateBlock.run(
+        makeCtx(`<div data-node-id="${id}" data-type="NodeMathBlock" data-content="E=mc^2"><div></div></div>`),
+        { blocks: JSON.stringify([{ id, data: '$$E=mc^2$$\nFollowing paragraph' }]) }
+    );
+    assert.deepEqual((truncated.details as any).updated, [
+        { id, attrsPreserved: 0, typeChanged: { from: 'p', to: 'm' } }
+    ]);
+    assert.ok(
+        truncated.warnings?.some((w) => /Following paragraph/.test(w) && /first top-level block/.test(w)),
+        `Expected tail-truncation warning, got: ${JSON.stringify(truncated.warnings)}`
+    );
+
+    // Multi-line paragraph where kernel kept both lines produces no warning
+    const intact = await updateBlock.run(
+        makeCtx(`<div data-node-id="${id}" data-type="NodeParagraph"><div>First line\nSecond line</div></div>`),
+        { blocks: JSON.stringify([{ id, data: 'First line\nSecond line' }]) }
+    );
+    assert.equal(intact.warnings, undefined);
 });

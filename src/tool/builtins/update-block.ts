@@ -9,7 +9,8 @@ import {
     classifyBlockEditCapability,
     extractOwnBlockIal,
     findUnrestorableBlockAttrs,
-    normalizeBlockType
+    normalizeBlockType,
+    splitTrailingBlockIal
 } from '@/shared/block-safety.js';
 import { fetchBlockContentsStrict, readEditTree, type LiveDocTree } from '../edit-tree.js';
 import {
@@ -480,14 +481,25 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             await ctx.callEndpoint('attr.batchSetBlockAttrs', { blockAttrs }, { bypassPermission: true });
         }
 
-        // 7. Result (report actual type changes observed in kernel doOperations receipt)
-        const newTypeById = extractUpdatedBlockTypes(updateResp);
+        // 7. Result (report actual type changes and possible black-box truncation observed in kernel doOperations receipt)
+        const receiptById = extractUpdatedReceipts(updateResp);
         const typeChanges: Array<{ id: string; from: string; to: string }> = [];
-        const updated = ids.map((id) => {
+        const allWarnings: string[] = [...containerWarnings];
+        const updated = blocks.map((b) => {
+            const id = b.id;
             const oldType = liveTypeById.get(id) ?? normalizeBlockType(existingById.get(id)?.type);
-            const newType = newTypeById.get(id);
+            const receipt = receiptById.get(id);
+            const newType = receipt?.type;
             const typeChanged = oldType && newType && newType !== oldType ? { from: oldType, to: newType } : undefined;
             if (typeChanged) typeChanges.push({ id, ...typeChanged });
+            if (receipt?.dom) {
+                const missingTail = detectMissingTailInReceipt(b.data, receipt.dom);
+                if (missingTail) {
+                    allWarnings.push(
+                        `Block ${id}: tail of submitted content ("${missingTail}") was not observed in kernel update receipt; SiYuan keeps only the first top-level block on update. Re-read with \`tool get-block-content ${id} --range self --edit true\` and use \`tool patch @@ replace ${id}..${id}\` if multi-block output was intended.`
+                    );
+                }
+            }
             return {
                 id,
                 attrsPreserved: savedAttrs.get(id) ? Object.keys(savedAttrs.get(id)!).length : 0,
@@ -503,26 +515,114 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         return {
             content: `Updated ${blocks.length} block(s) (${withAttrs} with attrs preserved${typeChangeNote}).`,
             details: { updated },
-            ...(containerWarnings.length > 0 ? { warnings: containerWarnings } : {})
+            ...(allWarnings.length > 0 ? { warnings: allWarnings } : {})
         };
     }
 };
 
-function extractUpdatedBlockTypes(txs: BatchUpdateTransaction[] | null | undefined): Map<string, string> {
-    const out = new Map<string, string>();
+interface UpdatedBlockReceipt {
+    type?: string;
+    dom: string;
+}
+
+function extractUpdatedReceipts(
+    txs: BatchUpdateTransaction[] | null | undefined
+): Map<string, UpdatedBlockReceipt> {
+    const out = new Map<string, UpdatedBlockReceipt>();
     if (!Array.isArray(txs)) return out;
     for (const tx of txs) {
         if (!tx || !Array.isArray(tx.doOperations)) continue;
         for (const op of tx.doOperations) {
             if (op?.action !== 'update' || typeof op.id !== 'string' || typeof op.data !== 'string') continue;
             const match = ROOT_DOM_TYPE_RE.exec(op.data);
-            if (match?.[1]) {
-                const abbr = normalizeBlockType(match[1]);
-                if (abbr) out.set(op.id, abbr);
-            }
+            const abbr = match?.[1] ? normalizeBlockType(match[1]) : undefined;
+            out.set(op.id, { ...(abbr ? { type: abbr } : {}), dom: op.data });
         }
     }
     return out;
+}
+
+const FENCE_OR_DELIM_LINE_RE =
+    /^\s*(?:`{3,}|~{3,}|\$\$|\{\{\{(?:col|row)?|\}\}\}|:{3,}(?:\s+tabs)?|(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,}|={3,}|>+|\{:.*\}|<\/?div\b[^>]*>)\s*$/i;
+
+function decodeBasicHtmlEntities(text: string): string {
+    return text
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&nbsp;/g, ' ');
+}
+
+function stripLineToVisibleText(line: string): string {
+    let s = line.trim();
+    // Strip leading block syntax markers (blockquote, heading, list item, checkbox)
+    s = s.replace(/^(?:>\s*)+/, '');
+    s = s.replace(/^#{1,6}\s+/, '');
+    s = s.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, '');
+    s = s.replace(/^\[[ xX]\]\s+/, '');
+    // Strip inline HTML / TextMark / Markdown wrappers while preserving visible text
+    s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
+    s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+    s = s.replace(/\(\(\d{14}-[0-9a-z]{7}\s+["']([^"']+)["']\)\)/g, '$1');
+    s = s.replace(/\{:[^}]*\}/g, '');
+    s = s.replace(/<[^>]+>/g, ' ');
+    s = decodeBasicHtmlEntities(s);
+    s = s.replace(/[*_`~^$=]+/g, ' ');
+    return s.replace(/\s+/g, ' ').trim();
+}
+
+function extractSearchTokens(plain: string): string[] {
+    const matches = plain.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+|[A-Za-z0-9_]{2,}/gu);
+    return matches ? [...new Set(matches)] : [];
+}
+
+function normalizeReceiptForTailCheck(dom: string): string {
+    const attrValues: string[] = [];
+    for (const m of dom.matchAll(/\b(?:data-content|data-href|src)="([^"]*)"/gi)) {
+        if (m[1]) attrValues.push(m[1]);
+    }
+    const textOnly = dom.replace(/<[^>]+>/g, ' ');
+    return decodeBasicHtmlEntities(`${textOnly} ${attrValues.join(' ')}`)
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/**
+ * Best-effort, zero-extra-request check on `batchUpdateBlock` `doOperations` BlockDOM receipt:
+ * for multi-line inputs, if none of the tokens from the last meaningful content line appear in
+ * the kernel's actual written DOM, return a short snippet so the caller gets an explicit warning
+ * instead of silent `firstContentBlock` truncation.
+ */
+function detectMissingTailInReceipt(submittedData: string, receiptDom: string): string | null {
+    const { body } = splitTrailingBlockIal(submittedData);
+    const nonEmptyLines = body
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0);
+    // Multi-block truncation requires at least 2 non-empty lines
+    if (nonEmptyLines.length < 2) return null;
+
+    let tailRaw: string | null = null;
+    for (let i = nonEmptyLines.length - 1; i >= 0; i--) {
+        const candidate = nonEmptyLines[i]!;
+        if (FENCE_OR_DELIM_LINE_RE.test(candidate)) continue;
+        tailRaw = candidate;
+        break;
+    }
+    if (!tailRaw) return null;
+
+    const tailPlain = stripLineToVisibleText(tailRaw);
+    const tokens = extractSearchTokens(tailPlain);
+    if (tokens.length === 0) return null;
+
+    const receiptNorm = normalizeReceiptForTailCheck(receiptDom);
+    if (!receiptNorm) return null;
+
+    const matched = tokens.some((tok) => receiptNorm.includes(tok));
+    if (matched) return null;
+    return tailPlain.length > 60 ? `${tailPlain.slice(0, 60)}…` : tailPlain;
 }
 
 function extractPreservedAttrs(attrs: Record<string, string>): Record<string, string> | null {

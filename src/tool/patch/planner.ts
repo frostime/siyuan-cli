@@ -30,6 +30,7 @@ import {
     PRESERVED_BLOCK_NAMED_ATTRS,
     SET_CONTAINER_ALLOWED_TYPES,
     classifyBlockEditCapability,
+    extractOwnBlockIal,
     findUnrestorableBlockAttrs,
     getNonSystemIalKeys,
     normalizeBlockType,
@@ -971,7 +972,7 @@ export async function prepareEditPlan(
         const mdRaw = mdMap[targetId]!;
         const cap = classifyBlockEditCapability({ type, attrs, textmarkKramdown: tmRaw });
 
-        const unrestorable = findUnrestorableBlockAttrs(attrs, splitTrailingBlockIal(tmRaw).ialLine);
+        const unrestorable = findUnrestorableBlockAttrs(attrs, extractOwnBlockIal(tmRaw, targetId));
         if (unrestorable.length > 0) {
             for (const op of textOps) {
                 issues.push({
@@ -1210,7 +1211,7 @@ export async function prepareEditPlan(
                 continue;
             }
 
-            const unrestorable = findUnrestorableBlockAttrs(attrs, splitTrailingBlockIal(tmRaw).ialLine);
+            const unrestorable = findUnrestorableBlockAttrs(attrs, extractOwnBlockIal(tmRaw, targetId));
             if (unrestorable.length > 0) {
                 issues.push({
                     opIndex: op.index,
@@ -1312,7 +1313,7 @@ export async function prepareEditPlan(
             continue;
         }
 
-        const unrestorable = findUnrestorableBlockAttrs(attrs, splitTrailingBlockIal(tmRaw).ialLine);
+        const unrestorable = findUnrestorableBlockAttrs(attrs, extractOwnBlockIal(tmRaw, targetId));
         if (unrestorable.length > 0) {
             issues.push({
                 opIndex: op.index,
