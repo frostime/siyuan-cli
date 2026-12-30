@@ -21,7 +21,8 @@ Never write to a target found only by title, keyword, or hpath. Resolve candidat
 - `searchDocs` searches globally; narrow by notebook via `list-doc-tree`, SQL `box`, or post-filtering returned `box`. Results are candidates, not targets.
 - `tool locate-block --id <doc-id> --pattern "%phrase%"` (or `--box <notebook-id>`, `--all true` for AND). Pattern is SQLite `LIKE`, not regex: wrap substrings in `%...%`; `_` matches one char; `|` separates patterns. Returns matching block ids with breadcrumb/sibling context for long docs.
 - SQL: `api query.sql "SELECT id, hpath, box FROM blocks WHERE type='d' AND content LIKE '%keyword%' LIMIT 10"`. Always `LIMIT`; narrow by `box`, `root_id`, `type` before fuzzy `LIKE`.
-- Inspect candidates with `tool get-block-info <id>` (document output includes TOC, child count, outgoing refs) and `tool get-block-content <id> --range context --limit 7 --showId true`. Confirm title/content, notebook/scope, stable id; for edits confirm the exact child block id.
+- Inspect only what is still uncertain before writing. Use `tool get-block-info <id>` when you need document metadata, TOC, or special-structure hints, and use a bounded `tool get-block-content <id>` when you need context (`--range context --limit 7 --showId true`) or editable structure (`--edit true`).
+- Once a document ID is confirmed, you can omit the block ID on `@@ text` in `tool patch` for a unique phrase edit without running `locate-block` first.
 
 # Navigation and recovery
 

@@ -109,6 +109,8 @@ Format: `- [name](docs/<file>) — one-line summary`
 -->
 
 - [EndpointSchema](docs/endpoint-schema.md) — Authored contract for endpoint identity, classification/severity metadata, guard coupling, CLI semantics, output precedence, and cache boundaries
+- [content-editing-model](docs/content-editing-model.md) — Read before changing content read/write tools, format classification, pre-write guards, or post-write verification; defines block layers, write boundaries, source fidelity, known limits, and review criteria
+- [siyuan-markdown-fidelity](docs/siyuan-markdown-fidelity.md) — Measured SiYuan 3.8.10 Markdown/TextMark/IAL/tabs/rich-table/Attribute View and write-API behavior, with evidence levels and unverified gaps
 - [permission-model](docs/permission-model.md) — Permission engine architecture: rule-list model, two-phase evaluation, tool-level enforcement, bypassPermission, rule cascade, project override semantics, and approval effect semantics
 - [error-model](docs/error-model.md) — Process-level error contract: structured stderr output, exit categories, agent handling, and framework warnings
 - [process-binding](docs/process-binding.md) — Read when changing the experimental workspace-binding algorithm, process observation, runtime support, or related failure handling; covers motivation, scope identity, lifecycle, evidence, and revalidation
@@ -130,3 +132,4 @@ Prune entries that become outdated or graduate to Conventions/spec-docs. -->
 - 2026-04-26: src/api/msys-path.ts 处理 MSYS/Git Bash 环境下的路径转换问题
 - 2026-04-29: EndpointSchema 的跨字段约束已沉淀到 `.dev/docs/endpoint-schema.md`；built-in 与 API extension 都应遵守同一套 registry-level 校验
 - 2026-05-11: `README.md` 是给人看的项目介绍页，不应改成 Agent 路由页；Agent 路由应主要留在 `skills/siyuan-cli/SKILL.md` 和 `src/docs/README.md`
+- 2026-12-30: content editing rationale and known limits live in `.dev/docs/content-editing-model.md`; measured Markdown/TextMark/kernel behavior in `.dev/docs/siyuan-markdown-fidelity.md`. Completed change directories were removed after distillation (full history remains in Git).

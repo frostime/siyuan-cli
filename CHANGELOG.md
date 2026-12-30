@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-30
+
+### Added
+
+- `tool patch` for planning, previewing, confirming, and applying batched document edits: exact text replacement, block replacement, inserts, deletes, and contiguous sibling range rewrites.
+- `@@ replace <start>..<end>` range replacement in `tool patch`, rejecting ranges with inbound references, protected attributes, tables, tabs, or opaque blocks.
+- `--edit` view for `tool get-block-content`: real block IDs, physical nesting, container markers, auto-selected editable source, `ref`/`custom-attr` hints, and cursor pagination.
+- Format and special-structure hints in `tool get-block-info`: per-block `contentFormat` plus document-level tabs, tables, databases, and TextMark-recommended block IDs.
+
+### Changed
+
+- **Breaking:** `tool update-block` now accepts only leaf blocks (`p`, `h`, `c`, `m`); document roots, containers, tables, and opaque blocks are rejected. Update leaf children individually or use `tool patch` for structural edits.
+- `tool update-block` now locks block types by default (per-item `lockType` override) and preserves `fold` and `heading-fold` attributes.
+- `tool brute-edit` is now limited to clean plain-block draft overwrites and fails closed when safety checks are truncated.
+- Bundled skill guidance now covers the patch workflow, edit views, and PowerShell `@stdin` quoting; direct edits to SiYuan workspace `data/` files are prohibited.
+
+### Fixed
+
+- Boolean options no longer override `--file` or `--json` payload fields with a default value.
+- Approval prompts for built-in tools now display the tool id instead of a derived kernel endpoint path.
+
 ## [0.18.1] - 2026-12-23
 
 ### Changed
@@ -217,7 +238,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial feature set: workspace management, Kernel API proxying, workflow tools, and Agent SKILL installation.
 
-[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.18.1...HEAD
+[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/frostime/siyuan-cli/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/frostime/siyuan-cli/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/frostime/siyuan-cli/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/frostime/siyuan-cli/compare/v0.17.0...v0.17.1

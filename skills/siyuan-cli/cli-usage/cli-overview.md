@@ -17,7 +17,7 @@ siyuan-cli api query.sql "SELECT id, hpath FROM blocks WHERE type='d' LIMIT 5"
 siyuan-cli api block.getBlockKramdown --id <block-id>
 siyuan-cli api list [--group block]          # then: api describe <id> · api <id> --help
 siyuan-cli tool list                          # then: tool describe <id> · tool <id> --help
-siyuan-cli tool get-block-content <id> --range context --limit 7 --showId true
+siyuan-cli tool get-block-content <id> --edit true --limit 30
 ```
 
 `-j <json>` seeds a payload; `-f <file>` replaces it (`-f -` reads stdin). Positional and `--field` values then override fields before schema defaults and validation (`PAYLOAD_INVALID`). Discovery commands list classification/severity (endpoint metadata, not approval policy).
@@ -68,7 +68,7 @@ Per-field value syntax is available only where `<command> --help` lists the sour
 | `@env:VAR_NAME` | Read environment variable |
 | `@@file:...` | Escape: pass `@file:...` literally |
 
-Constraints: stdin is single-use across `@stdin` fields and `-f -` (`STDIN_CONFLICT`); `@stdin` with a terminal fails `STDIN_IS_TTY`; an unset `@env` target fails `ENV_NOT_SET`; unreadable files fail `FILE_READ_ERROR`.
+Constraints: stdin is single-use across `@stdin` fields and `-f -` (`STDIN_CONFLICT`); `@stdin` with a terminal fails `STDIN_IS_TTY`; an unset `@env` target fails `ENV_NOT_SET`; unreadable files fail `FILE_READ_ERROR`. In PowerShell (`pwsh`), quote `'@stdin'`, `'@file:./path'`, and `'@env:VAR'` (unquoted `@name` is parsed as PowerShell splatting and fails with `OPTION_VALUE_REQUIRED`).
 
 ```bash
 # Heredoc (bash) / here-string (PowerShell @'...'@): preferred multiline input
@@ -80,7 +80,7 @@ LIMIT 10
 EOF
 
 # Multiple large inputs: one file per parameter
-siyuan-cli tool update-block --blocks @file:./updates.json --yes
+siyuan-cli tool update-block --blocks @file:./updates.json --dry-run
 ```
 
 ## Git Bash / MSYS paths

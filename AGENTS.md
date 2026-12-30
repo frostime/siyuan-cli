@@ -2,6 +2,8 @@
 
 - CLI-facing text (help output, docs, error messages, skill content) is written in English.
 - Never delete `.pi/`, `.claude/`, `.agents/` or anything inside them without explicit permission from user.
+- Read `.dev/docs/content-editing-model.md` before changing content read/write tools or format classification.
+- Never modify files under a SiYuan workspace `data/` directory directly; use `siyuan-cli`/kernel APIs. Verify with disposable fixtures in the dev workspace's `TEMP` notebook and clean them up.
 
 ## Where things live
 

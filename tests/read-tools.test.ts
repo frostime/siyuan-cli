@@ -126,3 +126,109 @@ test('list-doc-tree keeps slashes in document titles without changing ID-based h
         updated: '20241220120500'
     });
 });
+
+test('get-block-info reports single-block advisory content format and scopes custom attrs to type=b', async () => {
+    const pMemo = '20241220120010-par0001';
+    const pPlain = '20241220120011-par0002';
+    const seenAttrQueries: string[] = [];
+
+    const result = await getBlockInfo.run({
+        callEndpoint: async (endpoint: string, payload: { stmt?: string; ids?: string[] }) => {
+            if (endpoint === 'query.sql') {
+                const stmt = payload.stmt ?? '';
+                if (stmt.includes('WHERE id IN')) {
+                    return [
+                        { id: pMemo, box: 'nb', path: '/doc.sy', hpath: '/Doc', root_id: root.id, parent_id: root.id, type: 'p', subtype: '', content: '甲', markdown: '甲', ial: `{: id="${pMemo}"}`, created: '1', updated: '1' },
+                        { id: pPlain, box: 'nb', path: '/doc.sy', hpath: '/Doc', root_id: root.id, parent_id: root.id, type: 'p', subtype: '', content: 'ok', markdown: 'ok', ial: `{: id="${pPlain}"}`, created: '1', updated: '1' }
+                    ];
+                }
+                if (stmt.includes('FROM attributes')) {
+                    seenAttrQueries.push(stmt);
+                    assert.match(stmt, /type = 'b'/);
+                    return [{ name: 'custom-owner', value: 'me' }];
+                }
+                if (stmt.includes('COUNT(*)')) return [{ cnt: 0 }];
+                return [];
+            }
+            if (endpoint === 'block.getBlockKramdowns') {
+                return {
+                    [pMemo]: `Read <span data-type="inline-memo" data-inline-memo-content="note">甲</span>\n{: id="${pMemo}"}`,
+                    [pPlain]: `Plain <span data-type="inline-math" data-subtype="math" data-content="E=mc^2"></span>\n{: id="${pPlain}"}`
+                };
+            }
+            if (endpoint === 'block.getBlockBreadcrumb') return [];
+            return [];
+        },
+        callEndpointRaw: async () => []
+    } as any, { id: `${pMemo},${pPlain}` });
+
+    assert.equal(seenAttrQueries.length, 2);
+    const blocks = (result.details as { blocks: any[] }).blocks;
+    assert.equal(blocks[0].contentFormat, 'textmark');
+    assert.match(blocks[0].formatReason, /inline-memo/);
+    assert.equal(blocks[1].contentFormat, 'md');
+    assert.match(result.content, /content format: textmark/);
+    assert.match(result.content, /content format: md/);
+});
+
+test('get-block-info reports document special structures and textmark-recommended block IDs with capped samples', async () => {
+    const tabs1 = '20241220120101-tabs001';
+    const tbl1 = '20241220120102-tbl0001';
+    const memoBlocks = Array.from({ length: 6 }, (_, i) => `2024122012011${i}-memo00${i}`);
+
+    const result = await getBlockInfo.run({
+        callEndpoint: async (endpoint: string, payload: { stmt?: string }) => {
+            if (endpoint === 'query.sql') {
+                const stmt = payload.stmt ?? '';
+                if (stmt.includes('WHERE id IN')) return [root];
+                if (stmt.includes("type NOT IN ('d','p','h','l','i','b','c','m','tb','tab')")) {
+                    return [
+                        { id: tbl1, box: root.box, path: root.path, type: 't' },
+                        { id: tabs1, box: root.box, path: root.path, type: 'tabs' }
+                    ];
+                }
+                if (stmt.includes('FROM spans')) {
+                    // Two spans in the same block should deduplicate to one block_id
+                    return [
+                        ...memoBlocks.map((bid) => ({
+                            id: bid,
+                            box: root.box,
+                            path: root.path,
+                            type: 'textmark inline-memo',
+                            ial: '',
+                            markdown: ''
+                        })),
+                        {
+                            id: memoBlocks[0],
+                            box: root.box,
+                            path: root.path,
+                            type: 'textmark inline-memo',
+                            ial: '',
+                            markdown: ''
+                        }
+                    ];
+                }
+                if (stmt.includes('COUNT(*)')) return [{ cnt: 0 }];
+                return [];
+            }
+            if (endpoint === 'block.getChildBlocks') return [];
+            if (endpoint === 'block.getDocBlocksOrders') return [tabs1, tbl1, ...memoBlocks];
+            if (endpoint === 'outline.getDocOutline') return [];
+            return [];
+        },
+        callEndpointRaw: async () => []
+    } as any, { id: root.id });
+
+    const details = result.details as any;
+    assert.deepEqual(details.specialStructures, [
+        { kind: 'table', count: 1, blockIds: [tbl1] },
+        { kind: 'tabs', count: 1, blockIds: [tabs1] }
+    ]);
+    assert.deepEqual(details.textmarkRecommended, [
+        { kind: 'tabs', count: 1, blockIds: [tabs1] },
+        { kind: 'inline-memo', count: 6, blockIds: memoBlocks.slice(0, 5) }
+    ]);
+    assert.match(result.content, /special structures \(indexed\):/);
+    assert.match(result.content, /textmark recommended \(indexed\):/);
+    assert.match(result.content, /inline-memo \(6\):.*\(\+1 more\)/);
+});

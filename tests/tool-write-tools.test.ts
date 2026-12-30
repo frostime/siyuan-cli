@@ -6,6 +6,9 @@ import { join } from 'node:path';
 
 import { parsePayload } from '../src/shared/argv.ts';
 import type { EndpointSchema } from '../src/shared/schema.ts';
+import { CliError } from '../src/shared/errors.ts';
+import { schema as updateBlockEndpoint } from '../src/api/endpoints/block/updateBlock.ts';
+import { schema as batchUpdateBlockEndpoint } from '../src/api/endpoints/block/batchUpdateBlock.ts';
 import { planAndApply, tool as bruteEdit } from '../src/tool/builtins/brute-edit.ts';
 import { tool as updateBlock } from '../src/tool/builtins/update-block.ts';
 
@@ -193,15 +196,44 @@ test('brute-edit: overwrite can be sourced from file', () => {
     }
 });
 
-test('update-block preserves both custom-* and built-in named block attributes without restoring system fields', async () => {
+test('block.updateBlock and block.batchUpdateBlock schemas accept optional lockType', () => {
+    const single = parsePayload({
+        schema: updateBlockEndpoint,
+        args: {
+            id: '20241220120000-abcdefg',
+            data: 'Updated text',
+            lockType: true
+        }
+    });
+    assert.equal(single.lockType, true);
+    assert.equal(single.dataType, 'markdown');
+
+    const batch = parsePayload({
+        schema: batchUpdateBlockEndpoint,
+        args: {
+            blocks: JSON.stringify([
+                { id: '20241220120000-abcdefg', data: 'Updated', dataType: 'markdown', lockType: true }
+            ])
+        }
+    });
+    assert.deepEqual(batch.blocks, [
+        { id: '20241220120000-abcdefg', data: 'Updated', dataType: 'markdown', lockType: true }
+    ]);
+});
+
+test('update-block preserves custom-* and built-in named attrs (including fold) and defaults lockType=true', async () => {
     const id = '20241220120000-abcdefg';
     let restored: unknown = null;
+    let batchPayload: unknown = null;
     const makeCtx = (dryRun: boolean) => ({
         args: { dryRun },
         permission: { checkContentRef: async () => 'allow' },
         callEndpoint: async (endpoint: string, payload: unknown) => {
-            if (endpoint === 'query.sql') return [{ id }];
-            if (endpoint === 'block.batchUpdateBlock') return null;
+            if (endpoint === 'query.sql') return [{ id, type: 'h', ial: `{: id="${id}" updated="20241220120000"}` }];
+            if (endpoint === 'block.batchUpdateBlock') {
+                batchPayload = payload;
+                return null;
+            }
             if (endpoint === 'attr.batchGetBlockAttrs') {
                 return {
                     [id]: {
@@ -212,7 +244,9 @@ test('update-block preserves both custom-* and built-in named block attributes w
                         bookmark: 'fav',
                         name: 'my-block',
                         alias: 'alt',
-                        memo: 'note'
+                        memo: 'note',
+                        fold: '1',
+                        'heading-fold': '1'
                     }
                 };
             }
@@ -234,14 +268,18 @@ test('update-block preserves both custom-* and built-in named block attributes w
         id,
         exists: true,
         customAttrs: ['custom-tag'],
-        namedAttrs: ['style', 'bookmark', 'name', 'alias', 'memo']
+        namedAttrs: ['style', 'bookmark', 'name', 'alias', 'memo', 'fold', 'heading-fold']
     }]);
     assert.equal(restored, null);
+    assert.equal(batchPayload, null);
 
     const applied = await updateBlock.run(makeCtx(false), {
         blocks: JSON.stringify([{ id, data: '# Updated' }])
     });
-    assert.deepEqual((applied.details as any).updated, [{ id, attrsPreserved: 6 }]);
+    assert.deepEqual((applied.details as any).updated, [{ id, attrsPreserved: 8 }]);
+    assert.deepEqual(batchPayload, {
+        blocks: [{ id, data: '# Updated', dataType: 'markdown', lockType: true }]
+    });
     assert.deepEqual(restored, {
         blockAttrs: [{
             id,
@@ -251,9 +289,133 @@ test('update-block preserves both custom-* and built-in named block attributes w
                 bookmark: 'fav',
                 name: 'my-block',
                 alias: 'alt',
-                memo: 'note'
+                memo: 'note',
+                fold: '1',
+                'heading-fold': '1'
             }
         }]
     });
+
+    // Per-item lockType=false explicitly allows intentional type conversion
+    await updateBlock.run(makeCtx(false), {
+        blocks: JSON.stringify([{ id, data: 'Paragraph now', lockType: false }])
+    });
+    assert.deepEqual(batchPayload, {
+        blocks: [{ id, data: 'Paragraph now', dataType: 'markdown', lockType: false }]
+    });
 });
 
+test('update-block rejects document roots, containers, tables, and unsafe native/opaque types', async () => {
+    const id = '20241220120000-abcdefg';
+
+    const runWith = async (
+        row: { id: string; type: string; ial?: string },
+        attrs: Record<string, string> = {}
+    ) => {
+        const writes: string[] = [];
+        const ctx = {
+            args: { dryRun: false },
+            permission: { checkContentRef: async () => 'allow' },
+            callEndpoint: async (endpoint: string) => {
+                if (endpoint === 'query.sql') return [row];
+                if (endpoint === 'attr.batchGetBlockAttrs') return { [id]: attrs };
+                writes.push(endpoint);
+                return null;
+            }
+        } as any;
+        await assert.rejects(
+            () => updateBlock.run(ctx, { blocks: JSON.stringify([{ id, data: 'replacement' }]) }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'UNSAFE_UPDATE_TARGET'
+        );
+        assert.deepEqual(writes, []);
+    };
+
+    for (const type of ['d', 't', 'tb', 'l', 'i', 'b', 's', 'callout', 'tabs', 'tab', 'mindmap', 'mindmap_item', 'av', 'custom', 'html', 'query_embed']) {
+        await runWith({ id, type });
+    }
+    await runWith({ id, type: '' }, { 'custom-sy-table-rich': '1' });
+    await runWith({ id, type: '', ial: `{: id="${id}" caption="Sales"}` });
+    await runWith({ id, type: '', ial: `{: id="${id}" colgroup="|:|"}` });
+    await runWith({ id, type: 'p', ial: `{: id="${id}" tabs-active-id="20241220120000-bbbbbbb"}` });
+});
+
+test('update-block --dry-run warns on rich inline content without blocking intentional whole-block replacement', async () => {
+    const id = '20241220120000-rich001';
+    let batchPayload: unknown = null;
+    const makeCtx = (dryRun: boolean) => ({
+        args: { dryRun },
+        permission: { checkContentRef: async () => 'allow' },
+        callEndpoint: async (endpoint: string, payload: unknown) => {
+            if (endpoint === 'query.sql') return [{ id, type: 'p', ial: `{: id="${id}"}`, markdown: '今天甲<sup>（备注）</sup>' }];
+            if (endpoint === 'attr.batchGetBlockAttrs') return { [id]: {} };
+            if (endpoint === 'block.getBlockKramdowns') {
+                return {
+                    [id]: `今天 <span data-type="inline-memo" data-inline-memo-content="备注">甲</span>\n{: id="${id}"}`
+                };
+            }
+            if (endpoint === 'block.batchUpdateBlock') {
+                batchPayload = payload;
+                return null;
+            }
+            throw new Error(`Unexpected endpoint: ${endpoint}`);
+        }
+    } as any);
+
+    const preview = await updateBlock.run(makeCtx(true), {
+        blocks: JSON.stringify([{ id, data: 'Plain intentional replacement' }])
+    });
+    assert.equal((preview.details as any).blocks[0].contentFormat, 'textmark');
+    assert.ok(preview.warnings && preview.warnings.some((w) => /inline-memo/.test(w)));
+
+    // Actual whole-block replacement is NOT blocked
+    const applied = await updateBlock.run(makeCtx(false), {
+        blocks: JSON.stringify([{ id, data: 'Plain intentional replacement' }])
+    });
+    assert.deepEqual((applied.details as any).updated, [{ id, attrsPreserved: 0 }]);
+    assert.ok(batchPayload);
+});
+
+test('update-block rejects multi-block silent truncation and non-restorable block IAL attrs', async () => {
+    const id = '20241220120000-abcdefg';
+
+    const runExpectReject = async (
+        data: string,
+        opts: { type?: string; ial?: string; attrs?: Record<string, string>; expectedCode: string }
+    ) => {
+        const writes: string[] = [];
+        const ctx = {
+            args: { dryRun: false },
+            permission: { checkContentRef: async () => 'allow' },
+            callEndpoint: async (endpoint: string) => {
+                if (endpoint === 'query.sql') return [{ id, type: opts.type ?? 'p', ial: opts.ial ?? '', markdown: 'first' }];
+                if (endpoint === 'attr.batchGetBlockAttrs') return { [id]: opts.attrs ?? {} };
+                writes.push(endpoint);
+                return null;
+            }
+        } as any;
+        await assert.rejects(
+            () => updateBlock.run(ctx, { blocks: JSON.stringify([{ id, data }]) }),
+            (err: unknown) => err instanceof CliError && err.errorType === opts.expectedCode
+        );
+        assert.deepEqual(writes, []);
+    };
+
+    for (const multiBlock of [
+        'first\n# Heading',
+        'first\n- item',
+        'first\n> quote',
+        'first\n---',
+        'first\n\nsecond'
+    ]) {
+        await runExpectReject(multiBlock, { expectedCode: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET' });
+    }
+
+    await runExpectReject('updated', {
+        attrs: { icon: '1f4dd' },
+        expectedCode: 'UNSAFE_UPDATE_TARGET'
+    });
+    await runExpectReject('updated', {
+        ial: `{: id="${id}" text-align="center"}`,
+        expectedCode: 'UNSAFE_UPDATE_TARGET'
+    });
+});

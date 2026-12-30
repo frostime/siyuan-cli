@@ -1,12 +1,19 @@
 import type { ToolSchema } from '@/shared/schema.js';
 import { escapeSqliteLiteral } from '@/shared/sql.js';
+import {
+    SAFE_BRUTE_EDIT_BLOCK_TYPES,
+    getNonSystemIalKeys,
+    parseIalAttrKeys
+} from '@/shared/block-safety.js';
 
 export const tool: ToolSchema = {
     id: 'brute-edit',
     summary:
-        'Replace text or overwrite a document, regenerating child block IDs',
-    description: 'Rejects rewrites if child blocks have custom attributes, bookmarks, names, aliases, memos, styles or inbound references. Each replacement must match the original text exactly once without overlapping another match.',
-    tags: ['write'],    operation: 'edit',
+        'Replace text or overwrite a clean plain-block document, regenerating child block IDs',
+    description:
+        'Only permits documents whose child blocks use the plain-block whitelist (p, h, l, i, b, c, m, tb) with no non-system block IAL attributes, indexed block/span attributes, span IALs, or inbound references. Rejects tables, tabs, mindmaps, callouts, superblocks, databases, custom blocks, HTML, and embeds. Supports whole-document --overwrite and cross-block --replacements; each replacement must match the original text once without overlapping another match. SQL checks can lag briefly after recent edits and do not detect external siyuan://blocks/ links.',
+    tags: ['write'],
+    operation: 'edit',
 
     classification: { action: 'write', domain: 'content', severity: 'high' },
     guard: {
@@ -28,7 +35,7 @@ export const tool: ToolSchema = {
             replacements: {
                 type: 'string',
                 description:
-                    'JSON array of {search, replace} pairs. Choose either --replacements or --overwrite.'
+                    'JSON array of {search, replace} pairs (supports cross-block matches on SAFE documents). Choose either --replacements or --overwrite.'
             },
             overwrite: {
                 type: 'string',
@@ -43,10 +50,10 @@ export const tool: ToolSchema = {
         }
     },
     cli: {
-        guideline: `For local edits, prefer siyuan-cli tool update-block to preserve custom attributes.
-Before a document rewrite, run --check true. If UNSAFE, use block-level edits instead.
-If SAFE, run siyuan-cli tool checkpoint-doc <doc-id> once per high-risk edit group.
-Preview with --dry-run and review the changes before applying them.
+        guideline: `For routine or local edits to existing documents, prefer siyuan-cli tool patch (preserves block IDs, attributes, and complex structures).
+Use brute-edit --overwrite only when intentionally rewriting a clean plain-block draft end-to-end (regenerates all child block IDs).
+Before a document rewrite, run --check true. If UNSAFE, use tool patch instead.
+If SAFE, run siyuan-cli tool checkpoint-doc <doc-id> once per high-risk edit group, then preview with --dry-run.
 Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         primary: 'id',
         allowSource: {
@@ -130,11 +137,13 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             }
         }
 
+        const escapedId = escapeSqliteLiteral(id);
+
         // STEP 1: Verify document
         const docRows = await ctx.callEndpoint<
             Array<{ id: string; type: string }>
         >('query.sql', {
-            stmt: `SELECT id, type FROM blocks WHERE id = '${escapeSqliteLiteral(id)}' LIMIT 1`
+            stmt: `SELECT id, type FROM blocks WHERE id = '${escapedId}' LIMIT 1`
         });
         if (docRows.length === 0) {
             return errorResult('not-found', `Document not found: ${id}`, {
@@ -149,48 +158,152 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             );
         }
 
-        // STEP 2: Safety — child attributes lost when their IDs are regenerated.
-        const attributeRows = await ctx.callEndpoint<
-            Array<{ id: string; name: string; value: string }>
+        // STEP 2: Safety — child block type whitelist + full blocks.ial inspection.
+        // SQL `attributes` omits keys such as `caption`, `colgroup`, and `tabs-*`,
+        // so inspecting `blocks.ial` directly closes that blind spot.
+        // Fetch cap+1 rows and fail closed if truncated so tail blocks are never missed.
+        const CHILD_BLOCKS_CAP = 10000;
+        const SECONDARY_CAP = 1000;
+        const truncatedChecks: string[] = [];
+
+        const rawChildBlockRows = await ctx.callEndpoint<
+            Array<{ id: string; type: string; subtype?: string; ial?: string }>
         >('query.sql', {
-            stmt: `SELECT a.block_id AS id, a.name, a.value FROM attributes a
-                    JOIN blocks b ON a.block_id = b.id
-                    WHERE b.root_id = '${escapeSqliteLiteral(id)}' AND b.type != 'd'
-                      AND (a.name LIKE 'custom-%' OR a.name IN ('bookmark', 'name', 'alias', 'memo', 'style'))
-                    LIMIT 1000`
+            stmt: `SELECT id, type, subtype, ial FROM blocks
+                    WHERE root_id = '${escapedId}' AND type != 'd'
+                    LIMIT ${CHILD_BLOCKS_CAP + 1}`
         });
+        if (rawChildBlockRows.length > CHILD_BLOCKS_CAP) {
+            truncatedChecks.push('blocks');
+        }
+        const childBlockRows = rawChildBlockRows.slice(0, CHILD_BLOCKS_CAP);
 
-        const customRows = attributeRows.filter(row => row.name.startsWith('custom-'));
-        const namedRows = attributeRows.filter(row => !row.name.startsWith('custom-'));
+        const unsupportedTypeMap = new Map<string, { id: string; type: string; subtype?: string }>();
+        const blockIalBlocks: Array<{ id: string; type: string; keys: string[] }> = [];
+        for (const row of childBlockRows) {
+            if (!SAFE_BRUTE_EDIT_BLOCK_TYPES.has(row.type)) {
+                unsupportedTypeMap.set(row.id, {
+                    id: row.id,
+                    type: row.type,
+                    ...(row.subtype ? { subtype: row.subtype } : {})
+                });
+            }
+            const nonSystemKeys = getNonSystemIalKeys(row.ial);
+            if (nonSystemKeys.length > 0) {
+                blockIalBlocks.push({ id: row.id, type: row.type, keys: nonSystemKeys });
+            }
+        }
 
-        // STEP 3: Safety — inbound refs
-        const refRows = await ctx.callEndpoint<Array<{ def_block_id: string }>>('query.sql', {
+        // STEP 3: Safety — all indexed block & span attributes (including custom-avs,
+        // custom-riff-decks, fold, heading-fold, style, and type='s' span attributes).
+        const rawAttributeRows = await ctx.callEndpoint<
+            Array<{ id: string; name: string; value: string; type?: string }>
+        >('query.sql', {
+            stmt: `SELECT a.block_id AS id, a.name, a.value, a.type FROM attributes a
+                    JOIN blocks b ON a.block_id = b.id
+                    WHERE b.root_id = '${escapedId}' AND b.type != 'd'
+                    LIMIT ${SECONDARY_CAP + 1}`
+        });
+        if (rawAttributeRows.length > SECONDARY_CAP) {
+            truncatedChecks.push('attributes');
+        }
+        const attributeRows = rawAttributeRows.slice(0, SECONDARY_CAP);
+
+        const customRows = attributeRows.filter((row) => row.name.startsWith('custom-'));
+        const namedRows = attributeRows.filter((row) => !row.name.startsWith('custom-'));
+        const indexedAttrKeysByBlock = new Map<string, Set<string>>();
+        for (const row of attributeRows) {
+            if (!indexedAttrKeysByBlock.has(row.id)) indexedAttrKeysByBlock.set(row.id, new Set());
+            indexedAttrKeysByBlock.get(row.id)!.add(row.name);
+        }
+        const unindexedBlockIalBlocks = blockIalBlocks
+            .map((entry) => {
+                const seen = indexedAttrKeysByBlock.get(entry.id);
+                const extraKeys = seen ? entry.keys.filter((k) => !seen.has(k)) : entry.keys;
+                return { ...entry, keys: extraKeys };
+            })
+            .filter((entry) => entry.keys.length > 0);
+
+        // STEP 4: Safety — span-level IALs and Markdown-lossy inline spans (inline-memo, styled text)
+        // not covered by `blocks.ial` or `attributes` (e.g. inline-memo without IAL degrades to <sup> on MD write).
+        const rawSpanRows = await ctx.callEndpoint<
+            Array<{ id: string; block_id: string; type?: string; ial?: string }>
+        >('query.sql', {
+            stmt: `SELECT id, block_id, type, ial FROM spans
+                    WHERE root_id = '${escapedId}'
+                      AND (ial != '' OR (' ' || type || ' ') LIKE '% inline-memo %' OR (' ' || type || ' ') LIKE '% text %')
+                    LIMIT ${SECONDARY_CAP + 1}`
+        });
+        if (rawSpanRows.length > SECONDARY_CAP) {
+            truncatedChecks.push('spans');
+        }
+        const spanRows = rawSpanRows.slice(0, SECONDARY_CAP);
+        const spanAttrRows = spanRows
+            .map((row) => {
+                const keys = parseIalAttrKeys(row.ial);
+                const paddedType = ` ${row.type ?? ''} `;
+                const lossyTypes: string[] = [];
+                if (paddedType.includes(' inline-memo ')) lossyTypes.push('inline-memo');
+                if (paddedType.includes(' text ')) lossyTypes.push('text');
+                return {
+                    id: row.id,
+                    blockId: row.block_id,
+                    type: row.type ?? '',
+                    keys,
+                    ...(lossyTypes.length > 0 ? { lossyTypes } : {})
+                };
+            })
+            .filter((row) => row.keys.length > 0 || (row.lossyTypes?.length ?? 0) > 0);
+
+        // STEP 5: Safety — inbound refs (includes block refs and AV rich-text block refs)
+        const rawRefRows = await ctx.callEndpoint<Array<{ def_block_id: string }>>('query.sql', {
             stmt: `SELECT DISTINCT r.def_block_id FROM refs r
                     WHERE r.def_block_id IN (
-                      SELECT id FROM blocks WHERE root_id = '${escapeSqliteLiteral(id)}' AND type != 'd'
-                    ) LIMIT 1000`
+                      SELECT id FROM blocks WHERE root_id = '${escapedId}' AND type != 'd'
+                    ) LIMIT ${SECONDARY_CAP + 1}`
         });
+        if (rawRefRows.length > SECONDARY_CAP) {
+            truncatedChecks.push('refs');
+        }
+        const refRows = rawRefRows.slice(0, SECONDARY_CAP);
 
-        // #TODO 检查 Doc 中是否有 Block 被某个数据库(av)引用，不过目前没有高效的方法实现，如果逐个遍历 block 效率低
-        // 留待后续
-
-        // STEP 4: Read Markdown; byte lengths are informational, not a safety gate.
+        // STEP 6: Read live Markdown children and cross-check top-level types against the whitelist
+        // so recently added unsafe blocks are caught even if SQL indexing has not caught up yet.
         const children = await ctx.callEndpoint<
             Array<{ id: string; type: string; subType?: string; markdown: string }>
         >('block.getChildBlocks', { id });
+        for (const child of children) {
+            if (!SAFE_BRUTE_EDIT_BLOCK_TYPES.has(child.type) && !unsupportedTypeMap.has(child.id)) {
+                unsupportedTypeMap.set(child.id, {
+                    id: child.id,
+                    type: child.type,
+                    ...(child.subType ? { subtype: child.subType } : {})
+                });
+            }
+        }
+
+        const unsupportedTypeBlocks = [...unsupportedTypeMap.values()];
         const markdown = children.map((c) => c.markdown ?? '').join('\n\n');
         const byteLength = Buffer.byteLength(markdown, 'utf8');
         const overwriteByteLength = overwriteMode ? Buffer.byteLength(overwrite, 'utf8') : undefined;
         const blockingReasons = [
+            ...(truncatedChecks.length > 0 ? ['safety-check-truncated'] : []),
+            ...(unsupportedTypeBlocks.length > 0 ? ['unsupported-block-types'] : []),
             ...(customRows.length > 0 ? ['custom-attrs'] : []),
             ...(namedRows.length > 0 ? ['child-attrs'] : []),
+            ...(unindexedBlockIalBlocks.length > 0 ? ['block-ial-attrs'] : []),
+            ...(spanAttrRows.length > 0 ? ['span-attrs'] : []),
             ...(refRows.length > 0 ? ['inbound-refs'] : [])
         ];
         const safety = {
             safeForBruteEdit: blockingReasons.length === 0,
             blockingReasons,
+            ...(truncatedChecks.length > 0 ? { truncatedChecks } : {}),
+            unsupportedTypeBlocks,
             customAttrBlocks: customRows,
             childAttrBlocks: namedRows,
+            blockIalBlocks,
+            spanAttrBlocks: spanAttrRows,
             inboundRefBlocks: refRows,
             doc: {
                 id,
@@ -203,7 +316,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
         if (mode === 'audit') {
             return {
                 content: (safety.safeForBruteEdit
-                    ? `SAFE: document ${id} can use brute-edit (${byteLength} bytes, ${children.length} child blocks)`
+                    ? `SAFE: document ${id} can use brute-edit (${byteLength} bytes, ${children.length} child blocks; plain-block whitelist passed)`
                     : `UNSAFE: document ${id} should not use brute-edit (${blockingReasons.join(', ')})`)
                     + (dryRunGuidance ? `\n\n${dryRunGuidance}` : ''),
                 details: safety
@@ -212,8 +325,17 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
 
         if (blockingReasons.length > 0) {
             const descriptions: string[] = [];
-            if (customRows.length > 0) descriptions.push('custom attributes');
-            if (namedRows.length > 0) descriptions.push('bookmarks, names, aliases, memos or styles');
+            if (truncatedChecks.length > 0) {
+                descriptions.push(`truncated safety queries (${truncatedChecks.join(', ')})`);
+            }
+            if (unsupportedTypeBlocks.length > 0) {
+                const types = [...new Set(unsupportedTypeBlocks.map((b) => b.type))].join(', ');
+                descriptions.push(`non-whitelist block types (${types})`);
+            }
+            if (customRows.length > 0) descriptions.push('custom attributes (including AV/flashcard bindings)');
+            if (namedRows.length > 0) descriptions.push('bookmarks, names, aliases, memos, folds or styles');
+            if (unindexedBlockIalBlocks.length > 0) descriptions.push('additional block IAL attributes');
+            if (spanAttrRows.length > 0) descriptions.push('inline span IAL attributes or lossy inline spans (e.g. inline-memo)');
             if (refRows.length > 0) descriptions.push('inbound references');
             return errorResult(
                 blockingReasons[0]!,
@@ -221,7 +343,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
                 {
                     canApply: false,
                     ...safety,
-                    hint: 'Use siyuan-cli tool update-block on individual blocks to preserve block IDs and attributes.'
+                    hint: 'Use siyuan-cli tool patch for local edits on documents with attributes, refs, or special blocks, or edit unsupported structures directly in SiYuan.'
                 }
             );
         }
@@ -269,7 +391,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             };
         }
 
-        // STEP 5: Plan and apply replacements using shared logic
+        // STEP 7: Plan and apply replacements using shared logic
         const planResult = planAndApply(markdown, pairs);
         if ('error' in planResult) {
             const d = planResult.details as Record<string, unknown>;
@@ -298,7 +420,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
 
         const newByteLength = Buffer.byteLength(result, 'utf8');
 
-        // STEP 7: dryRun check
+        // STEP 8: dryRun check
         if (dryRun) {
             return {
                 content: `DRY RUN: ${planned.length} replacements would be applied to document ${id} (${byteLength} bytes)`,
@@ -315,7 +437,7 @@ Full workflow: siyuan-cli skill read recipes/edit-content.md`,
             };
         }
 
-        // STEP 8: Write back
+        // STEP 9: Write back
         await ctx.callEndpoint('block.updateBlock', {
             id,
             data: result,

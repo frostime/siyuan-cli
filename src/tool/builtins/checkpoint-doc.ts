@@ -146,10 +146,11 @@ function groupRefsByTarget(
 function renderReadme(): string {
     return `# SiYuan Document Checkpoint
 
-This is a document-level recovery package, not a SiYuan repo snapshot.
+This is a document-level recovery package, not a SiYuan repo snapshot or lossless AST archive.
 
 Files:
-- content.kramdown.md: original document content with block ids and IAL.
+- content.kramdown.md: original document content in default Kramdown Markdown mode with block ids and IAL.
+- content.textmark.md: supplemental textmark-mode Kramdown export (retains tabs, inline span IALs, and rich-table cell metadata better than default Markdown, though not a lossless AST dump).
 - recovery.json: custom attrs and block reference relationships.
 
 Use:
@@ -164,8 +165,10 @@ export const tool: ToolSchema = {
     id: 'checkpoint-doc',
     summary:
         'Request kernel history and save a local recovery package for a document',
-    description: 'SiYuan 3.7.0 or later accepts a kernel history request, but the response does not verify that history was saved to disk. The local recovery package is reported separately. Older kernels provide only the local package, not a repository snapshot.',
-    tags: ['write', 'util'],    operation: 'add',
+    description:
+        'SiYuan 3.7.0 or later accepts a kernel history request, but the response does not verify that history was saved to disk. The local recovery package is reported separately and includes both content.kramdown.md (default mode) and supplemental content.textmark.md (textmark mode; not a lossless AST or repo snapshot). Older kernels provide only the local package.',
+    tags: ['write', 'util'],
+    operation: 'add',
 
     classification: {
         action: 'write',
@@ -235,10 +238,12 @@ export const tool: ToolSchema = {
         );
         const checkpointDir = join(parentDir, `${timestampForPath()}-${id}`);
         const contentPath = join(checkpointDir, 'content.kramdown.md');
+        const textmarkPath = join(checkpointDir, 'content.textmark.md');
         const recoveryPath = join(checkpointDir, 'recovery.json');
         const readmePath = join(checkpointDir, 'README.md');
         const files = {
             content: contentPath,
+            textmark: textmarkPath,
             recovery: recoveryPath,
             readme: readmePath
         };
@@ -306,6 +311,11 @@ export const tool: ToolSchema = {
             id: string;
             kramdown: string;
         }>('block.getBlockKramdown', { id });
+
+        const textmark = await callLocalEndpoint<{
+            id: string;
+            kramdown: string;
+        }>('block.getBlockKramdown', { id, mode: 'textmark' });
 
         const blocks = await callLocalEndpoint<BlockRow[]>('query.sql', {
             stmt: `SELECT id, parent_id, root_id, box, path, hpath, type, subtype, content, markdown, sort
@@ -429,7 +439,7 @@ export const tool: ToolSchema = {
                     supportsKernelHistory
                         ? 'would request kernel document history and write a local recovery package'
                         : 'would write a local recovery package; kernel document history is unavailable'
-                }\n\nLocal directory: ${checkpointDir}\n\nFiles:\n- content.kramdown.md\n- recovery.json\n- README.md\n\nStats:\n- blocks: ${stats.blockCount}\n- custom attr blocks: ${stats.customAttrBlockCount}\n- inbound refs: ${stats.inboundRefCount}\n- internal refs: ${stats.internalRefCount}\n- outbound refs: ${stats.outboundRefCount}`,
+                }\n\nLocal directory: ${checkpointDir}\n\nFiles:\n- content.kramdown.md\n- content.textmark.md\n- recovery.json\n- README.md\n\nStats:\n- blocks: ${stats.blockCount}\n- custom attr blocks: ${stats.customAttrBlockCount}\n- inbound refs: ${stats.inboundRefCount}\n- internal refs: ${stats.internalRefCount}\n- outbound refs: ${stats.outboundRefCount}`,
                 details: {
                     dryRun: true,
                     kernelVersion,
@@ -454,6 +464,7 @@ export const tool: ToolSchema = {
         try {
             await mkdir(checkpointDir, { recursive: true });
             await writeFile(contentPath, kramdown.kramdown, 'utf8');
+            await writeFile(textmarkPath, textmark.kramdown, 'utf8');
             await writeFile(
                 recoveryPath,
                 JSON.stringify(recovery, null, 2) + '\n',
@@ -505,7 +516,7 @@ export const tool: ToolSchema = {
                 supportsKernelHistory
                     ? 'Kernel accepted the document history request; disk persistence is not verified.\n'
                     : 'Kernel document history unavailable on this SiYuan version.\n'
-            }Local recovery package written: ${checkpointDir}\n\nFiles:\n- content.kramdown.md\n- recovery.json\n- README.md\n\nStats:\n- blocks: ${stats.blockCount}\n- custom attr blocks: ${stats.customAttrBlockCount}\n- inbound refs: ${stats.inboundRefCount}\n- internal refs: ${stats.internalRefCount}\n- outbound refs: ${stats.outboundRefCount}`,
+            }Local recovery package written: ${checkpointDir}\n\nFiles:\n- content.kramdown.md\n- content.textmark.md\n- recovery.json\n- README.md\n\nStats:\n- blocks: ${stats.blockCount}\n- custom attr blocks: ${stats.customAttrBlockCount}\n- inbound refs: ${stats.inboundRefCount}\n- internal refs: ${stats.internalRefCount}\n- outbound refs: ${stats.outboundRefCount}`,
             details,
             ...(supportsKernelHistory ? {} : { warnings: [unavailableWarning] })
         };

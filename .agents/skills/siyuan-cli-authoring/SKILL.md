@@ -32,3 +32,9 @@ Write guidelines in natural language. Name a safer alternative when the obvious 
 Keep global routing, safety rules and cross-command workflows in `skills/siyuan-cli/`. Avoid repeating syntax available through `--help`. When behavior changes, check neighboring commands, recovery hints and bundled resources for outdated advice.
 
 Build with `pnpm run build`. Inspect the rendered `node bin/siyuan.mjs api <id> --help` or `node bin/siyuan.mjs tool <id> --help` and verify referenced resources with `node bin/siyuan.mjs skill read <path>`.
+
+## Lessons from changing the editing surface
+
+- `--help` and the bundled skill are part of the interface. Fix contradictory help/skill text as soon as tool behavior changes; defer a full skill rewrite until the feature set settles, then re-derive it from real tasks instead of patching wording in place.
+- Validate skill changes behaviorally: run isolated baseline agents (no parent context, the built CLI, the bundled skill, disposable real fixtures) and check one-pass task success, rather than relying on self-review.
+- Keep one source of truth for shared behavior: read and write paths use the same classifier/selection helpers (for example `resolveTextWriteMode`), and help points to the recipe instead of duplicating syntax.
