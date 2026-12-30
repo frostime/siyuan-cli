@@ -16,6 +16,7 @@ import {
     checkInboundRefs,
     collectPhysicalDescendants,
     inspectContainerDescendants,
+    inspectListItemNesting,
     isPhysicalDescendantOf
 } from '../container-safety.js';
 import { CliError, ExitCode } from '@/shared/errors.js';
@@ -923,6 +924,7 @@ export async function prepareEditPlan(
     // 6. Single-operation structural, capability, and protection checks
     const actions: ResolvedPatchAction[] = [];
     const riskFlags = new Set<PlanRiskFlag>();
+    let hasHighRiskSetContainer = false;
     const planWarnings: string[] = [];
     const fingerprints: Record<string, BlockFingerprint> = {};
 
@@ -1380,6 +1382,9 @@ export async function prepareEditPlan(
         const oldContainerBody = splitTrailingBlockIal(writeMode === 'textmark' ? tmRaw : mdRaw).body;
 
         riskFlags.add('has-set-container');
+        if (type === 'tabs' || (type === 'i' && inspectListItemNesting(tree, targetId).nested)) {
+            hasHighRiskSetContainer = true;
+        }
         const rebindWarning = `set-container on ${targetId} (${descendants.length} descendant(s)): SiYuan re-pins child block IDs by position; reordering or prepending changes child identities.`;
         planWarnings.push(rebindWarning);
         if (foldDescendantIds.length > 0) {
@@ -1815,8 +1820,8 @@ export async function prepareEditPlan(
     const wsBaseUrl = ctx.workspaceIdentity?.baseUrl ?? '';
     const highRisk =
         riskFlags.has('has-delete') ||
-        riskFlags.has('has-set-container') ||
-        riskFlags.has('has-replace');
+        riskFlags.has('has-replace') ||
+        hasHighRiskSetContainer;
 
     const plan: StoredEditPlan = {
         schemaVersion: 1,

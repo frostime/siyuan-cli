@@ -164,7 +164,7 @@ function formatPlanPreview(
     }
     if (opts.highRiskBlockedApply) {
         lines.push(
-            'Note: --apply only executes low-risk plans directly. This plan contains high-risk operations (delete, set-container, or replace) and was saved for explicit confirmation.'
+            'Note: --apply only executes low-risk plans directly. This plan contains high-risk operations (delete, replace, or nested-item/tabs set-container) and was saved for explicit confirmation.'
         );
     }
     lines.push('No changes were applied.');
@@ -312,7 +312,7 @@ export const tool: ToolSchema = {
             apply: {
                 type: 'boolean',
                 description:
-                    'Directly execute low-risk plans after full validation and guard approval (high-risk delete / set-container / replace plans still stop at PLAN READY). Default: false.',
+                    'Directly execute low-risk plans (including clean ordinary set-container) after full validation and guard approval; high-risk plans (delete, replace, or nested-item/tabs set-container) still stop at PLAN READY. Default: false.',
                 default: false
             }
         }
@@ -326,7 +326,7 @@ To rewrite a contiguous same-parent sibling range into new blocks (including spl
 To preview and confirm later, omit --dry-run. The default saves a local plan for 15 minutes without changing SiYuan.
 Use --dry-run for a preview without a saved plan.
 Use --patch @stdin or --patch @file:path (in PowerShell quote '@stdin' / '@file:path'; an inline flag needs @@@ on its first header because the CLI escapes a leading @).
-Delete, set-container, and replace always require plan confirmation; run tool checkpoint-doc <doc-id> explicitly before high-risk edits (tool patch never creates a checkpoint implicitly). Never replay a consumed or partially failed plan—re-read live state first.
+Delete, replace, and nested-item/tabs set-container always require plan confirmation (clean ordinary set-container can use --apply); run tool checkpoint-doc <doc-id> explicitly before high-risk edits (tool patch never creates a checkpoint implicitly). Never replay a consumed or partially failed plan—re-read live state first.
 Supported verbs: text [id] [textmark], set <leaf-id> [textmark], set-container <container-id> [textmark], replace <start-id>..<end-id>, before/after/prepend/append <id>, delete <id>.
 Only @@ text uses <<< / === / >>> delimiters; set, set-container, replace, and before/after/prepend/append take raw content directly on the following lines.
 Full guide: siyuan-cli skill read recipes/edit-content.md`,

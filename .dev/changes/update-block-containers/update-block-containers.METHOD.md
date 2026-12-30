@@ -81,7 +81,7 @@
 - 相应调整：
   - 后代仅含 `fold`/`heading-fold` 时不再硬拒绝，改为 `planWarnings` 警告（与 `@@ replace` 一致）；
   - 后代行内 span IAL 不再作为 `CONTAINER_HAS_PROTECTED_DESCENDANTS` 硬拒绝（仍通过 `textmarkDescendantIds` 触发 `REQUIRES_TEXTMARK` 源格式确认门；`verifyPlanFreshness` 中 `set-container` 移除多余的 `checkSpanIals` 复查，保留 `inboundRefHash` 与后代结构/属性指纹复查）。
-- 保留 `riskFlags.add('has-set-container')` 与 `highRisk = true` 不变。
+- 保留 `riskFlags.add('has-set-container')` 作为预览提示；仅对 `tabs` 与嵌套列表项 `i`（`inspectListItemNesting(tree, targetId).nested`）保持 `highRisk = true`，干净普通容器（`l`/`b`/`s`/`callout`/无嵌套单子块 `i`）在通过后代检查后 `highRisk = false`，支持 `tool patch --apply` 直通执行并完成写后验证。
 
 ### 2.6 文档与 Skill 同步
 - `src/tool/builtins/update-block.ts`：`summary`、`description`、`blocks` 参数描述、`cli.guideline`。
@@ -92,5 +92,4 @@
 
 ## 3. 遗留与待议项
 
-- **`tool patch @@ set-container` 对干净容器是否允许 `--apply`**：当前保持 `highRisk`（停在 `PLAN READY`），等用户评估 `--apply` 机制后决定是否放宽。
 - **简单表格 `t`**：继续由 GitHub [#4](https://github.com/frostime/siyuan-cli/issues/4) 跟进。

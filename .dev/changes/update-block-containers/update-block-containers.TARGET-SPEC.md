@@ -71,13 +71,13 @@ CLI 的写前护栏用于拦住**调用方在不知情（`unknown unknown`）下
 5. **不硬拒绝、改为提示的无害项**：
    - 后代仅携带 `fold` / `heading-fold` 属性：不阻塞写入，输出非阻塞警告提示折叠状态将在重写后重置（与 `@@ replace` 口径一致）。
    - 后代携带行内富格式 / span IAL（如 `inline-memo`、带样式 span、带 span IAL 的链接）：按“行内标记归属正文、整块替换由调用方负责新正文”的原则，**不**在 `update-block` 中作为硬拦截理由；在 `--dry-run`（以及容器更新返回结果的 `warnings`）中输出非阻塞提示，提醒调用方如需保留行内标记应先用 `--edit true` 查看精确源码或改用 `tool patch @@ text`。
-   - 对 `tool patch @@ set-container`：对齐上述 2–5 条后代保护口径（不再因后代仅含 `fold`/`heading-fold` 或行内 span IAL 而判为 `CONTAINER_HAS_PROTECTED_DESCENDANTS`；富行内后代在未带 `textmark` 修饰符时仍保持 `patch` 既有的 `REQUIRES_TEXTMARK` 格式确认门）。
+   - 对 `tool patch @@ set-container`：对齐上述 2–5 条后代保护口径（不再因后代仅含 `fold`/`heading-fold` 或行内 span IAL 而判为 `CONTAINER_HAS_PROTECTED_DESCENDANTS`；富行内后代未带 `textmark` 修饰符时仍保持 `patch` 既有的 `REQUIRES_TEXTMARK` 格式确认门）。
+   - 对 `tool patch --apply` 的风险分级对齐：通过上述容器安全门的**干净普通容器**（`l`、`b`、`s`、`callout` 与无嵌套单子块 `i`）在 `tool patch` 中不再标记 `highRisk`（允许 `--apply` 一轮直通并走完整校验、审批与写后验证，消除“无验证的 `update-block` 1 轮直写、有验证的 `patch --apply` 反而强迫 2 轮”的效率倒挂）；`@@ delete`、`@@ replace` 以及嵌套列表项 `i` / `tabs` 的 `@@ set-container` 仍保持 `highRisk` 并停在 `PLAN READY`。
 
 ### 2.4 明确非目标（Non-Goals）与既有契约红线
 
 - **不给 `update-block` 增加计划落盘（Plan Store）、两阶段确认或自动写后验证**：`update-block` 保持无状态、支持跨文档批处理、直写且保目标自身块属性的定位。
 - **不给 `update-block` 增加 `--force` / 冗长强制覆盖参数 / 挑战码绕过口**：保护后代反链、块属性与不透明子块的安全门不可靠自我声明绕过；确需销毁受保护子树应走 `tool patch @@ delete`（经过 `delete` 权限与审批链）。
-- **本变更不修改 `tool patch @@ set-container` 的 `highRisk` 判定与 `--apply` 阻断策略**：`patch` 仍将 `delete` / `set-container` / `replace` 停在 `PLAN READY`（是否对干净容器放开 `--apply` 作为独立待议问题留待用户确认）。
 - **本变更不放开表格 `t`（Issue #4）和 `tabs` 整容器重写（Issue #5）**。
 - **保留全部既有权限与属性保护不变量**：
   - `update-block` 仍先做全部 ID 的 `read` + `write(edit)` 权限检查，再发网络请求；
@@ -109,13 +109,13 @@ CLI 的写前护栏用于拦住**调用方在不知情（`unknown unknown`）下
    - `update-block` 允许干净普通容器（`l`/`b`/`s`/`callout` 与单段 `i`）并恢复容器自身块级属性；批次全为叶子时不触发 `readEditTree` / `refs` 查询。
    - `update-block` 零写入拒绝：含入链后代容器、含非折叠块级属性后代容器（分别覆盖 `batchGetBlockAttrs` 与实时 Kramdown IAL 检出）、含不透明/表格/tabs 后代容器、含嵌套子树/多子块的 `i`、同批次祖先+后代冲突、各类多顶层块静默截断输入（含无 `lockType` 下的跨类型多块）、文档根与特事特办不透明块。
    - `update-block` 放行仅含 `fold`/`heading-fold` 或行内富格式的干净容器，并在结果/`--dry-run` 中输出非阻塞警告。
-   - `tool patch @@ set-container` 共享同一后代安全门：继续拒绝入链/非折叠块属性/不透明后代，但不再因后代仅含 `fold` 或行内 span IAL 而硬拒（富行内后代未带 `textmark` 仍报 `REQUIRES_TEXTMARK`）。
+   - `tool patch @@ set-container` 共享同一后代安全门：继续拒绝入链/非折叠块属性/不透明后代，但不再因后代仅含 `fold` 或行内 span IAL 而硬拒（富行内后代未带 `textmark` 仍报 `REQUIRES_TEXTMARK`）；干净普通容器 `highRisk === false`（可 `--apply` 直通），嵌套列表项 `i` 仍 `highRisk === true`（停在 `PLAN READY`）。
 2. **构建、类型与渲染检查**：
    - `pnpm run typecheck`、`pnpm run test`、`pnpm run build` 全量通过；
    - 检查构建产物 `node bin/siyuan.mjs tool update-block --help` 与 `node bin/siyuan.mjs skill read recipes/edit-content.md`。
 3. **dev SiYuan 3.8.10 实机端到端验收（`TEMP` 一次性夹具，测后清理）**：
    - 真实执行 `node bin/siyuan.mjs tool update-block` 验证：`h → p` 转换并回报类型变化、干净列表 `l` 整块重写且保留列表自身属性、含受保护子块属性或反链的 `l` 被拒绝、嵌套 `i` 被拒绝、多块输入被拒绝。
 
-### 待用户确认项（不阻塞本变更验收，单独跟进）
+### 独立审查建议
 
-- 是否将 `tool patch @@ set-container` 在预检确认容器完全干净时降级为允许 `--apply` 直通（待用户了解 `--apply` 后决定）。
+独立 Agent 审查时可对照本文 §2–§3 核对 `git diff main..feat/update-block-containers`，重点关注边界一致性、失败路径零写入以及 `--help`/Skill/文档与代码契约是否一致。
