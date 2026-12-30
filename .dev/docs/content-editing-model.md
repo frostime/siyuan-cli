@@ -1,7 +1,7 @@
 ---
 name: content-editing-model
 description: "Cross-module design model for reading, inspecting, and editing SiYuan content: block layers, write boundaries, source fidelity, execution guarantees, and review criteria for future changes."
-updated: 2026-12-29
+updated: 2026-12-30
 scope:
   - /src/shared/block-safety.ts
   - /src/tool/edit-tree.ts
@@ -32,7 +32,7 @@ Consider a document that contains a Tabs container:
 - Moving that paragraph relocates the existing block instead of rewriting a container and regenerating child IDs.
 - Rewriting the Tabs container itself requires a format that preserves tab structure rather than flattening it into plain paragraphs.
 
-Pre-write inspection should match the scope of the task. Creating a document or appending to a known parent needs no prior read, and replacing a unique phrase in a confirmed document does not require listing every block ID. The CLI locates targets, executes specified writes faithfully, guards content outside the requested edit, enforces permissions and structural boundaries, and reports failures accurately. The agent chooses intent, scope, and content, and judges whether the change makes sense.
+Pre-write inspection should match the scope of the task. Creating a document or appending to a known parent needs no prior read, and replacing a unique phrase in a confirmed document does not require listing every block ID. The CLI locates targets, executes specified writes faithfully, guards content outside the requested edit, enforces permissions and structural boundaries, and reports failures accurately. The agent chooses intent, scope, and content, and judges whether the change makes sense. Optimize the agent's decisions, restated text, and round trips, not the number of kernel calls the CLI makes internally. When a target is unsupported, the CLI explains why and names a supported next step.
 
 ## What constitutes a block
 
@@ -84,7 +84,7 @@ Relative insertions default to `tool patch` rather than raw `block.insertBlock`.
 
 ## Source representation and fidelity
 
-**Readable**, **expressible**, and **safely writable** are independent properties. Exporting a Tabs block with `mode=md` flattens it into plain paragraphs and drops tab boundaries. Exporting it with `mode=textmark` retains `::: tabs`, `@tab`, and tab attributes, yet rewriting an entire Tabs container still faces child-ID re-pinning and attribute constraints. Similarly, rich tables, Attribute Views, and mindmaps can be read or used as sibling anchors, but neither Markdown nor TextMark makes their internals safely editable as plain text.
+**Readable**, **expressible**, and **safely writable** are independent properties. Exporting a Tabs block with `mode=md` flattens it into plain paragraphs and drops tab boundaries. Exporting it with `mode=textmark` retains `::: tabs`, `@tab`, and tab attributes, yet rewriting an entire Tabs container still faces child-ID re-pinning and attribute constraints. Similarly, rich tables, Attribute Views, and mindmaps can be read or used as sibling anchors, but neither Markdown nor TextMark makes their internals safely editable as plain text. Measured SiYuan behavior for these formats is collected in [siyuan-markdown-fidelity.md](siyuan-markdown-fidelity.md).
 
 `mode=textmark` is a read serialization (`block.getBlockKramdowns`). Kernel write calls still pass `dataType: "markdown"`, which parses both standard Markdown and TextMark spans. One shared classifier, `src/shared/block-safety.ts` (`classifyBlockEditCapability()`), produces the recommended format for the **minimum scope being read or rewritten**; read tools expose that recommendation rather than silently switching formats behind the caller's back:
 
@@ -116,10 +116,11 @@ Failure outcomes stay distinct. Pre-write rejections (`PATCH_REJECTED`, `PLAN_ST
 
 ## Design constraints for future changes
 
-When reviewing a proposed editing feature, bug fix, or guard tightening, check five questions:
+When reviewing a proposed editing feature, bug fix, or guard tightening, check six questions:
 
 1. **Is format cost kept to the scope actually rewritten?** Avoid designs that switch an entire document or unaffected children inside a container to TextMark just because one descendant uses Tabs or an inline memo.
 2. **Does the change guard untouched content rather than second-guess agent intent?** Do not add implicit bans on editing URLs, formulas, or span attributes in `@@ text` unless backed by an explicit new requirement. Prioritize fixes where the tool corrupts content outside the edit or allows block-level IAL injection.
 3. **Do tool boundaries stay clean?** Keep whole-document rebuilds out of `tool patch`, keep relative anchored inserts routed through `patch` rather than raw `block.insertBlock`, and keep `get-block-info`'s SQL summary advisory rather than turning it into a write gate. Support for rich table cells, mindmaps, or Tabs layout edits belongs in dedicated interfaces instead of stretched Markdown heuristics.
-4. **Does it avoid building a local parser or semantic comparator?** Do not bundle Lute, chase rare CommonMark parser quirks with endless regex additions, or turn `verify.ts` into a rich-text semantic diff engine.
+4. **Does it avoid building a local parser or semantic comparator?** Do not bundle Lute, chase rare CommonMark parser quirks with endless regex additions, or turn `verify.ts` into a rich-text semantic diff engine. Pre-write guards need only cover frequent obvious misuses; post-write verification is the backstop for rare parser combinations. Verification cannot recover content the kernel silently discarded, so keep cheap high-frequency guards.
 5. **Does it preserve verification strength and adjacent tool contracts?** Any accommodation for kernel re-serialization must rely on live kernel read-back without relaxing same-source head and tail line checks or allowing deletions after unverified writes, and tightening `patch` leaf guards must not silently alter `update-block`'s whole-block replacement contract.
+6. **Do read and write share one source selector?** Read views used for editing and write tools must share the same format-selection rule; an explicit view format is for inspection, not a write guarantee.
