@@ -1076,3 +1076,96 @@ test('A1: auto edit-view bodies match @@ text directly, previews carry best-effo
     });
     assert.match(multiInsertRes.content, /\+ - \[ \] 补回归测试↵- \[ \] 核对清单/);
 });
+
+test('set-container shares container-safety rules: allows fold (warn), textmark span IAL, and --apply on clean containers while keeping nested i highRisk', async () => {
+    // 1. Fold-only descendant on clean ordinary list -> allowed with fold warning, low-risk (eligible for --apply)
+    {
+        const { ctx } = makeDocCtx({
+            extraAttrs: { [ITEM]: { fold: '1' } }
+        });
+        const prep = await prepareEditPlan(ctx, {
+            docId: DOC,
+            ops: parsePatchDsl(`@@ set-container ${LIST}\n- Rewritten item`).ops
+        });
+        assert.equal(prep.ok, true);
+        if (prep.ok) {
+            assert.equal(prep.plan.highRisk, false);
+            assert.ok(prep.plan.riskFlags.includes('has-set-container'));
+            assert.ok(prep.plan.warnings.some((w) => /fold attributes/i.test(w)));
+        }
+    }
+
+    // 2. Nested list item `i` (multiple direct children) remains highRisk (blocks --apply)
+    {
+        const SUB_P2 = '20241016135351-subp002';
+        const base = makeDocCtx();
+        const nestedCtx = {
+            ...base.ctx,
+            async callEndpoint(endpoint: string, payload: Record<string, unknown>) {
+                if (endpoint === 'block.getDocBlocksOrders') {
+                    return [P1, P2, LIST, ITEM, ITEM_P, SUB_P2, RICH_P, TABLE, TABS, TAB_ITEM, TAB_P, AV];
+                }
+                if (endpoint === 'block.getBlockTreeInfos') {
+                    const out = (await base.ctx.callEndpoint(endpoint, payload)) as Record<string, unknown>;
+                    if ((payload.ids as string[]).includes(SUB_P2)) {
+                        out[SUB_P2] = { type: 'NodeParagraph', parentID: ITEM, previousID: ITEM_P };
+                    }
+                    return out;
+                }
+                if (endpoint === 'block.getBlockKramdowns') {
+                    const out = (await base.ctx.callEndpoint(endpoint, payload)) as Record<string, string>;
+                    if ((payload.ids as string[]).includes(SUB_P2)) out[SUB_P2] = `Second child\n{: id="${SUB_P2}"}`;
+                    return out;
+                }
+                if (endpoint === 'attr.batchGetBlockAttrs') {
+                    const out = (await base.ctx.callEndpoint(endpoint, payload)) as Record<string, Record<string, string>>;
+                    if ((payload.ids as string[]).includes(SUB_P2)) out[SUB_P2] = { id: SUB_P2 };
+                    return out;
+                }
+                return await base.ctx.callEndpoint(endpoint, payload);
+            }
+        } as any;
+        const prep = await prepareEditPlan(nestedCtx, {
+            docId: DOC,
+            ops: parsePatchDsl(`@@ set-container ${ITEM}\n- Flattened item`).ops
+        });
+        assert.equal(prep.ok, true);
+        if (prep.ok) {
+            assert.equal(prep.plan.highRisk, true);
+        }
+    }
+
+    // 3. Rich-inline span IAL descendant -> REQUIRES_TEXTMARK without flag, ALLOWED with explicit textmark
+    {
+        const base = makeDocCtx({
+            spans: [{ block_id: ITEM_P, ial: '{: custom-span="1"}' }]
+        });
+        base.tmData[ITEM_P] = `<span data-type="a" data-href="https://example.org">Item</span>{: custom-span="1"}\n{: id="${ITEM_P}"}`;
+        const noTm = await prepareEditPlan(base.ctx, {
+            docId: DOC,
+            ops: parsePatchDsl(`@@ set-container ${LIST}\n- Plain`).ops
+        });
+        assert.equal(noTm.ok, false);
+        if (!noTm.ok) assert.equal(noTm.issues[0]!.code, 'REQUIRES_TEXTMARK');
+
+        const withTm = await prepareEditPlan(base.ctx, {
+            docId: DOC,
+            ops: parsePatchDsl(`@@ set-container ${LIST} textmark\n- <span data-type="a" data-href="https://example.org">Updated</span>{: custom-span="1"}`).ops
+        });
+        assert.equal(withTm.ok, true);
+        if (withTm.ok) assert.equal(withTm.plan.highRisk, false);
+    }
+
+    // 4. Non-fold custom attr on descendant -> still rejected as CONTAINER_HAS_PROTECTED_DESCENDANTS
+    {
+        const { ctx } = makeDocCtx({
+            extraAttrs: { [ITEM_P]: { 'custom-meta': 'keep' } }
+        });
+        const prep = await prepareEditPlan(ctx, {
+            docId: DOC,
+            ops: parsePatchDsl(`@@ set-container ${LIST}\n- Rewritten`).ops
+        });
+        assert.equal(prep.ok, false);
+        if (!prep.ok) assert.equal(prep.issues[0]!.code, 'CONTAINER_HAS_PROTECTED_DESCENDANTS');
+    }
+});

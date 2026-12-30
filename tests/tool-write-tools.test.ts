@@ -221,18 +221,30 @@ test('block.updateBlock and block.batchUpdateBlock schemas accept optional lockT
     ]);
 });
 
-test('update-block preserves custom-* and built-in named attrs (including fold) and defaults lockType=true', async () => {
+test('update-block preserves custom-* and built-in named attrs, allows unlocked type change with receipt report, and honors explicit lockType=true', async () => {
     const id = '20241220120000-abcdefg';
     let restored: unknown = null;
     let batchPayload: unknown = null;
-    const makeCtx = (dryRun: boolean) => ({
+    const makeCtx = (dryRun: boolean, receiptDomType = 'NodeHeading') => ({
         args: { dryRun },
         permission: { checkContentRef: async () => 'allow' },
         callEndpoint: async (endpoint: string, payload: unknown) => {
-            if (endpoint === 'query.sql') return [{ id, type: 'h', ial: `{: id="${id}" updated="20241220120000"}` }];
+            if (endpoint === 'query.sql') return [{ id, root_id: '20241220120000-docroot', type: 'h', ial: `{: id="${id}" updated="20241220120000"}`, markdown: '# Old' }];
             if (endpoint === 'block.batchUpdateBlock') {
                 batchPayload = payload;
-                return null;
+                return [
+                    {
+                        timestamp: 1,
+                        doOperations: [
+                            {
+                                action: 'update',
+                                id,
+                                data: `<div data-node-id="${id}" data-type="${receiptDomType}">content</div>`
+                            }
+                        ],
+                        undoOperations: []
+                    }
+                ];
             }
             if (endpoint === 'attr.batchGetBlockAttrs') {
                 return {
@@ -254,7 +266,7 @@ test('update-block preserves custom-* and built-in named attrs (including fold) 
                 restored = payload;
                 return null;
             }
-            assert.fail(`Unexpected endpoint: ${endpoint}`);
+            assert.fail(`Unexpected endpoint for leaf-only batch: ${endpoint}`);
         },
         callEndpointRaw: async (endpoint: string) => {
             assert.fail(`Unexpected raw endpoint: ${endpoint}`);
@@ -273,12 +285,13 @@ test('update-block preserves custom-* and built-in named attrs (including fold) 
     assert.equal(restored, null);
     assert.equal(batchPayload, null);
 
-    const applied = await updateBlock.run(makeCtx(false), {
+    // Default omits lockType and preserves all target block attrs
+    const applied = await updateBlock.run(makeCtx(false, 'NodeHeading'), {
         blocks: JSON.stringify([{ id, data: '# Updated' }])
     });
     assert.deepEqual((applied.details as any).updated, [{ id, attrsPreserved: 8 }]);
     assert.deepEqual(batchPayload, {
-        blocks: [{ id, data: '# Updated', dataType: 'markdown', lockType: true }]
+        blocks: [{ id, data: '# Updated', dataType: 'markdown' }]
     });
     assert.deepEqual(restored, {
         blockAttrs: [{
@@ -296,16 +309,40 @@ test('update-block preserves custom-* and built-in named attrs (including fold) 
         }]
     });
 
-    // Per-item lockType=false explicitly allows intentional type conversion
-    await updateBlock.run(makeCtx(false), {
-        blocks: JSON.stringify([{ id, data: 'Paragraph now', lockType: false }])
+    // Default unlocked mode allows heading -> paragraph and reports type change from kernel receipt
+    const demoted = await updateBlock.run(makeCtx(false, 'NodeParagraph'), {
+        blocks: JSON.stringify([{ id, data: 'Paragraph now' }])
     });
     assert.deepEqual(batchPayload, {
-        blocks: [{ id, data: 'Paragraph now', dataType: 'markdown', lockType: false }]
+        blocks: [{ id, data: 'Paragraph now', dataType: 'markdown' }]
+    });
+    assert.deepEqual((demoted.details as any).updated, [
+        { id, attrsPreserved: 8, typeChanged: { from: 'h', to: 'p' } }
+    ]);
+    assert.match(demoted.content, /type changed: .* h -> p/);
+
+    // Explicit per-item lockType=true enforces heading syntax and hints how to unlock
+    await assert.rejects(
+        () =>
+            updateBlock.run(makeCtx(false), {
+                blocks: JSON.stringify([{ id, data: 'Paragraph now', lockType: true }])
+            }),
+        (err: unknown) =>
+            err instanceof CliError &&
+            err.errorType === 'INVALID_HEADING_CONTENT' &&
+            /lockType/.test(err.hint ?? '')
+    );
+
+    // Explicit per-item lockType=true forwards lockType=true on valid same-type update
+    await updateBlock.run(makeCtx(false, 'NodeHeading'), {
+        blocks: JSON.stringify([{ id, data: '## Still Heading', lockType: true }])
+    });
+    assert.deepEqual(batchPayload, {
+        blocks: [{ id, data: '## Still Heading', dataType: 'markdown', lockType: true }]
     });
 });
 
-test('update-block rejects document roots, containers, tables, and unsafe native/opaque types', async () => {
+test('update-block rejects document roots, tables, thematic breaks, and unsafe native/opaque types', async () => {
     const id = '20241220120000-abcdefg';
 
     const runWith = async (
@@ -330,7 +367,7 @@ test('update-block rejects document roots, containers, tables, and unsafe native
         assert.deepEqual(writes, []);
     };
 
-    for (const type of ['d', 't', 'tb', 'l', 'i', 'b', 's', 'callout', 'tabs', 'tab', 'mindmap', 'mindmap_item', 'av', 'custom', 'html', 'query_embed']) {
+    for (const type of ['d', 't', 'tb', 'tabs', 'tab', 'mindmap', 'mindmap_item', 'av', 'custom', 'html', 'query_embed', 'audio', 'video', 'iframe', 'widget']) {
         await runWith({ id, type });
     }
     await runWith({ id, type: '' }, { 'custom-sy-table-rich': '1' });
@@ -418,4 +455,313 @@ test('update-block rejects multi-block silent truncation and non-restorable bloc
         ial: `{: id="${id}" text-align="center"}`,
         expectedCode: 'UNSAFE_UPDATE_TARGET'
     });
+
+    // Heading followed by second line also splits into 2 blocks and truncates
+    await runExpectReject('# Heading\nTrailing line', {
+        type: 'h',
+        expectedCode: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET'
+    });
+
+    // Multi-container inputs in unlocked mode still blocked
+    await runExpectReject('- a\n* b', {
+        type: 'p',
+        expectedCode: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET'
+    });
+    await runExpectReject('> quote 1\n\n> quote 2', {
+        type: 'p',
+        expectedCode: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET'
+    });
+    await runExpectReject('{{{col\nA\n}}}\n{{{col\nB\n}}}', {
+        type: 'p',
+        expectedCode: 'MULTI_BLOCK_NOT_ALLOWED_IN_SET'
+    });
+});
+
+test('update-block supports clean ordinary containers, guards protected descendants & nested list items, and warns on fold/rich inline', async () => {
+    const DOC = '20241220120000-doc0001';
+    const LIST = '20241220120000-lst0001';
+    const I1 = '20241220120000-itm0001';
+    const P1 = '20241220120000-par0001';
+    const I2 = '20241220120000-itm0002';
+    const P2 = '20241220120000-par0002';
+    const SUB_L = '20241220120000-sub0001';
+    const SUB_I = '20241220120000-sbi0001';
+    const SUB_P = '20241220120000-sbp0001';
+    const QUOTE = '20241220120000-quo0001';
+    const QP1 = '20241220120000-qpa0001';
+
+    const makeContainerCtx = (opts: {
+        dryRun?: boolean;
+        refs?: Array<{ def_block_id: string }>;
+        extraAttrs?: Record<string, Record<string, string>>;
+        tmOverrides?: Record<string, string>;
+        extraTypeOverride?: Record<string, string>;
+        receiptDomType?: string;
+    } = {}) => {
+        const writes: Array<{ endpoint: string; payload: unknown }> = [];
+        const order = [LIST, I1, P1, I2, P2, SUB_L, SUB_I, SUB_P, QUOTE, QP1];
+        const treeInfos: Record<string, { type: string; parentID: string; previousID?: string; nextID?: string }> = {
+            [DOC]: { type: 'NodeDocument', parentID: '' },
+            [LIST]: { type: 'NodeList', parentID: DOC },
+            [I1]: { type: 'NodeListItem', parentID: LIST },
+            [P1]: { type: opts.extraTypeOverride?.[P1] ?? 'NodeParagraph', parentID: I1 },
+            [I2]: { type: 'NodeListItem', parentID: LIST },
+            [P2]: { type: 'NodeParagraph', parentID: I2 },
+            [SUB_L]: { type: 'NodeList', parentID: I2 },
+            [SUB_I]: { type: 'NodeListItem', parentID: SUB_L },
+            [SUB_P]: { type: 'NodeParagraph', parentID: SUB_I },
+            [QUOTE]: { type: 'NodeBlockquote', parentID: DOC },
+            [QP1]: { type: opts.extraTypeOverride?.[QP1] ?? 'NodeParagraph', parentID: QUOTE }
+        };
+        const sqlRows: Record<string, { id: string; root_id: string; type: string; ial: string; markdown: string }> = {
+            [LIST]: { id: LIST, root_id: DOC, type: 'l', ial: `{: id="${LIST}" custom-list="L"}`, markdown: '- One\n- Two' },
+            [I1]: { id: I1, root_id: DOC, type: 'i', ial: `{: id="${I1}"}`, markdown: '- One' },
+            [P1]: { id: P1, root_id: DOC, type: 'p', ial: `{: id="${P1}"}`, markdown: 'One' },
+            [I2]: { id: I2, root_id: DOC, type: 'i', ial: `{: id="${I2}"}`, markdown: '- Two\n  - Sub' },
+            [QUOTE]: { id: QUOTE, root_id: DOC, type: 'b', ial: `{: id="${QUOTE}"}`, markdown: '> Quote' },
+            [QP1]: { id: QP1, root_id: DOC, type: 'p', ial: `{: id="${QP1}"}`, markdown: 'Quote' }
+        };
+        const baseAttrs: Record<string, Record<string, string>> = {
+            [LIST]: { id: LIST, 'custom-list': 'L' },
+            [I1]: { id: I1 },
+            [P1]: { id: P1 },
+            [I2]: { id: I2 },
+            [P2]: { id: P2 },
+            [SUB_L]: { id: SUB_L },
+            [SUB_I]: { id: SUB_I },
+            [SUB_P]: { id: SUB_P },
+            [QUOTE]: { id: QUOTE },
+            [QP1]: { id: QP1 }
+        };
+        for (const [k, v] of Object.entries(opts.extraAttrs ?? {})) {
+            baseAttrs[k] = { ...(baseAttrs[k] ?? { id: k }), ...v };
+        }
+        const tmData: Record<string, string> = {
+            [LIST]: `- One\n- Two\n{: id="${LIST}" custom-list="L"}`,
+            [I1]: `- One\n{: id="${I1}"}`,
+            [P1]: `One\n{: id="${P1}"}`,
+            [I2]: `- Two\n  - Sub\n{: id="${I2}"}`,
+            [P2]: `Two\n{: id="${P2}"}`,
+            [SUB_L]: `- Sub\n{: id="${SUB_L}"}`,
+            [SUB_I]: `- Sub\n{: id="${SUB_I}"}`,
+            [SUB_P]: `Sub\n{: id="${SUB_P}"}`,
+            [QUOTE]: `> Quote\n{: id="${QUOTE}"}`,
+            [QP1]: `Quote\n{: id="${QP1}"}`,
+            ...(opts.tmOverrides ?? {})
+        };
+
+        const ctx = {
+            args: { dryRun: opts.dryRun ?? false },
+            permission: { checkContentRef: async () => 'allow' },
+            callEndpoint: async (endpoint: string, payload: Record<string, unknown>) => {
+                if (endpoint === 'query.sql') {
+                    const stmt = String(payload.stmt);
+                    if (stmt.includes('FROM refs')) return opts.refs ?? [];
+                    return Object.values(sqlRows).filter((r) => stmt.includes(r.id));
+                }
+                if (endpoint === 'block.getDocBlocksOrders') return order;
+                if (endpoint === 'block.getBlockTreeInfos') {
+                    const out: Record<string, unknown> = {};
+                    for (const id of payload.ids as string[]) {
+                        if (treeInfos[id]) out[id] = treeInfos[id];
+                    }
+                    return out;
+                }
+                if (endpoint === 'block.getBlockKramdowns') {
+                    const out: Record<string, string> = {};
+                    for (const id of payload.ids as string[]) {
+                        if (tmData[id]) out[id] = tmData[id];
+                    }
+                    return out;
+                }
+                if (endpoint === 'attr.batchGetBlockAttrs') {
+                    const out: Record<string, Record<string, string>> = {};
+                    for (const id of payload.ids as string[]) {
+                        if (baseAttrs[id]) out[id] = baseAttrs[id];
+                    }
+                    return out;
+                }
+                if (endpoint === 'block.batchUpdateBlock') {
+                    writes.push({ endpoint, payload });
+                    const reqBlocks = payload.blocks as Array<{ id: string; data?: string }>;
+                    return [
+                        {
+                            timestamp: 1,
+                            doOperations: reqBlocks.map((b) => ({
+                                action: 'update',
+                                id: b.id,
+                                data: `<div data-node-id="${b.id}" data-type="${opts.receiptDomType ?? 'NodeList'}">${b.data ?? 'ok'}</div>`
+                            })),
+                            undoOperations: []
+                        }
+                    ];
+                }
+                if (endpoint === 'attr.batchSetBlockAttrs') {
+                    writes.push({ endpoint, payload });
+                    return null;
+                }
+                throw new Error(`Unexpected endpoint: ${endpoint}`);
+            }
+        } as any;
+        return { ctx, writes };
+    };
+
+    // 1. Clean list update succeeds, preserves list's own custom-* attr, and emits no truncation warning when receipt echoes content
+    {
+        const { ctx, writes } = makeContainerCtx();
+        const res = await updateBlock.run(ctx, {
+            blocks: JSON.stringify([{ id: LIST, data: '- Alpha\n- Beta\n- Gamma' }])
+        });
+        assert.deepEqual((res.details as any).updated, [{ id: LIST, attrsPreserved: 1 }]);
+        assert.equal(res.warnings, undefined);
+        assert.equal(writes.length, 2);
+        assert.equal(writes[0]!.endpoint, 'block.batchUpdateBlock');
+        assert.equal(writes[1]!.endpoint, 'attr.batchSetBlockAttrs');
+    }
+
+    // 2. Clean single-child list item `i` succeeds, whereas nested `i` is rejected with child p & parent l hints
+    {
+        const { ctx } = makeContainerCtx({ receiptDomType: 'NodeListItem' });
+        const okI = await updateBlock.run(ctx, {
+            blocks: JSON.stringify([{ id: I1, data: '- One edited' }])
+        });
+        assert.deepEqual((okI.details as any).updated, [{ id: I1, attrsPreserved: 0 }]);
+
+        const { ctx: nestedCtx, writes } = makeContainerCtx();
+        await assert.rejects(
+            () => updateBlock.run(nestedCtx, { blocks: JSON.stringify([{ id: I2, data: '- Two edited' }]) }),
+            (err: unknown) =>
+                err instanceof CliError &&
+                err.errorType === 'UNSAFE_UPDATE_TARGET' &&
+                (err.hint ?? '').includes(P2) &&
+                (err.hint ?? '').includes(LIST)
+        );
+        assert.deepEqual(writes, []);
+    }
+
+    // 3. Container cross-type conversion (b -> callout) allowed & reported
+    {
+        const { ctx } = makeContainerCtx({ receiptDomType: 'NodeCallout' });
+        const res = await updateBlock.run(ctx, {
+            blocks: JSON.stringify([{ id: QUOTE, data: '> [!NOTE]\n> Now a callout' }])
+        });
+        assert.deepEqual((res.details as any).updated, [
+            { id: QUOTE, attrsPreserved: 0, typeChanged: { from: 'b', to: 'callout' } }
+        ]);
+        assert.match(res.content, /b -> callout/);
+    }
+
+    // 4. Protected descendants rejected with zero writes: inbound refs, attrs via live IAL (even if batchGetBlockAttrs lags), inline list-item IAL, and opaque/tabs child
+    for (const badOpts of [
+        { refs: [{ def_block_id: P1 }] },
+        {
+            tmOverrides: {
+                [I1]: `- {: id="${I1}"}One\n  {: id="${P1}" custom-live="keep"}`,
+                [P1]: `One\n{: id="${P1}" custom-live="keep"}`
+            }
+        },
+        {
+            tmOverrides: {
+                [I1]: `- {: id="${I1}" custom-item-live="keep"}One\n  {: id="${P1}"}`
+            }
+        },
+        { extraAttrs: { [P1]: { bookmark: 'pinned' } } },
+        { extraTypeOverride: { [P1]: 'NodeAttributeView' } },
+        { extraTypeOverride: { [P1]: 'NodeTabs' } }
+    ]) {
+        const { ctx, writes } = makeContainerCtx(badOpts);
+        await assert.rejects(
+            () => updateBlock.run(ctx, { blocks: JSON.stringify([{ id: LIST, data: '- Replaced' }]) }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'CONTAINER_HAS_PROTECTED_DESCENDANTS'
+        );
+        assert.deepEqual(writes, []);
+    }
+
+    // 5. Fold-only and rich-inline descendants are ALLOWED with non-blocking warnings
+    {
+        const { ctx } = makeContainerCtx({
+            extraAttrs: { [I1]: { fold: '1' } },
+            tmOverrides: {
+                [P1]: `Hello <span data-type="inline-memo" data-inline-memo-content="m">word</span>\n{: id="${P1}"}`
+            }
+        });
+        const res = await updateBlock.run(ctx, {
+            blocks: JSON.stringify([{ id: LIST, data: '- Rewritten' }])
+        });
+        assert.equal((res.details as any).updated.length, 1);
+        assert.ok(res.warnings?.some((w) => /fold attributes/i.test(w)));
+        assert.ok(res.warnings?.some((w) => /rich inline markup/i.test(w)));
+    }
+
+    // 6. Conflicting ancestor + descendant in same batch rejected with zero writes
+    {
+        const { ctx, writes } = makeContainerCtx();
+        await assert.rejects(
+            () =>
+                updateBlock.run(ctx, {
+                    blocks: JSON.stringify([
+                        { id: LIST, data: '- Rewritten' },
+                        { id: P1, data: 'Leaf edit' }
+                    ])
+                }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'CONFLICTING_UPDATE_TARGETS'
+        );
+        assert.deepEqual(writes, []);
+    }
+
+    // 7. Single-child list item `i` rejects multi-item truncation and non-list-item text
+    {
+        const { ctx, writes } = makeContainerCtx();
+        await assert.rejects(
+            () => updateBlock.run(ctx, { blocks: JSON.stringify([{ id: I1, data: '- A\n- B' }]) }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'MULTI_BLOCK_NOT_ALLOWED_IN_SET'
+        );
+        await assert.rejects(
+            () => updateBlock.run(ctx, { blocks: JSON.stringify([{ id: I1, data: 'Plain text' }]) }),
+            (err: unknown) => err instanceof CliError && err.errorType === 'INVALID_LIST_CONTENT'
+        );
+        assert.deepEqual(writes, []);
+    }
+});
+
+test('update-block warns when kernel doOperations receipt drops tail of multi-line input (e.g. single-line math + trailing line)', async () => {
+    const id = '20241220120000-math001';
+    const makeCtx = (receiptDom: string) => ({
+        args: { dryRun: false },
+        permission: { checkContentRef: async () => 'allow' },
+        callEndpoint: async (endpoint: string) => {
+            if (endpoint === 'query.sql') return [{ id, root_id: '20241220120000-docroot', type: 'p', ial: `{: id="${id}"}`, markdown: 'Old' }];
+            if (endpoint === 'attr.batchGetBlockAttrs') return { [id]: { id } };
+            if (endpoint === 'block.batchUpdateBlock') {
+                return [
+                    {
+                        timestamp: 1,
+                        doOperations: [{ action: 'update', id, data: receiptDom }],
+                        undoOperations: []
+                    }
+                ];
+            }
+            throw new Error(`Unexpected endpoint: ${endpoint}`);
+        }
+    } as any);
+
+    // Kernel truncated "Following paragraph" and kept only the math block
+    const truncated = await updateBlock.run(
+        makeCtx(`<div data-node-id="${id}" data-type="NodeMathBlock" data-content="E=mc^2"><div></div></div>`),
+        { blocks: JSON.stringify([{ id, data: '$$E=mc^2$$\nFollowing paragraph' }]) }
+    );
+    assert.deepEqual((truncated.details as any).updated, [
+        { id, attrsPreserved: 0, typeChanged: { from: 'p', to: 'm' } }
+    ]);
+    assert.ok(
+        truncated.warnings?.some((w) => /Following paragraph/.test(w) && /first top-level block/.test(w)),
+        `Expected tail-truncation warning, got: ${JSON.stringify(truncated.warnings)}`
+    );
+
+    // Multi-line paragraph where kernel kept both lines produces no warning
+    const intact = await updateBlock.run(
+        makeCtx(`<div data-node-id="${id}" data-type="NodeParagraph"><div>First line\nSecond line</div></div>`),
+        { blocks: JSON.stringify([{ id, data: 'First line\nSecond line' }]) }
+    );
+    assert.equal(intact.warnings, undefined);
 });
