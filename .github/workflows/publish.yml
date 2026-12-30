@@ -55,11 +55,11 @@ jobs:
       - name: Check types
         run: pnpm run typecheck
 
-      - name: Run tests
-        run: pnpm run test
-
       - name: Build package
         run: pnpm run build
+
+      - name: Run tests
+        run: pnpm run test
 
       - name: Publish with OIDC
         run: npm publish --access public --provenance

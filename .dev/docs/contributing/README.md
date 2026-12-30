@@ -31,6 +31,6 @@ pnpm run siyuan ...
 
 1. Update `package.json` and `CHANGELOG.md`, then merge the release into `main`.
 2. Create and push an annotated tag matching the package version, for example `v0.19.1`.
-3. Monitor `.github/workflows/publish.yml`: it validates the tag, checks types, runs tests, builds, and publishes to npm with provenance. Failed checks prevent publishing.
+3. Monitor `.github/workflows/publish.yml`: it validates the tag, checks types, builds, runs tests, and publishes to npm with provenance. Failed checks prevent publishing.
 
 The npm trusted publisher must authorize `frostime/siyuan-cli`, workflow filename `publish.yml`, no Environment, and direct `npm publish`. The workflow uses GitHub-hosted runners and OIDC; no stored npm publishing token or interactive OTP is needed. It publishes stable versions only; prereleases need a separate release policy.
