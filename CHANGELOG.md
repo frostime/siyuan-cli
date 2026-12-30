@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-30
+
+### Changed
+
+- Bundled skill recommends compact output for routine `api`/`tool` calls and JSON for scripts or programs that parse response values.
+
+### Fixed
+
+- `tool list-doc-tree` returned successful empty trees for nonexistent entries and used notebook IDs instead of notebook names.
+- Successful SQL reads emitted redundant `SQL_LIMIT` notices even when results were not truncated; actual truncation warnings remain available.
+- `api filetree.createDocWithMd` accepted local filesystem paths as document hierarchies instead of rejecting them before writing.
+- Bundled skill's asset-fetch example omitted the required `--assetPath` flag.
+
 ## [0.19.0] - 2026-12-30
 
 ### Added
@@ -238,7 +251,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial feature set: workspace management, Kernel API proxying, workflow tools, and Agent SKILL installation.
 
-[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/frostime/siyuan-cli/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/frostime/siyuan-cli/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/frostime/siyuan-cli/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/frostime/siyuan-cli/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/frostime/siyuan-cli/compare/v0.17.1...v0.18.0
