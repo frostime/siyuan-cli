@@ -448,8 +448,9 @@ export function validateUpdateBlockContent(opts: {
         }
     }
 
-    // List item (`i`) lives inside a NodeList parent: SiYuan rejects non-list-item content
-    // and silently truncates multiple sibling list items even without lockType.
+    // [SPEC] Enforce single-item closure on `i` even when `lockType` is unlocked: inside a
+    // `NodeList`, SiYuan rejects non-list-item content and silently drops the 2nd item on
+    // multi-item input (`- a\n- b`) while returning success.
     if (targetType === 'i') {
         const res = validateContainerSetContent({ targetType: 'i', newContent });
         if (res.ok) return res;

@@ -155,6 +155,9 @@ export async function inspectContainerDescendants(
             protectedReasons.push(`unsupported descendant ${descId} (type="${descType}")`);
         }
 
+        // [SPEC] Union `batchGetBlockAttrs` with live Kramdown IAL: `getBlockAttrs` can lag
+        // immediately after writes on SiYuan 3.8.10, and non-`isAttr` block IAL keys (e.g.
+        // `caption`, `colgroup`, `tabs-*`) are absent from SQL `attributes`.
         const descNonSysKeys = new Set<string>([
             ...Object.keys(descAttrs).filter((k) => k !== 'id' && k !== 'updated'),
             ...getNonSystemIalKeys(extractOwnBlockIal(descTm, descId))

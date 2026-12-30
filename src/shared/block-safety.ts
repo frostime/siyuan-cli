@@ -208,12 +208,10 @@ export function splitTrailingBlockIal(kramdown: string): { body: string; ialLine
     return { body: lines.join('\n'), ialLine: null };
 }
 
-/**
- * Extract the block-level Kramdown IAL belonging specifically to `blockId`.
- * Handles both trailing IAL lines (`p`/`h`/`l`/`b`/`s`/`callout`) and inline
- * list-item IALs (`- {: id="<itemId>" ...}Item`), avoiding bleeding a child's
- * trailing IAL onto its enclosing list item.
- */
+// [SPEC] Match by `id="<blockId>"` instead of taking only the trailing line: SiYuan
+// serializes a list item (`i`) with its own IAL inline on line 1 (`- {: id="..." ...}`)
+// while the trailing IAL line belongs to its last child block; naive trailing-line
+// parsing misses `i`'s own attrs and bleeds child attrs onto `i`.
 export function extractOwnBlockIal(kramdown: string, blockId: string): string | null {
     if (!kramdown) return null;
     const escapedId = blockId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
