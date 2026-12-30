@@ -10,7 +10,7 @@
 - `src/` — CLI source.
 - `skills/siyuan-cli/` — the bundled agent skill: `SKILL.md` (entry + routing) plus its resource dirs `cli-usage/`, `recipes/`, `siyuan-guide/`. Built into `dist/skills/siyuan-cli/`.
 - `dist/` — installed-package view: runtime code and `*.d.mts` type declarations.
-- `.agents/skills/` — project skills (e.g. `siyuan-upstream-debug`).
+- `.agents/skills/` — project skills (e.g. `siyuan-cli-authoring`, `siyuan-upstream-debug`, `this-is-shit-review`).
 - `.dev/project.md` — project identity and conventions. `.dev/docs/` — cross-module development docs. `.dev/changes/<slug>/` — tracked workspace per change.
 - `lai` — local issue/task tracker for Agent; use it if `lai` command exists. Ignore if not found.
 
