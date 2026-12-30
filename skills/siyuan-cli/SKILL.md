@@ -23,6 +23,7 @@ Browse `siyuan-cli tool --help` for workflows or `siyuan-cli api --help` for ker
 - For edits beyond simple appends, read `recipes/edit-content.md`. Default to `tool patch` (local edits, leaf replacement, contiguous range rewrites, anchored inserts, deletions). Use `tool update-block` for direct whole-leaf updates; avoid calling raw `block.updateBlock` or `block.batchUpdateBlock` on blocks whose attributes must survive.
 - Use `--yes` only after verifying the target and intended action. Read every `APPROVAL_PENDING` event on stderr; browser opens may be suppressed. After writes, wait 1–2 seconds before index-dependent checks (SQL, refs, frontmatter).
 - SQL: `SELECT` only, always with an explicit `LIMIT`. Narrow by `root_id`, `box` or `type` before fuzzy matches. Reserve `api raw` for one-off unregistered endpoints: it bypasses schema checks, resource guards and response filtering. Avoid permanent `rawApi.allow: ["*"]`.
+- Never modify, move, rename, or delete `*.sy` files under a SiYuan workspace `data/` directory with shell / scripts. All note should be operated through SiYuan kernel. If a kernel operation fails and reports with warning/error, stop and feedback to user instead of working around it on disk.
 
 ## Common operations
 
